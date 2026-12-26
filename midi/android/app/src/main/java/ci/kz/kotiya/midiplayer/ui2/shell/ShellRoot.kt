@@ -2,9 +2,6 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -13,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,6 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -51,6 +50,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.LyricsChordsPanel
+import ui.feice.mochi.basic.MochiContextMenu
+import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.basic.MochiSurface
 
 /**
  * ui2 壳根容器（parent 集成入口）：
@@ -69,6 +71,9 @@ import ci.kz.kotiya.midiplayer.LyricsChordsPanel
  *   相对坐标自适应横竖屏与分屏。
  * - 每窗口背景模糊 25（真 backdrop 采样环境光底布）。
  * - Win11 式底部居中任务栏与开始菜单；平板横屏默认平铺窗口。
+ * - 桌面层 Mochi 化：快捷方式/小部件换 MochiSurface，
+ *   进度换 MochiProgressBar，桌面图标长按出窗口菜单；
+ *   窗口层（拖动/缩放/红绿灯/最大化/位置恢复）不碰。
  * - content 未注册的窗口不出现在开始菜单，Dock 常驻四入口
  *   若未注册则点按无内容——parent 必须注册全部 Win2Kind，
  *   集成时按此清单核对，禁摆设。例外：LYRICS 未注册时壳内
@@ -193,109 +198,158 @@ fun ShellRoot(
                     // 快捷方式再多也不溢出到 Dock 后：限高滚动
                     .heightIn(max = (desktopH - 140f).coerceAtLeast(120f).dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
             ) {
                 for (shortcut in desktopConfig.shortcuts) {
                     val kind = Win2Kind.entries
                         .firstOrNull { it.name == shortcut.kindName }
                         ?: continue
                     if (kind in hiddenKinds || kind !in effectiveContent) continue
-                    val iconInteraction = remember(kind) {
-                        MutableInteractionSource()
-                    }
-                    Column(
-                        Modifier.width(72.dp)
-                            .pressScale(iconInteraction)
-                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                            .clickable(
-                                interactionSource = iconInteraction,
-                                indication = null,
-                            ) { manager.open(kind) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    val state = manager.state(kind)
+                    // 长按窗口菜单与 Dock 同口径；点按仍直接开窗，
+                    // 纵滚中移动过阈值菜单放弃、滚动照常。
+                    MochiContextMenu(
+                        items = windowContextMenuItems(
+                            kind = kind,
+                            running = state.open,
+                            minimized = state.minimized,
+                            maximized = state.maximized,
+                            focused = manager.focused == kind &&
+                                !state.minimized,
+                            onOpen = { manager.open(kind) },
+                            onToggleMaximize = {
+                                manager.toggleMaximize(kind)
+                            },
+                            onMinimize = { manager.minimize(kind) },
+                            onClose = { manager.close(kind) },
+                        ),
+                        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                        cornerRadius = ShellTokens.CornerSmall,
                     ) {
-                        Box(
-                            Modifier.size(46.dp)
-                                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                                .background(
-                                    ShellTokens.GlassTint.copy(alpha = 0.72f),
-                                )
-                                .border(
-                                    0.5.dp, ShellTokens.GlassBorder,
-                                    RoundedCornerShape(ShellTokens.CornerSmall),
-                                ),
-                            contentAlignment = Alignment.Center,
+                        MochiSurface(
+                            modifier = Modifier
+                                .width(72.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription =
+                                        shortcut.title.ifBlank { kind.title }
+                                    stateDescription = when {
+                                        manager.focused == kind &&
+                                            !state.minimized -> "当前窗口"
+                                        state.minimized -> "已最小化"
+                                        state.open -> "已打开"
+                                        else -> "未打开"
+                                    }
+                                },
+                            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                            color = Color.Transparent,
+                            contentColor = ShellTokens.TextPrimary,
+                            onClick = { manager.open(kind) },
                         ) {
-                            Icon(
-                                kind.icon(), contentDescription = null,
-                                tint = ShellTokens.TextPrimary,
-                                modifier = Modifier.size(24.dp),
-                            )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = ShellTokens.TitleGap),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    Modifier.size(ShellTokens.TouchTarget)
+                                        .clip(
+                                            RoundedCornerShape(
+                                                ShellTokens.CornerSmall,
+                                            ),
+                                        )
+                                        .background(
+                                            ShellTokens.GlassTint
+                                                .copy(alpha = 0.72f),
+                                        )
+                                        .border(
+                                            0.5.dp, ShellTokens.GlassBorder,
+                                            RoundedCornerShape(
+                                                ShellTokens.CornerSmall,
+                                            ),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        kind.icon(),
+                                        contentDescription = null,
+                                        tint = ShellTokens.TextPrimary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(ShellTokens.IconGap))
+                                Text(
+                                    shortcut.title.ifBlank { kind.title },
+                                    color = ShellTokens.TextPrimary,
+                                    fontSize = 11.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            shortcut.title.ifBlank { kind.title },
-                            color = ShellTokens.TextPrimary,
-                            fontSize = 11.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
         }
         if (desktopConfig.showWidget) {
-            val widgetInteraction = remember {
-                MutableInteractionSource()
-            }
-            val widgetProgress by animateFloatAsState(
-                targetValue = cover.progress.coerceIn(0f, 1f),
-                animationSpec = tween(300, easing = LinearEasing),
-                label = "widgetProgress",
-            )
-            Column(
-                Modifier.align(Alignment.TopEnd)
-                    .pressScale(widgetInteraction)
+            // MochiSurface 玻璃卡 + MochiProgressBar（弹簧
+            // 过渡、G2 胶囊轨道）；点按仍打开封面目标，
+            // 宽度手机 184 / 平板 220 双适配口径不变。
+            MochiSurface(
+                modifier = Modifier.align(Alignment.TopEnd)
                     .padding(
                         end = ShellTokens.PageMargin,
                         top = ShellTokens.PageMargin,
                     )
-                    .width(if (desktopW < ShellTokens.TabletMinWidthDp) 184.dp else 220.dp)
-                    .clip(RoundedCornerShape(ShellTokens.CornerMedium))
-                    .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
-                    .border(
-                        0.5.dp, ShellTokens.GlassBorder,
-                        RoundedCornerShape(ShellTokens.CornerMedium),
+                    .width(
+                        if (desktopW < ShellTokens.TabletMinWidthDp) {
+                            184.dp
+                        } else {
+                            220.dp
+                        },
                     )
-                    .clickable(
-                        interactionSource = widgetInteraction,
-                        indication = null,
-                    ) { onCoverClick() }
-                    .padding(ShellTokens.CardPadding),
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "当前曲目 ${cover.title}"
+                        stateDescription = when {
+                            cover.isPreparing -> "准备中"
+                            cover.isPlaying -> "正在播放"
+                            else -> "已暂停"
+                        }
+                    },
+                shape = RoundedCornerShape(ShellTokens.CornerMedium),
+                color = ShellTokens.GlassTint.copy(alpha = 0.78f),
+                contentColor = ShellTokens.TextPrimary,
+                onClick = onCoverClick,
             ) {
-                Text(
-                    if (cover.isPlaying) "正在播放" else "已暂停",
-                    color = ShellTokens.TextSecondary, fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    cover.title, color = ShellTokens.TextPrimary,
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            ShellTokens.TextPrimary.copy(alpha = 0.18f),
-                        ),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .border(
+                            0.5.dp, ShellTokens.GlassBorder,
+                            RoundedCornerShape(ShellTokens.CornerMedium),
+                        )
+                        .padding(ShellTokens.CardPadding),
                 ) {
-                    Box(
-                        Modifier.fillMaxWidth(widgetProgress)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(cover.accent),
+                    Text(
+                        when {
+                            cover.isPreparing -> "准备中"
+                            cover.isPlaying -> "正在播放"
+                            else -> "已暂停"
+                        },
+                        color = ShellTokens.TextSecondary, fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(ShellTokens.IconGap))
+                    Text(
+                        cover.title, color = ShellTokens.TextPrimary,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(ShellTokens.TitleGap))
+                    MochiProgressBar(
+                        progress = cover.progress.coerceIn(0f, 1f),
+                        color = cover.accent,
+                        trackColor = ShellTokens.TextPrimary.copy(alpha = 0.18f),
+                        height = 4.dp,
                     )
                 }
             }
@@ -347,7 +401,7 @@ fun ShellRoot(
                 .padding(
                     start = ShellTokens.PageMargin,
                     end = ShellTokens.PageMargin,
-                    bottom = ShellTokens.BottomSafeInset + 10.dp,
+                    bottom = ShellTokens.BottomSafeInset + ShellTokens.TitleGap,
                 )
                 .zIndex(1_000_001f),
             contentAlignment = Alignment.BottomCenter,
@@ -391,6 +445,7 @@ fun ShellRoot(
                 onCoverClick = onCoverClick,
                 onDismissStartMenu = { startMenuOpen = false },
                 desktopWidthDp = desktopW,
+                ambient = ambient,
             )
         }
             }

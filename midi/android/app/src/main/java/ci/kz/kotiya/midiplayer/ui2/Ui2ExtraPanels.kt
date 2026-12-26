@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
@@ -17,7 +16,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -28,13 +26,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,14 +44,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -69,13 +61,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,7 +72,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import ci.kz.kotiya.midiplayer.RepeatMode
 import ci.kz.kotiya.midiplayer.SoundFontEntry
 import ci.kz.kotiya.midiplayer.SoundMode
@@ -100,9 +88,26 @@ import ci.kz.kotiya.midiplayer.core2.coreFormatTime
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiDialogTextField
+import ui.feice.mochi.basic.MochiDropdownDefaults
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiIconDropdown
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiSearchBar
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
+import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
  * UI2 补齐面板（安卓集成 B）：曲库 / 搜索与音色 / 中控台 /
@@ -305,6 +310,11 @@ private fun playOrToggle(
     )
 }
 
+/**
+ * 搜索框：MochiSearchBar 换芯（高 48 与筛选分段同档）。
+ * 放大镜/清除钮/聚焦取消钮由库给；清除与取消都走同一
+ * onQueryChange("")，查询语义不变。metrics 保留兼容调用方。
+ */
 @Composable
 private fun SearchField(
     query: String,
@@ -312,47 +322,22 @@ private fun SearchField(
     metrics: PanelMetrics = NarrowMetrics,
     onQueryChange: (String) -> Unit,
 ) {
-    val fieldSp = (metrics.bodySp.value + 1f).sp
-    Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(Ui2.Capsule)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .padding(horizontal = 16.dp, vertical = 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            singleLine = true,
-            textStyle = TextStyle(color = Win.TextMain, fontSize = fieldSp),
-            cursorBrush = SolidColor(Win.AccentBright),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            modifier = Modifier.weight(1f)
-                .semantics { contentDescription = placeholder }
-                .padding(
-                    vertical = if (metrics.isTablet) 12.dp else 8.dp,
-                ),
-            decorationBox = { inner ->
-                if (query.isEmpty()) {
-                    Text(
-                        placeholder, color = Win.TextDim, fontSize = fieldSp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                inner()
-            },
-        )
-        if (query.isNotEmpty()) {
-            Spacer(Modifier.width(8.dp))
-            Ui2Chip("清除", selected = false) { onQueryChange("") }
-        }
-    }
+    MochiSearchBar(
+        query = query,
+        onQueryChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = placeholder },
+        placeholder = placeholder,
+        cancelText = "取消搜索",
+        height = 48.dp,
+    )
 }
 
-/** 曲目行图标钮：触控区 40x48，内层视觉圆 36dp。
- *  宽不拉满 48：两颗并排会多吃 16dp 把标题挤截断。 */
+/**
+ * 曲目行图标圆钮：MochiIconButton 换芯，视觉圆 36dp，
+ * 外层 40x48 占位不变（两颗并排不多吃标题宽度）；
+ * 选中黑白反色语义不变，按压放大/高光/触感由库给。
+ */
 @Composable
 private fun TrackRowIconButton(
     glyph: String,
@@ -360,38 +345,36 @@ private fun TrackRowIconButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(description) { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
+    val style = if (selected) {
+        MochiButtonStyle.Filled
+    } else {
+        MochiButtonStyle.Glass
+    }
     Box(
-        Modifier.size(width = 40.dp, height = 48.dp)
-            .semantics(mergeDescendants = true) {
-                contentDescription = description
-                stateDescription = if (selected) "已选中" else "未选中"
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() },
+        Modifier.size(width = 40.dp, height = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier.size(36.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .clip(CircleShape)
-                .background(
-                    if (selected) {
-                        if (Win.isDark) Color.White else Color(0xFF101418)
-                    } else {
-                        Ui2.CardFillSoft
-                    },
-                )
-                .border(
-                    0.5.dp,
-                    if (selected) Color.Transparent else Ui2.Highlight,
-                    CircleShape,
-                ),
-            contentAlignment = Alignment.Center,
+        MochiIconButton(
+            onClick = onClick,
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                contentDescription = description
+                stateDescription = if (selected) "已选中" else "未选中"
+            },
+            style = style,
+            colors = MochiButtonDefaults.colors(style).copy(
+                container = when {
+                    selected && Win.isDark -> Color.White
+                    selected -> Color(0xFF101418)
+                    else -> Ui2.CardFillSoft
+                },
+                content = if (selected) Win.OnAccent else Win.TextMain,
+                outline = if (selected) {
+                    Color.Transparent
+                } else {
+                    Ui2.Highlight
+                },
+            ),
+            size = 36.dp,
         ) {
             Text(
                 glyph,
@@ -501,47 +484,56 @@ private fun TrackRow(
                 description = if (isFavorite) "取消收藏" else "收藏",
                 selected = isFavorite,
             ) { onToggleFavorite() }
-            // 更多操作菜单恒显（更换封面入口）
+            // 更多操作菜单恒显（更换封面入口）：MochiIconDropdown
+            // 换芯，圆钮 40dp 与收藏钮同宽、菜单右对齐包裹变形，
+            // 按住滑选/松手选中；项与回调与旧 DropdownMenu 一一对应，
+            // 删除为 destructive 红字。长按卡片不另加 ContextMenu：
+            // 封面长按已是换封面入口，避免双手势冲突与内容双组合。
             run {
                 Spacer(Modifier.width(4.dp))
-                Box {
-                    var menuOpen by remember { mutableStateOf(false) }
-                    TrackRowIconButton(
-                        glyph = "···",
-                        description = "更多操作",
-                        selected = false,
-                    ) { menuOpen = true }
-                    DropdownMenu(
+                var menuOpen by remember { mutableStateOf(false) }
+                val menuActions = buildList<Pair<String, () -> Unit>> {
+                    add("更换封面" to { coverPickerOpen = true })
+                    if (onRename != null) add("改名" to onRename)
+                    if (onDelete != null) add("删除" to onDelete)
+                }
+                Box(
+                    Modifier.size(width = 40.dp, height = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MochiIconDropdown(
                         expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
+                        onExpandedChange = { menuOpen = it },
+                        items = persistentListOf(
+                            *menuActions.map { (label, _) ->
+                                MochiItem(
+                                    label,
+                                    destructive = label == "删除",
+                                )
+                            }.toTypedArray(),
+                        ),
+                        onItemClick = { index ->
+                            menuActions.getOrNull(index)?.second?.invoke()
+                        },
+                        modifier = Modifier.semantics(
+                            mergeDescendants = true,
+                        ) {
+                            contentDescription = "更多操作"
+                        },
+                        colors = MochiDropdownDefaults.iconDropdownColors(
+                            buttonColor = Ui2.CardFillSoft,
+                            buttonContentColor = Win.TextMain,
+                            panelColor = Ui2.CardFill,
+                        ),
+                        size = 36.dp,
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("更换封面") },
-                            onClick = {
-                                menuOpen = false
-                                coverPickerOpen = true
-                            },
+                        Text(
+                            "···",
+                            color = Win.TextMain,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
                         )
-                        if (onRename != null) {
-                            DropdownMenuItem(
-                                text = { Text("改名") },
-                                onClick = {
-                                    menuOpen = false
-                                    onRename()
-                                },
-                            )
-                        }
-                        if (onDelete != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text("删除", color = Win.Danger)
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    onDelete()
-                                },
-                            )
-                        }
                     }
                 }
             }
@@ -913,75 +905,51 @@ internal fun Ui2LibraryPanel(
     }
 
     // 改名/显示别名：别名只改显示（setDisplayAlias），
-    // 重命名真改文件名（renameFile，收藏/记忆/别名随迁）
+    // 重命名真改文件名（renameFile，收藏/记忆/别名随迁）。
+    // MochiDialog 换芯（玻璃卡+胶囊动作钮+
+    // MochiDialogTextField 自动聚焦）。动作与旧版一一对应：
+    // 保存显示名（主）/ 重命名文件 / 清除别名（有别名时）/ 取消。
+    // 库语义：点动作先执行 onClick 再调 onDismissRequest 关闭，
+    // 故重命名文件点击后对话框即关、IO 完成后状态行报结果
+    // （旧版等 IO 完才关）；名称为空时「重命名文件」禁用，
+    // 不再靠状态行报错。点外面关闭与旧 Dialog 一致。
+    // 条件组合：入场动画有、退场动画无（关闭即移除组合）。
     renameTarget?.let { target ->
-        Dialog(onDismissRequest = { renameTarget = null }) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(Ui2.CardRadius)
-                    .background(Ui2.CardFill)
-                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                    .padding(24.dp),
-            ) {
-                Text(
-                    "改名", color = Win.TextMain, fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "原文件：${target.file.name}" +
-                        if (playerState.currentTrack?.id == target.id) {
-                            "（正在播放，改名不中断播放）"
-                        } else {
-                            ""
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { renameTarget = null },
+            title = "改名",
+            message = "原文件：${target.file.name}" +
+                if (playerState.currentTrack?.id == target.id) {
+                    "（正在播放，改名不中断播放）"
+                } else {
+                    ""
+                },
+            dismissOnOutsideTap = true,
+            actions = persistentListOf(
+                *buildList {
+                    add(
+                        MochiDialogAction(
+                            label = "保存显示名",
+                            role = MochiDialogActionRole.Primary,
+                        ) {
+                            val name = renameText.trim()
+                            library.setDisplayAlias(
+                                target.id, name.ifBlank { null },
+                            )
+                            status = if (name.isBlank()) {
+                                "已清除显示名，恢复默认名"
+                            } else {
+                                "显示名已改为「$name」（文件未改动）"
+                            }
                         },
-                    color = Win.TextDim, fontSize = 12.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(16.dp))
-                Box(
-                    Modifier.fillMaxWidth()
-                        .clip(Ui2.InnerRadius)
-                        .background(Ui2.CardFillSoft)
-                        .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    if (renameText.isEmpty()) {
-                        Text("输入新名称", color = Win.TextDim,
-                            fontSize = 14.sp)
-                    }
-                    BasicTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it.take(120) },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = Win.TextMain, fontSize = 14.sp,
-                        ),
-                        cursorBrush = SolidColor(Win.AccentBright),
-                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ui2PrimaryButton(
-                        "保存显示名", Modifier.weight(1f),
-                    ) {
-                        val name = renameText.trim()
-                        library.setDisplayAlias(
-                            target.id, name.ifBlank { null },
-                        )
-                        status = if (name.isBlank()) {
-                            "已清除显示名，恢复默认名"
-                        } else {
-                            "显示名已改为「$name」（文件未改动）"
-                        }
-                        renameTarget = null
-                    }
-                    Ui2GhostButton("重命名文件", Modifier.weight(1f)) {
-                        val name = renameText.trim()
-                        if (name.isBlank()) {
-                            status = "名称不能为空"
-                        } else {
+                    add(
+                        MochiDialogAction(
+                            label = "重命名文件",
+                            enabled = renameText.isNotBlank(),
+                        ) {
+                            val name = renameText.trim()
                             scope.launch {
                                 val renamed = withContext(Dispatchers.IO) {
                                     library.renameFile(target, name)
@@ -996,25 +964,34 @@ internal fun Ui2LibraryPanel(
                                 } else {
                                     "重命名失败：名称不合法或文件已被移动"
                                 }
-                                renameTarget = null
                             }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        },
+                    )
                     if (target.id in aliases) {
-                        Ui2GhostButton("清除别名", Modifier.weight(1f)) {
-                            library.setDisplayAlias(target.id, null)
-                            status = "已清除显示名别名，恢复默认名"
-                            renameTarget = null
-                        }
+                        add(
+                            MochiDialogAction(label = "清除别名") {
+                                library.setDisplayAlias(target.id, null)
+                                status = "已清除显示名别名，恢复默认名"
+                            },
+                        )
                     }
-                    Ui2GhostButton("取消", Modifier.weight(1f)) {
-                        renameTarget = null
-                    }
-                }
-            }
+                    add(
+                        MochiDialogAction(
+                            label = "取消",
+                            role = MochiDialogActionRole.Cancel,
+                        ),
+                    )
+                }.toTypedArray(),
+            ),
+        ) {
+            MochiDialogTextField(
+                value = renameText,
+                onValueChange = { renameText = it.take(120) },
+                placeholder = "输入新名称",
+                keyboardOptions = KeyboardOptions(
+                    imeAction = ImeAction.Done,
+                ),
+            )
         }
     }
 }
@@ -1221,7 +1198,7 @@ private fun SoundFontList(
                     }
                 }
                 if (downloading) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     val progress = download?.progress ?: -1f
                     if (progress >= 0f) {
                         ProgressBar(progress)
@@ -1256,22 +1233,19 @@ private fun SoundFontList(
     }
 }
 
+/** 下载/导入进度：MochiWavyProgressBar 换芯，值域 0..1 不变。 */
 @Composable
 private fun ProgressBar(fraction: Float) {
-    val animated by animateFloatAsState(
-        fraction.coerceIn(0f, 1f), tween(200), label = "progressBar",
+    MochiWavyProgressBar(
+        progress = fraction.coerceIn(0f, 1f),
+        modifier = Modifier.fillMaxWidth()
+            .semantics {
+                contentDescription =
+                    "进度 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
+            },
+        color = Color(0xFF22A8C7),
+        trackColor = Win.ButtonBg,
     )
-    Box(
-        Modifier.fillMaxWidth().height(6.dp)
-            .clip(Ui2.Capsule)
-            .background(Win.ButtonBg),
-    ) {
-        Box(
-            Modifier.fillMaxWidth(animated).height(6.dp)
-                .clip(Ui2.Capsule)
-                .background(Color(0xFF22A8C7)),
-        )
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -1316,9 +1290,16 @@ internal fun Ui2SearchPanel(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Ui2Chip("搜索曲目", segment == 0) { segment = 0 }
-            Ui2Chip("音色库", segment == 1) { segment = 1 }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 二选一分段：Mochi 果冻滑块（高 48 与旧 chip 触控档同）
+            MochiFilterSegmented(
+                labels = listOf("搜索曲目", "音色库"),
+                selectedIndex = segment,
+                onSelect = { segment = it },
+            )
             Spacer(Modifier.weight(1f))
             if (segment == 0) {
                 // 窄窗（320dp 最小窗宽）先让位：计数隐藏，
@@ -1386,7 +1367,7 @@ internal fun Ui2SearchPanel(
                             "先导入 .mid / .midi 文件。",
                             color = Win.TextDim, fontSize = 13.sp,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                         Row {
                             Ui2PrimaryButton("导入 MIDI") { onImportMidi() }
                             Spacer(Modifier.width(8.dp))
@@ -1408,7 +1389,7 @@ internal fun Ui2SearchPanel(
                             "换个关键词，或清除搜索。",
                             color = Win.TextDim, fontSize = 13.sp,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                         Ui2PrimaryButton("清除搜索") { query = "" }
                     }
                 }
@@ -1470,19 +1451,29 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                     color = Win.TextMain, fontSize = m.titleSp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Ui2Chip(
-                        "音符盒",
-                        playerState.soundMode == SoundMode.NOTEBLOCK,
-                    ) { CorePlayer.setSoundMode(SoundMode.NOTEBLOCK) }
-                    Ui2Chip(
-                        "真实乐器",
-                        playerState.soundMode == SoundMode.REAL,
-                    ) { CorePlayer.setSoundMode(SoundMode.REAL) }
-                }
+                Spacer(Modifier.height(8.dp))
+                // 发声模式二选一：Mochi 分段，回调与旧 chip 一致
+                MochiFilterSegmented(
+                    labels = listOf("音符盒", "真实乐器"),
+                    selectedIndex = if (
+                        playerState.soundMode == SoundMode.REAL
+                    ) {
+                        1
+                    } else {
+                        0
+                    },
+                    onSelect = { index ->
+                        CorePlayer.setSoundMode(
+                            if (index == 1) {
+                                SoundMode.REAL
+                            } else {
+                                SoundMode.NOTEBLOCK
+                            },
+                        )
+                    },
+                )
                 if (playerState.soundFontLoading) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2StatusLine("正在加载音色库…")
                 }
             }
@@ -1564,6 +1555,10 @@ private fun BigStat(
     }
 }
 
+/**
+ * 快捷入口磁贴：Mochi 玻璃按钮换芯（圆角 28 与卡片档同、
+ * 内边距 16），按压放大/高光由库给，不再自绘缩放。
+ */
 @Composable
 private fun BentoTile(
     title: String,
@@ -1572,29 +1567,41 @@ private fun BentoTile(
     metrics: PanelMetrics = NarrowMetrics,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(title) { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
-    Ui2Card(
-        modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.CardRadius)
-            .clickable(
-                interactionSource = interaction, indication = null,
-            ) { onClick() },
+    MochiButton(
+        onClick = onClick,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = if (subtitle.isBlank()) {
+                title
+            } else {
+                "$title，$subtitle"
+            }
+        },
+        style = MochiButtonStyle.Glass,
+        colors = MochiButtonDefaults.colors(MochiButtonStyle.Glass).copy(
+            container = Ui2.CardFill,
+            content = Win.TextMain,
+            outline = Ui2.Highlight,
+        ),
+        cornerRadius = 28.dp,
+        contentPadding = PaddingValues(16.dp),
+        minHeight = 56.dp,
     ) {
-        Text(
-            title,
-            color = Win.TextMain,
-            fontSize = (metrics.titleSp.value + 1f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        if (subtitle.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
+        Column(Modifier.fillMaxWidth()) {
             Text(
-                subtitle,
-                color = Win.TextDim, fontSize = metrics.subSp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                title,
+                color = Win.TextMain,
+                fontSize = (metrics.titleSp.value + 1f).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    subtitle,
+                    color = Win.TextDim, fontSize = metrics.subSp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1628,7 +1635,7 @@ internal fun Ui2ControlPanel(
             if (current != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TrackCover(current, Modifier.size(m.cover))
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             displayTitles[current.id]
@@ -1652,7 +1659,7 @@ internal fun Ui2ControlPanel(
                         if (playerState.isPlaying) "暂停" else "播放",
                     ) { CorePlayer.togglePlay() }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ui2GhostButton("打开走带") {
                         onOpenWindow(Win2Kind.TRANSPORT)
@@ -1676,7 +1683,7 @@ internal fun Ui2ControlPanel(
                     },
                     color = Win.TextDim, fontSize = m.bodySp,
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
                 Ui2PrimaryButton("打开曲库") { onOpenWindow(Win2Kind.LIBRARY) }
             }
         }
@@ -1707,7 +1714,7 @@ internal fun Ui2ControlPanel(
                         color = Win.TextDim, fontSize = m.bodySp,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(16.dp))
                 Ui2PrimaryButton("进入工坊") {
                     onOpenWindow(Win2Kind.WORKSHOP)
                 }
@@ -1937,7 +1944,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                             listOf(Color.Transparent, Ui2.Scrim),
                         ),
                     )
-                    .padding(if (m.isTablet) 20.dp else 16.dp),
+                    .padding(if (m.isTablet) 24.dp else 16.dp),
             ) {
                 Text(
                     title,
@@ -1976,7 +1983,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             ) {
                 Box(
                     Modifier.align(Alignment.TopEnd)
-                        .padding(12.dp)
+                        .padding(16.dp)
                         .clip(Ui2.Capsule)
                         .background(Ui2.Scrim)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -2053,19 +2060,26 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     color = Win.TextDim, fontSize = m.bodySp,
                 )
             }
-            Slider(
+            // 进度 scrubber：MochiSlider 换芯。拖动中只更新
+            // dragPosition 显示、松手才 seek，与旧版回调语义一致；
+            // 手势为库的相对拖动（按在哪都能拖、不点按跳值）。
+            MochiSlider(
                 value = position.toFloat(),
                 onValueChange = { dragPosition = it },
                 onValueChangeFinished = {
                     dragPosition?.let { CorePlayer.seekTo(it.toDouble()) }
                     dragPosition = null
                 },
+                modifier = Modifier.semantics {
+                    contentDescription = "播放进度，当前 " +
+                        "${coreFormatTime(position)} / " +
+                        coreFormatTime(duration)
+                },
                 valueRange = 0f..duration.toFloat().coerceAtLeast(0.01f),
                 enabled = duration > 0,
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color(0xFF22A8C7),
-                    inactiveTrackColor = Win.ButtonBg,
+                colors = MochiSliderDefaults.colors(
+                    activeTrack = Color(0xFF22A8C7),
+                    inactiveTrack = Win.ButtonBg,
                 ),
             )
             val abStart = playerState.abStart
@@ -2367,7 +2381,7 @@ internal fun Ui2AboutPanel() {
                 versionText,
                 color = Win.TextDim, fontSize = 13.sp,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 "把 MIDI 变成基岩版命令方块音乐，也能直接播放。",
                 color = Win.TextDim, fontSize = 13.sp, lineHeight = 20.sp,

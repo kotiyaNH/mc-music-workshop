@@ -18,12 +18,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,16 +30,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,13 +48,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -75,7 +67,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
@@ -120,6 +111,21 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSelectFrame
+import ui.feice.mochi.basic.MochiSelectionCheck
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.MochiTextFieldDefaults
+import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
  * UI2 MC 工坊（安卓全重建路3）：Wallet 层叠彩色步骤卡。
@@ -1616,97 +1622,88 @@ internal fun Ui2WorkshopPanel(
         }
     }
 
-    // 注入确认弹窗：确认后才 startExport，取消不注入不留状态
+    // 注入确认弹窗：MochiDialog（玻璃卡+滑选按钮），文案与
+    // 确认/取消接线原样；动作 onClick 后库自动调
+    // onDismissRequest，其赋值与动作内重复赋值同值无害。
+    // 点外面关闭保留原 Dialog 行为（dismissOnOutsideTap）。
     pendingInject?.let { pick ->
         val saveFile = pick.first
-        Dialog(onDismissRequest = {
-            consumedSavePick = pick.second
-            pendingInject = null
-        }) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(Ui2.CardRadius)
-                    .background(Ui2.CardFill)
-                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
-                    .padding(ShellTokens.PageMargin),
-            ) {
-                Text(
-                    "注入存档副本？",
-                    color = Win.TextMain, fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "存档：${saveFile.name}\n" +
-                        "曲目：${effectiveExportTitle()}\n" +
-                        if (pendingInjectKind ==
-                            Ui2ExportKind.INJECT_FUNCTION
-                        ) {
-                            "方式：一步注入函数并导出存档副本" +
-                                "（双写行为包注册、打开命令开关、" +
-                                "加密跟随原存档）\n"
-                        } else {
-                            ""
-                        } +
-                        "语法：" + if (
-                            effectiveSyntax(Ui2ExportKind.INJECT) ==
-                            CommandSyntax.INTERNATIONAL
-                        ) {
-                            "国际新语法"
-                        } else {
-                            "网易旧语法"
-                        } + if (commandStyle == CommandStyle.FOLLOW) {
-                            "（跟随格式，注入时探测存档平台）"
-                        } else {
-                            "（按你的显式选择，不强制改写）"
-                        } + "\n存档加密：自动识别（加密/解密均可），副本" +
-                        if (!saveEncryptionExplicit) {
-                            "默认跟随原存档（原存档加密则保持加密，" +
-                                "明文则保持明文；想改先在导出设置里" +
-                                "点选明文/加密）"
-                        } else if (
-                            saveEncryption == SaveEncryption.ENCRYPTED
-                        ) {
-                            "按你的显式选择加密" +
-                                "（沿用原存档密钥，明文输入用默认密钥）"
-                        } else {
-                            "按你的显式选择解密（明文 db）"
-                        } + "\n原存档不动，生成注入副本后另选保存位置。",
-                    color = Win.TextDim, fontSize = 13.sp,
-                )
-                parseWarning?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "⚠ $it",
-                        color = Color(0xFFB7791F), fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Ui2GhostButton("取消", Modifier.weight(1f)) {
-                        consumedSavePick = pick.second
-                        pendingInject = null
-                        status = "已取消注入，原存档未改动"
-                        statusError = false
-                    }
-                    Ui2PrimaryButton(
-                        "确认注入", Modifier.weight(1f),
-                        enabled = !exporting,
+        MochiDialog(
+            visible = true,
+            onDismissRequest = {
+                consumedSavePick = pick.second
+                pendingInject = null
+            },
+            title = "注入存档副本？",
+            message =
+                "存档：${saveFile.name}\n" +
+                    "曲目：${effectiveExportTitle()}\n" +
+                    if (pendingInjectKind ==
+                        Ui2ExportKind.INJECT_FUNCTION
                     ) {
-                        consumedSavePick = pick.second
-                        pendingInject = null
-                        expanded = 5
-                        if (!startExport(pendingInjectKind, saveFile)) {
-                            // 语法/混音警告拦截：保留重试入口，
-                            // 看完警告点"按警告继续注入"免重选存档
-                            injectRetry = saveFile
-                        }
+                        "方式：一步注入函数并导出存档副本" +
+                            "（双写行为包注册、打开命令开关、" +
+                            "加密跟随原存档）\n"
+                    } else {
+                        ""
+                    } +
+                    "语法：" + if (
+                        effectiveSyntax(Ui2ExportKind.INJECT) ==
+                        CommandSyntax.INTERNATIONAL
+                    ) {
+                        "国际新语法"
+                    } else {
+                        "网易旧语法"
+                    } + if (commandStyle == CommandStyle.FOLLOW) {
+                        "（跟随格式，注入时探测存档平台）"
+                    } else {
+                        "（按你的显式选择，不强制改写）"
+                    } + "\n存档加密：自动识别（加密/解密均可），副本" +
+                    if (!saveEncryptionExplicit) {
+                        "默认跟随原存档（原存档加密则保持加密，" +
+                            "明文则保持明文；想改先在导出设置里" +
+                            "点选明文/加密）"
+                    } else if (
+                        saveEncryption == SaveEncryption.ENCRYPTED
+                    ) {
+                        "按你的显式选择加密" +
+                            "（沿用原存档密钥，明文输入用默认密钥）"
+                    } else {
+                        "按你的显式选择解密（明文 db）"
+                    } + "\n原存档不动，生成注入副本后另选保存位置。",
+            dismissOnOutsideTap = true,
+            actions = persistentListOf(
+                MochiDialogAction(
+                    "取消",
+                    role = MochiDialogActionRole.Cancel,
+                ) {
+                    consumedSavePick = pick.second
+                    pendingInject = null
+                    status = "已取消注入，原存档未改动"
+                    statusError = false
+                },
+                MochiDialogAction(
+                    "确认注入",
+                    role = MochiDialogActionRole.Primary,
+                    enabled = !exporting,
+                ) {
+                    consumedSavePick = pick.second
+                    pendingInject = null
+                    expanded = 5
+                    if (!startExport(pendingInjectKind, saveFile)) {
+                        // 语法/混音警告拦截：保留重试入口，
+                        // 看完警告点"按警告继续注入"免重选存档
+                        injectRetry = saveFile
                     }
-                }
+                },
+            ),
+        ) {
+            parseWarning?.let {
+                Text(
+                    "⚠ $it",
+                    color = Color(0xFFB7791F), fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }
@@ -1795,39 +1792,40 @@ internal fun Ui2WorkshopPanel(
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .clip(Ui2.InnerRadius)
-                                .background(
-                                    Color.White.copy(alpha = 0.14f),
-                                )
-                                .heightIn(min = 48.dp)
-                                .padding(
-                                    horizontal = 12.dp,
-                                    vertical = 10.dp,
-                                ),
-                        ) {
-                            BasicTextField(
-                                value = exportTitleEdits[song.id]
-                                    ?: displayTitle(song),
-                                onValueChange = { value ->
-                                    exportTitleEdits =
-                                        if (value == displayTitle(song)) {
-                                            exportTitleEdits - song.id
-                                        } else {
-                                            exportTitleEdits +
-                                                (song.id to value)
-                                        }
-                                },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                ),
-                                cursorBrush = SolidColor(Color.White),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        // Mochi 胶囊输入框：彩卡上白字/白光标，
+                        // 关清除钮保原编辑语义（不一键清空标题）
+                        MochiTextField(
+                            value = exportTitleEdits[song.id]
+                                ?: displayTitle(song),
+                            onValueChange = { value ->
+                                exportTitleEdits =
+                                    if (value == displayTitle(song)) {
+                                        exportTitleEdits - song.id
+                                    } else {
+                                        exportTitleEdits +
+                                            (song.id to value)
+                                    }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "所选曲名",
+                            singleLine = true,
+                            clearButton = false,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 14.sp,
+                            ),
+                            colors = MochiTextFieldDefaults.colors(
+                                container = Color.White
+                                    .copy(alpha = 0.14f),
+                                content = Color.White,
+                                placeholder = Color.White
+                                    .copy(alpha = 0.5f),
+                                cursor = Color.White,
+                                icon = Color.White.copy(alpha = 0.7f),
+                                supporting = Color.White
+                                    .copy(alpha = 0.65f),
+                            ),
+                        )
                         Text(
                             "导入曲名：" + (parsed?.trackNames
                                 ?.firstOrNull()?.takeIf {
@@ -1871,34 +1869,42 @@ internal fun Ui2WorkshopPanel(
                                 .heightIn(max = if (wide) 440.dp else 280.dp)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement =
-                                Arrangement.spacedBy(6.dp),
+                                Arrangement.spacedBy(8.dp),
                         ) {
                             for (row in songs.chunked(songCols)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement =
-                                        Arrangement.spacedBy(6.dp),
+                                        Arrangement.spacedBy(8.dp),
                                 ) {
                                     for (item in row) {
                                         val sel = item.id == song.id
+                                        // 选曲行：MochiSurface 按压高光+
+                                        // 48 触控下限，选中白底原样
+                                        MochiSurface(
+                                            modifier = Modifier.weight(1f),
+                                            enabled = !exporting,
+                                            shape = Ui2.InnerRadius,
+                                            color = if (sel) {
+                                                Color.White
+                                            } else {
+                                                Color.Black
+                                                    .copy(alpha = 0.35f)
+                                            },
+                                            contentColor = if (sel) {
+                                                Color.Black
+                                            } else {
+                                                Color.White
+                                            },
+                                            onClick = {
+                                                pickedId = item.id
+                                            },
+                                        ) {
                                         Row(
-                                            Modifier.weight(1f)
-                                                .clip(Ui2.InnerRadius)
-                                                .background(
-                                                    if (sel) {
-                                                        Color.White
-                                                    } else {
-                                                        Color.Black.copy(
-                                                            alpha = 0.35f,
-                                                        )
-                                                    },
-                                                )
-                                                .clickable(enabled = !exporting) {
-                                                    pickedId = item.id
-                                                }
+                                            Modifier.fillMaxWidth()
                                                 .padding(
-                                                    horizontal = 14.dp,
-                                                    vertical = if (wide) 12.dp else 10.dp,
+                                                    horizontal = 16.dp,
+                                                    vertical = 8.dp,
                                                 ),
                                             verticalAlignment =
                                                 Alignment.CenterVertically,
@@ -1934,6 +1940,7 @@ internal fun Ui2WorkshopPanel(
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                             )
+                                        }
                                         }
                                     }
                                     repeat(songCols - row.size) {
@@ -1977,11 +1984,15 @@ internal fun Ui2WorkshopPanel(
                         val muted = ch.channel in mutedVoices
                         val sound = soundOverrides[ch.channel]
                             ?: ch.defaultSound
+                        MochiSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = Ui2.InnerRadius,
+                            color = Color.Black.copy(alpha = 0.25f),
+                            contentColor = Color.White,
+                        ) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .clip(Ui2.InnerRadius)
-                                .background(Color.Black.copy(alpha = 0.25f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -2019,6 +2030,7 @@ internal fun Ui2WorkshopPanel(
                                         soundOverrides + (ch.channel to s)
                                 }
                             }
+                        }
                         }
                     }
                     val channelCols = detailCols
@@ -2173,11 +2185,15 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 4 -> {
+                    MochiSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = Ui2.InnerRadius,
+                        color = Ui2.CardFill,
+                        contentColor = Win.TextMain,
+                    ) {
                     Box(
                         Modifier.fillMaxWidth()
-                            .clip(Ui2.InnerRadius)
-                            .background(Ui2.CardFill)
-                            .padding(if (wide) 12.dp else 8.dp),
+                            .padding(if (wide) 16.dp else 8.dp),
                     ) {
                         // 预览左右分区需详情够宽，否则每侧竖条裁切
                         if (detailW >= 980.dp) {
@@ -2221,6 +2237,7 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    }
                 }
                 else -> {
                     // 存档加密选择（世界 zip/注入生效，结构无 db
@@ -2250,19 +2267,13 @@ internal fun Ui2WorkshopPanel(
                             ),
                         )) {
                             // 未显式点选时两边都不打勾：
-                            // 注入走默认跟随，不是已选明文
+                            // 注入走默认跟随，不是已选明文。
+                            // MochiSurface 按压高光，选中勾换
+                            // MochiSelectionCheck（原 ✓ 前缀退役）
                             val sel = saveEncryptionExplicit &&
                                 saveEncryption == value
-                            Column(
-                                Modifier.weight(1f)
-                                    .clip(Ui2.InnerRadius)
-                                    .background(
-                                        if (sel) {
-                                            Color.White
-                                        } else {
-                                            Color.Black.copy(alpha = 0.35f)
-                                        },
-                                    )
+                            MochiSurface(
+                                modifier = Modifier.weight(1f)
                                     .border(
                                         if (sel) 1.5.dp else 0.5.dp,
                                         if (sel) {
@@ -2271,35 +2282,65 @@ internal fun Ui2WorkshopPanel(
                                             Ui2.Highlight
                                         },
                                         Ui2.InnerRadius,
-                                    )
-                                    .clickable(enabled = !exporting) {
-                                        saveEncryptionName = value.name
-                                        saveEncryptionExplicit = true
-                                    }
-                                    .padding(
-                                        horizontal = 14.dp,
-                                        vertical = if (wide) 12.dp else 10.dp,
                                     ),
+                                enabled = !exporting,
+                                shape = Ui2.InnerRadius,
+                                color = if (sel) {
+                                    Color.White
+                                } else {
+                                    Color.Black.copy(alpha = 0.35f)
+                                },
+                                contentColor = if (sel) {
+                                    Color.Black
+                                } else {
+                                    Color.White
+                                },
+                                onClick = {
+                                    saveEncryptionName = value.name
+                                    saveEncryptionExplicit = true
+                                },
                             ) {
-                                Text(
-                                    (if (sel) "✓ " else "") + label,
-                                    color = if (sel) {
-                                        Color.Black
-                                    } else {
-                                        Color.White
-                                    },
-                                    fontSize = if (wide) 15.sp else 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    desc,
-                                    color = if (sel) {
-                                        Color.Black.copy(alpha = 0.65f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.75f)
-                                    },
-                                    fontSize = 12.sp,
-                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 8.dp,
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            label,
+                                            color = if (sel) {
+                                                Color.Black
+                                            } else {
+                                                Color.White
+                                            },
+                                            fontSize = if (wide) {
+                                                15.sp
+                                            } else {
+                                                14.sp
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            desc,
+                                            color = if (sel) {
+                                                Color.Black
+                                                    .copy(alpha = 0.65f)
+                                            } else {
+                                                Color.White
+                                                    .copy(alpha = 0.75f)
+                                            },
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                    if (sel) {
+                                        Spacer(Modifier.width(8.dp))
+                                        MochiSelectionCheck(true)
+                                    }
+                                }
                             }
                         }
                     }
@@ -2340,35 +2381,58 @@ internal fun Ui2WorkshopPanel(
                                     Arrangement.spacedBy(8.dp),
                             ) {
                                 for (kind in row) {
-                                    Row(
-                                        Modifier.weight(1f)
-                                            .clip(Ui2.InnerRadius)
-                                            .background(
-                                                Color.Black.copy(alpha = 0.35f),
-                                            )
+                                    // 导出格式动作卡：MochiButton
+                                    // 按压形变+指尖高光+触感；
+                                    // Tonal 自定义色保彩卡上黑罩
+                                    // 对比（玻璃样式会垫主题面色
+                                    // 洗淡，不用）。接线原样。
+                                    MochiButton(
+                                        onClick = {
+                                            if (kind ==
+                                                Ui2ExportKind.INJECT ||
+                                                kind == Ui2ExportKind
+                                                    .INJECT_FUNCTION
+                                            ) {
+                                                pendingInjectKind = kind
+                                                // 先选存档文件、回来
+                                                // 自动导（警告在
+                                                // startExport 内）
+                                                onPickSave()
+                                            } else {
+                                                startExport(kind)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
                                             .border(
                                                 0.5.dp, Ui2.Highlight,
                                                 Ui2.InnerRadius,
-                                            )
-                                            .clickable(enabled = !exporting) {
-                                                if (kind == Ui2ExportKind.INJECT ||
-                                                    kind == Ui2ExportKind.INJECT_FUNCTION
-                                                ) {
-                                                    pendingInjectKind = kind
-                                                    // 先选存档文件、回来
-                                                    // 自动导（警告在
-                                                    // startExport 内）
-                                                    onPickSave()
-                                                } else {
-                                                    startExport(kind)
-                                                }
-                                            }
-                                            .padding(
-                                                horizontal = 14.dp,
-                                                vertical = if (wide) 16.dp else 12.dp,
                                             ),
-                                        verticalAlignment =
-                                            Alignment.CenterVertically,
+                                        enabled = !exporting,
+                                        style = MochiButtonStyle.Tonal,
+                                        colors = MochiButtonColors(
+                                            container = Color.Black
+                                                .copy(alpha = 0.35f),
+                                            content = Color.White,
+                                            outline = Color.Transparent,
+                                            pressedContainer = Color.White
+                                                .copy(alpha = 0.12f),
+                                            glow = Color.White
+                                                .copy(alpha = 0.24f),
+                                            disabledContainer = Color.Black
+                                                .copy(alpha = 0.35f),
+                                            disabledContent = Color.White
+                                                .copy(alpha = 0.38f),
+                                        ),
+                                        cornerRadius =
+                                            ShellTokens.CornerSmall,
+                                        contentPadding = PaddingValues(
+                                            horizontal = 16.dp,
+                                            vertical = if (wide) {
+                                                16.dp
+                                            } else {
+                                                8.dp
+                                            },
+                                        ),
                                     ) {
                                         Ui2WsExportIcon(
                                             kind,
@@ -2376,11 +2440,16 @@ internal fun Ui2WorkshopPanel(
                                                 if (wide) 54.dp else 46.dp,
                                             ),
                                         )
-                                        Spacer(Modifier.width(12.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(kind.label, color = Color.White,
-                                                fontSize = if (wide) 15.sp else 14.sp,
-                                                fontWeight = FontWeight.Bold)
+                                            Text(kind.label,
+                                                color = Color.White,
+                                                fontSize = if (wide) {
+                                                    15.sp
+                                                } else {
+                                                    14.sp
+                                                },
+                                                fontWeight =
+                                                    FontWeight.Bold)
                                             Text(kind.desc,
                                                 color = Color.White.copy(
                                                     alpha = 0.75f,
@@ -2426,13 +2495,15 @@ internal fun Ui2WorkshopPanel(
                     }
                     for (entry in archiveSaves) {
                         Spacer(Modifier.height(8.dp))
+                        MochiSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = Ui2.InnerRadius,
+                            color = Color.Black.copy(alpha = 0.35f),
+                            contentColor = Color.White,
+                        ) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .clip(Ui2.InnerRadius)
-                                .background(
-                                    Color.Black.copy(alpha = 0.35f),
-                                )
-                                .padding(12.dp),
+                                .padding(16.dp),
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
@@ -2559,48 +2630,38 @@ internal fun Ui2WorkshopPanel(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                Box(
-                                    Modifier.fillMaxWidth()
-                                        .clip(Ui2.InnerRadius)
-                                        .background(
-                                            Color.White.copy(
-                                                alpha = 0.14f,
-                                            ),
-                                        )
-                                        .heightIn(min = 48.dp)
-                                        .padding(
-                                            horizontal = 12.dp,
-                                            vertical = 10.dp,
+                                // Mochi 胶囊输入框（占位/白字同
+                                // 选曲名框，关清除钮保原语义）
+                                MochiTextField(
+                                    value = outputName,
+                                    onValueChange = { value ->
+                                        archiveOutputNames =
+                                            archiveOutputNames +
+                                            (entry.dir.path to value)
+                                        copiedPlayCommand = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = "输出名称",
+                                    singleLine = true,
+                                    clearButton = false,
+                                    textStyle = TextStyle(
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                    ),
+                                    colors =
+                                        MochiTextFieldDefaults.colors(
+                                            container = Color.White
+                                                .copy(alpha = 0.14f),
+                                            content = Color.White,
+                                            placeholder = Color.White
+                                                .copy(alpha = 0.5f),
+                                            cursor = Color.White,
+                                            icon = Color.White
+                                                .copy(alpha = 0.7f),
+                                            supporting = Color.White
+                                                .copy(alpha = 0.65f),
                                         ),
-                                ) {
-                                    if (outputName.isEmpty()) {
-                                        Text(
-                                            "输出名称",
-                                            color = Color.White.copy(
-                                                alpha = 0.5f,
-                                            ),
-                                            fontSize = 14.sp,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = outputName,
-                                        onValueChange = { value ->
-                                            archiveOutputNames =
-                                                archiveOutputNames +
-                                                (entry.dir.path to value)
-                                            copiedPlayCommand = null
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                        ),
-                                        cursorBrush = SolidColor(
-                                            Color.White,
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                )
                                 Text(
                                     "将生成 $base.mcpack 行为包" +
                                         "（含函数与调度）与节拍表。" +
@@ -2621,23 +2682,25 @@ internal fun Ui2WorkshopPanel(
                                 )
                                 // 窄窗指令与复制钮纵排，长函数名
                                 // 换行不截断
-                                Box(
-                                    Modifier.fillMaxWidth()
-                                        .clip(Ui2.InnerRadius)
-                                        .background(
-                                            Color.White.copy(alpha = 0.14f),
-                                        )
-                                        .heightIn(min = 48.dp)
-                                        .padding(
-                                            horizontal = 12.dp,
-                                            vertical = 10.dp,
-                                        ),
+                                MochiSurface(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    shape = Ui2.InnerRadius,
+                                    color = Color.White
+                                        .copy(alpha = 0.14f),
+                                    contentColor = Color.White,
                                 ) {
                                     Text(
                                         playCommand,
                                         color = Color.White,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = 8.dp,
+                                            ),
                                     )
                                 }
                                 Ui2GhostButton(
@@ -2697,19 +2760,20 @@ internal fun Ui2WorkshopPanel(
                                 }
                             }
                         }
+                        }
                     }
                     if (exporting) {
                         Spacer(Modifier.height(12.dp))
                         val animated by animateFloatAsState(
                             progress, tween(200), label = "wsProg",
                         )
-                        LinearProgressIndicator(
-                            progress = { animated },
-                            modifier = Modifier.fillMaxWidth()
-                                .height(6.dp)
-                                .clip(Ui2.Capsule),
+                        // 波形进度（完成/减弱动态自动拉直）
+                        MochiWavyProgressBar(
+                            progress = animated,
+                            modifier = Modifier.fillMaxWidth(),
                             color = Color.White,
-                            trackColor = Color.Black.copy(alpha = 0.4f),
+                            trackColor = Color.Black
+                                .copy(alpha = 0.4f),
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(
@@ -2780,47 +2844,51 @@ internal fun Ui2WorkshopPanel(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                Row(
-                    Modifier.clip(Ui2.Capsule)
-                        .background(Ui2.CardFillSoft)
-                        .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Ui2Chip(
+                // 双段胶囊换桥接分段（果冻滑块+滑选触感，
+                // 高 48 与圆钮同高；窄窗/大字体标签缩短原样）
+                MochiFilterSegmented(
+                    labels = listOf(
                         if (compactBar && hugeFont) "步骤" else "流水线",
-                        tab == 0, compact = compactBar,
-                    ) { tab = 0 }
-                    Ui2Chip(
                         if (compactBar) "记录" else "导出记录",
-                        tab == 1, compact = compactBar,
-                    ) { tab = 1 }
-                }
+                    ),
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                )
                 Spacer(Modifier.width(8.dp))
-                val quickInteraction = remember { MutableInteractionSource() }
-                val quickScale = rememberPressScale(quickInteraction)
-                Box(
-                    Modifier.size(ShellTokens.RoundButtonSize)
-                        .graphicsLayer {
-                            scaleX = quickScale; scaleY = quickScale
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            if (Win.isDark) Color.White else Color(0xFF101418),
-                        )
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = "快速导出网易版世界 zip"
-                        }
-                        .clickable(
-                            interactionSource = quickInteraction,
-                            indication = null,
-                            enabled = !exporting,
-                        ) {
-                            tab = 0
-                            expanded = 5
-                            startExport(Ui2ExportKind.FLAT_ZIP)
+                // 快速导出圆钮：MochiIconButton 按压形变+
+                // 高光，黑白反色与无障碍描述原样
+                MochiIconButton(
+                    onClick = {
+                        tab = 0
+                        expanded = 5
+                        startExport(Ui2ExportKind.FLAT_ZIP)
+                    },
+                    modifier = Modifier.semantics(
+                        mergeDescendants = true,
+                    ) {
+                        contentDescription = "快速导出网易版世界 zip"
+                    },
+                    enabled = !exporting,
+                    style = MochiButtonStyle.Filled,
+                    colors = MochiButtonColors(
+                        container = if (Win.isDark) {
+                            Color.White
+                        } else {
+                            Color(0xFF101418)
                         },
-                    contentAlignment = Alignment.Center,
+                        content = Win.OnAccent,
+                        outline = Color.Transparent,
+                        pressedContainer = Color.Transparent,
+                        glow = Color.White.copy(alpha = 0.24f),
+                        disabledContainer = if (Win.isDark) {
+                            Color.White.copy(alpha = 0.38f)
+                        } else {
+                            Color(0xFF101418).copy(alpha = 0.38f)
+                        },
+                        disabledContent = Win.OnAccent
+                            .copy(alpha = 0.38f),
+                    ),
+                    size = ShellTokens.RoundButtonSize,
                 ) {
                     Text("↓", color = Win.OnAccent, fontSize = 20.sp,
                         fontWeight = FontWeight.Bold)
@@ -2967,7 +3035,9 @@ private fun Ui2Stat(label: String, value: String, large: Boolean = false) {
     }
 }
 
-/** 层叠步骤卡：彩色渐变+54%压暗保白字对比，展开动画。 */
+/** 层叠步骤卡：MochiSurface 容器（彩色渐变+54%压暗罩
+ *  保白字对比原样叠在内层），卡头 MochiSurface 按钮
+ *  （48 触控下限+按压高光），展开动画原样。 */
 @Composable
 private fun Ui2StepCard(
     step: Ui2Step,
@@ -2985,26 +3055,34 @@ private fun Ui2StepCard(
         if (expanded) 1f else 0.985f,
         tween(260, easing = FastOutSlowInEasing), label = "stepLift",
     )
-    Box(
-        Modifier.fillMaxWidth()
+    MochiSurface(
+        modifier = Modifier.fillMaxWidth()
             .then(if (animateEnter) Modifier.ui2Enter(index) else Modifier)
             .graphicsLayer { scaleX = lift; scaleY = lift }
-            .clip(Ui2.CardRadius)
-            .background(
+            .border(
+                if (selected) 1.5.dp else 0.5.dp,
+                if (selected) {
+                    Color.White.copy(alpha = 0.85f)
+                } else {
+                    Ui2.Highlight
+                },
+                Ui2.CardRadius,
+            ),
+        shape = Ui2.CardRadius,
+        color = step.color,
+        contentColor = Color.White,
+    ) {
+        // 渐变+压暗罩只压背景不压内容：先画罩再画内容列
+        Box(
+            Modifier.matchParentSize().background(
                 Brush.linearGradient(
                     listOf(
                         step.color,
                         step.color.copy(alpha = 0.72f),
                     ),
                 ),
-            )
-            .border(
-                if (selected) 1.5.dp else 0.5.dp,
-                if (selected) Color.White.copy(alpha = 0.85f) else Ui2.Highlight,
-                Ui2.CardRadius,
             ),
-    ) {
-        // 压暗罩只压背景不压内容：先画罩再画内容列
+        )
         Box(Modifier.matchParentSize().background(Ui2.Scrim))
         Column(
             Modifier.padding(
@@ -3012,18 +3090,29 @@ private fun Ui2StepCard(
                 vertical = if (large) 16.dp else 14.dp,
             ),
         ) {
+            MochiSurface(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = collapsible,
+                shape = Ui2.InnerRadius,
+                color = Color.Transparent,
+                contentColor = Color.White,
+                onClick = if (collapsible) {
+                    { onToggle() }
+                } else {
+                    null
+                },
+            ) {
             Row(
-                Modifier.fillMaxWidth()
-                    .clickable(enabled = collapsible) { onToggle() },
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(step.number, color = Color.White.copy(alpha = 0.75f),
                     fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(step.title, color = Color.White,
                     fontSize = if (large) 20.sp else 18.sp,
                     fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     summary,
                     color = Color.White.copy(alpha = 0.8f),
@@ -3047,9 +3136,10 @@ private fun Ui2StepCard(
                     )
                 }
             }
+            }
             if (content != null) {
                 Ui2Expand(expanded) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
                     content()
                 }
             }
@@ -3117,7 +3207,11 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
 
 // ---------------- 可视化选择组件（程序化 Canvas，无外部素材） ----------------
 
-/** 工坊彩卡内选择卡：选中白描边 2dp + 右上白圆勾，未选黑罩。 */
+/** 工坊彩卡内选择卡：MochiSelectFrame（选中同心描边+
+ *  回弹放大、未选收小细描边、按压跟手形变、单选无障碍
+ *  语义）+ MochiSelectionCheck 勾；内层黑罩/白罩保彩卡
+ *  白字对比原样。语法/音色/方块/布局四网格共用此芯。
+ *  库无 enabled 参数：禁用时吞点击（现调用方恒启用）。 */
 @Composable
 private fun Ui2WsPickCard(
     selected: Boolean,
@@ -3126,36 +3220,32 @@ private fun Ui2WsPickCard(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier
-            .clip(Ui2.InnerRadius)
-            .background(
-                if (selected) {
-                    Color.White.copy(alpha = 0.22f)
-                } else {
-                    Color.Black.copy(alpha = 0.35f)
-                },
-            )
-            .border(
-                if (selected) 2.dp else 0.5.dp,
-                if (selected) Color.White else Ui2.Highlight,
-                Ui2.InnerRadius,
-            )
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+    MochiSelectFrame(
+        selected = selected,
+        onClick = { if (enabled) onClick() },
+        modifier = modifier,
+        cornerRadius = ShellTokens.CornerSmall,
     ) {
-        Column(
-            Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) { content() }
-        if (selected) {
-            Box(
-                Modifier.align(Alignment.TopEnd).size(20.dp)
-                    .clip(CircleShape).background(Color.White),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("✓", color = Color.Black, fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold)
+        Box(
+            Modifier.fillMaxSize()
+                .background(
+                    if (selected) {
+                        Color.White.copy(alpha = 0.22f)
+                    } else {
+                        Color.Black.copy(alpha = 0.35f)
+                    },
+                )
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+        ) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { content() }
+            if (selected) {
+                MochiSelectionCheck(
+                    true,
+                    Modifier.align(Alignment.TopEnd),
+                )
             }
         }
     }
@@ -3360,51 +3450,57 @@ private fun Ui2WsBackpackGrid(
 ) {
     // 格高跟格宽走（9 列）：宽屏不再扁条、窄屏不再细高条
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cellH = ((maxWidth - 40.dp) / 9).coerceIn(40.dp, 64.dp)
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        val cellH = ((maxWidth - 32.dp) / 9).coerceIn(40.dp, 64.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (row in (0..35).chunked(9)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 for (index in row) {
                     val sel = index == slot
-                    Box(
-                        Modifier.weight(1f)
+                    // 格位：MochiSurface 按压高光，数量徽
+                    // MochiBadge（数字滚动），选中描边原样
+                    MochiSurface(
+                        modifier = Modifier.weight(1f)
                             .height(cellH)
-                            .clip(Ui2.SmallRadius)
-                            .background(
-                                if (sel) {
-                                    Color.White.copy(alpha = 0.24f)
-                                } else {
-                                    Color.Black.copy(alpha = 0.35f)
-                                },
-                            )
                             .border(
                                 if (sel) 2.dp else 0.5.dp,
-                                if (sel) Color.White else Ui2.Highlight,
+                                if (sel) {
+                                    Color.White
+                                } else {
+                                    Ui2.Highlight
+                                },
                                 Ui2.SmallRadius,
-                            )
-                            .clickable { onSelect(index) },
-                        contentAlignment = Alignment.Center,
+                            ),
+                        shape = Ui2.SmallRadius,
+                        color = if (sel) {
+                            Color.White.copy(alpha = 0.24f)
+                        } else {
+                            Color.Black.copy(alpha = 0.35f)
+                        },
+                        contentColor = Color.White,
+                        onClick = { onSelect(index) },
                     ) {
                         Text("$index",
                             color = Color.White.copy(alpha = 0.55f),
                             fontSize = 9.sp,
                             modifier = Modifier.align(Alignment.TopStart)
-                                .padding(start = 4.dp, top = 2.dp))
+                                .padding(start = 4.dp, top = 4.dp))
                         if (sel) {
-                            Ui2WsBlockIcon(blockId, Modifier.size(30.dp))
-                            Box(
-                                Modifier.align(Alignment.BottomEnd)
-                                    .clip(Ui2.Capsule)
-                                    .background(Color.White)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            ) {
-                                Text("×$count", color = Color.Black,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold)
-                            }
+                            Ui2WsBlockIcon(
+                                blockId,
+                                Modifier.size(30.dp)
+                                    .align(Alignment.Center),
+                            )
+                            MochiBadge(
+                                text = "×$count",
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 4.dp, bottom = 4.dp),
+                                color = Color.White,
+                                contentColor = Color.Black,
+                            )
                         }
                     }
                 }
@@ -3570,7 +3666,7 @@ private fun Ui2WsWaveIcon(sound: Sound, modifier: Modifier) {
 private fun Ui2WsSoundGrid(selected: Sound, onSelect: (Sound) -> Unit) {
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         for (s in Sound.entries) {
             if (s == Sound.DRUMS) continue

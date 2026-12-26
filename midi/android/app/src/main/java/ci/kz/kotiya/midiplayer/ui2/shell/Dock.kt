@@ -1,8 +1,6 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -16,12 +14,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,15 +32,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HelpOutline
@@ -52,14 +48,17 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Waves
@@ -79,22 +78,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,6 +100,19 @@ import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import ui.feice.mochi.basic.MochiAvatar
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonColors
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiContextMenu
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiProgressRing
+import ui.feice.mochi.basic.MochiSearchBar
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiVerticalDivider
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -163,9 +170,113 @@ private fun Win2Kind.tileColor(): Color = when (this) {
 }
 
 /**
+ * 壳层 Mochi 按钮配色：按钮都坐在已模糊的玻璃胶囊/面板里，
+ * 底色保持半透明透出下层玻璃，故用 Tonal 纯色绘制而非
+ * Glass 样式（玻璃样式会把半透明底色垫成不透明色块，
+ * 与胶囊玻璃叠成两层实色）；按压放大/跟手/高光/触感
+ * 仍由 Mochi 给。莫奈取色由 MainActivity 的 MochiTheme
+ * （MonetSystem/Light/Dark）统一供给，此处只定明暗语义色。
+ */
+internal fun shellMochiColors(
+    container: Color,
+    content: Color,
+    outline: Color = Color.Transparent,
+): MochiButtonColors = MochiButtonColors(
+    container = container,
+    content = content,
+    outline = outline,
+    pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.08f),
+    glow = Color.White.copy(alpha = 0.22f),
+    disabledContainer = container,
+    disabledContent = content.copy(alpha = 0.38f),
+)
+
+/**
+ * 窗口长按菜单项（Dock 图标/桌面图标共用，Win11 任务栏
+ * 右键同口径）：只列当前状态真能执行的动作，关闭为
+ * 破坏性项并以分隔线隔开；动作直达 Win2Manager，
+ * 窗口拖动/缩放/位置恢复逻辑一概不碰。
+ */
+internal fun windowContextMenuItems(
+    kind: Win2Kind,
+    running: Boolean,
+    minimized: Boolean,
+    maximized: Boolean,
+    focused: Boolean,
+    onOpen: () -> Unit,
+    onToggleMaximize: () -> Unit,
+    onMinimize: () -> Unit,
+    onClose: () -> Unit,
+): List<MochiItem> {
+    val items = mutableListOf<MochiItem>()
+    when {
+        !running -> items += MochiItem(
+            label = "打开窗口",
+            icon = { tint ->
+                Icon(kind.icon(), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            },
+            onClick = onOpen,
+        )
+        minimized -> items += MochiItem(
+            label = "还原窗口",
+            icon = { tint ->
+                Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            },
+            onClick = onOpen,
+        )
+        !focused -> items += MochiItem(
+            label = "置顶窗口",
+            icon = { tint ->
+                Icon(Icons.Filled.VerticalAlignTop, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            },
+            onClick = onOpen,
+        )
+    }
+    if (running) {
+        items += MochiItem(
+            label = if (maximized) "还原大小" else "最大化",
+            icon = { tint ->
+                Icon(
+                    if (maximized) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = null, tint = tint, modifier = Modifier.size(20.dp),
+                )
+            },
+            checked = maximized,
+            onClick = onToggleMaximize,
+        )
+        if (!minimized) {
+            items += MochiItem(
+                label = "最小化",
+                icon = { tint ->
+                    Icon(Icons.Filled.Remove, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                },
+                onClick = onMinimize,
+            )
+        }
+        items += MochiItem(
+            label = "关闭窗口",
+            destructive = true,
+            divider = true,
+            icon = { tint ->
+                Icon(Icons.Filled.Close, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            },
+            onClick = onClose,
+        )
+    }
+    return items
+}
+
+/**
  * Windows 11 式底部居中任务栏：一整条悬浮玻璃胶囊居中，
  * 内含四格开始按钮、固定/运行窗口、分隔线与圆形封面进度钮。
  * 平板横屏不贴边、不靠左，空间利用与 Win11 一致。
+ * Mochi 化口径：胶囊补真背景模糊（与窗口/开始菜单同采样
+ * 环境光底布）；开始钮/Dock 图标/封面钮换 MochiIconButton
+ * （按压放大+跟手+高光），封面进度换 MochiProgressRing，
+ * Dock 图标长按出 MochiContextMenu 窗口菜单。整条不换
+ * MochiTabBar：它强制单选、无横滚、格宽固定，装不下
+ * 固定+运行最多 16 窗、也表达不了无焦点/最小化态，
+ * 硬套必丢横滚与点按最小化语义，故胶囊结构保留。
  */
 @Composable
 fun ShellDock(
@@ -178,6 +289,7 @@ fun ShellDock(
     onDismissStartMenu: () -> Unit = {},
     modifier: Modifier = Modifier,
     desktopWidthDp: Float = 1280f,
+    ambient: AmbientLayer = AmbientLayer(),
 ) {
     // 图标槽随屏宽分档（手机 48 / 竖屏平板 48 / 横屏 50 / 大平板 52），
     // 触控区始终 >=48dp；窗口开多了图标行横向滚动，开始钮与封面钮
@@ -205,40 +317,44 @@ fun ShellDock(
             .shadow(18.dp, RoundedCornerShape(ShellTokens.DockCorner))
             .height(ShellTokens.DockHeight)
             .clip(RoundedCornerShape(ShellTokens.DockCorner))
-            .background(ShellTokens.GlassTint.copy(alpha = 0.78f))
+            // 真玻璃：采样环境光底布模糊（旧版 Dock 只有半透明
+            // tint 无模糊，与窗口/开始菜单不一致）；有模糊垫底
+            // tint 略降透出环境光，API<31 自动降级纯 tint。
+            .windowGlassBlur(ambient, ShellTokens.DockCorner.value) { false }
+            .background(ShellTokens.GlassTint.copy(alpha = 0.74f))
             .border(0.5.dp, ShellTokens.GlassBorder, RoundedCornerShape(ShellTokens.DockCorner))
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = ShellTokens.TitleGap),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
     ) {
-        val startInteraction = remember { MutableInteractionSource() }
-        Box(
-            Modifier
-                .size(slotDp)
-                .pressScale(startInteraction)
-                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                .background(if (startMenuOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f))
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "开始菜单"
-                    stateDescription = if (startMenuOpen) "已打开" else "已关闭"
-                }
-                .clickable(
-                    interactionSource = startInteraction,
-                    indication = null,
-                    role = Role.Button,
-                ) {
-                    onToggleStartMenu()
+        MochiIconButton(
+            onClick = onToggleStartMenu,
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                contentDescription = "开始菜单"
+                stateDescription = if (startMenuOpen) "已打开" else "已关闭"
+            },
+            style = MochiButtonStyle.Tonal,
+            colors = shellMochiColors(
+                container = if (startMenuOpen) {
+                    ShellTokens.TextPrimary
+                } else {
+                    ShellTokens.TextPrimary.copy(alpha = 0.10f)
                 },
-            contentAlignment = Alignment.Center,
+                content = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
+            ),
+            cornerRadius = ShellTokens.CornerSmall,
+            size = slotDp,
         ) {
-            WindowsMark(color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary)
+            WindowsMark(
+                color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
+            )
         }
         DockDivider()
         Row(
             Modifier
                 .weight(1f, fill = false)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (kind in pinned + running) {
@@ -246,6 +362,8 @@ fun ShellDock(
                     kind = kind,
                     slotDp = slotDp,
                     running = manager.state(kind).open,
+                    minimized = manager.state(kind).minimized,
+                    maximized = manager.state(kind).maximized,
                     focused = manager.focused == kind &&
                         !manager.state(kind).minimized,
                     onClick = {
@@ -253,82 +371,68 @@ fun ShellDock(
                         onDismissStartMenu()
                         manager.dockTap(kind)
                     },
+                    onMenuAction = { action ->
+                        onDismissStartMenu()
+                        action()
+                    },
+                    manager = manager,
                 )
             }
         }
         DockDivider()
-        val coverInteraction = remember { MutableInteractionSource() }
-        val progress by animateFloatAsState(
-            targetValue = cover.progress.coerceIn(0f, 1f),
-            animationSpec = tween(300, easing = LinearEasing),
-            label = "coverProgress",
-        )
-        Box(
-            Modifier
-                .size(slotDp)
-                .pressScale(coverInteraction)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "当前曲目 ${cover.title}"
-                    stateDescription = when {
-                        cover.isPreparing -> "准备中"
-                        cover.isPlaying -> "正在播放"
-                        else -> "已暂停"
+        MochiIconButton(
+            onClick = {
+                onDismissStartMenu()
+                onCoverClick()
+            },
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                contentDescription = "当前曲目 ${cover.title}"
+                stateDescription = when {
+                    cover.isPreparing -> "准备中"
+                    cover.isPlaying -> "正在播放"
+                    else -> "已暂停"
+                }
+            },
+            style = MochiButtonStyle.Tonal,
+            colors = shellMochiColors(
+                container = Color.Transparent,
+                content = ShellTokens.TextPrimary,
+            ),
+            cornerRadius = slotDp / 2,
+            size = slotDp,
+        ) {
+            // Mochi 环形进度：弹簧过渡+圆头弧，轨道/进度色
+            // 沿用旧口径；准备中中心转圈（同 Studio/曲库
+            // 列表），不与暂停混淆。
+            MochiProgressRing(
+                progress = cover.progress.coerceIn(0f, 1f),
+                size = slotDp - 2.dp,
+                strokeWidth = 2.dp,
+                color = ShellTokens.TextPrimary,
+                trackColor = ShellTokens.TextPrimary.copy(alpha = 0.25f),
+            ) {
+                Box(
+                    Modifier
+                        .size(slotDp - 8.dp)
+                        .clip(CircleShape)
+                        .background(cover.accent.copy(alpha = 0.88f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (cover.isPreparing) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
-                .clickable(
-                    interactionSource = coverInteraction,
-                    indication = null,
-                    role = Role.Button,
-                ) {
-                    onDismissStartMenu()
-                    onCoverClick()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(slotDp - 8.dp)
-                    .clip(CircleShape)
-                    .background(cover.accent.copy(alpha = 0.88f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (cover.isPreparing) {
-                    // 解析/SF2 加载中同步转圈（同
-                    // Studio/曲库列表），旧版 Dock
-                    // 与暂停无区别、还报「已暂停」
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(19.dp),
-                    )
-                } else {
-                    Icon(
-                        Icons.Filled.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
-            Canvas(Modifier.size(slotDp - 2.dp)) {
-                drawArc(
-                    color = ShellTokens.TextPrimary.copy(alpha = 0.25f),
-                    startAngle = -90f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = Offset(1f, 1f),
-                    size = Size(size.width - 2f, size.height - 2f),
-                    style = Stroke(width = 2.dp.toPx()),
-                )
-                drawArc(
-                    color = ShellTokens.TextPrimary,
-                    startAngle = -90f,
-                    sweepAngle = 360f * progress,
-                    useCenter = false,
-                    topLeft = Offset(1f, 1f),
-                    size = Size(size.width - 2f, size.height - 2f),
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                )
             }
         }
     }
@@ -353,11 +457,10 @@ private fun WindowsMark(color: Color) {
 
 @Composable
 private fun DockDivider() {
-    Box(
-        Modifier
-            .padding(horizontal = 3.dp)
-            .size(width = 0.5.dp, height = 30.dp)
-            .background(ShellTokens.TextPrimary.copy(alpha = 0.16f)),
+    MochiVerticalDivider(
+        modifier = Modifier.height(32.dp),
+        thickness = 0.5.dp,
+        color = ShellTokens.TextPrimary.copy(alpha = 0.16f),
     )
 }
 
@@ -366,44 +469,78 @@ private fun DockIcon(
     kind: Win2Kind,
     slotDp: androidx.compose.ui.unit.Dp,
     running: Boolean,
+    minimized: Boolean,
+    maximized: Boolean,
     focused: Boolean,
     onClick: () -> Unit,
+    onMenuAction: (() -> Unit) -> Unit,
+    manager: Win2Manager,
 ) {
-    val interaction = remember(kind) { MutableInteractionSource() }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .size(width = slotDp, height = slotDp + 4.dp)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-            .background(if (focused) ShellTokens.TextPrimary.copy(alpha = 0.20f) else Color.Transparent)
-            .semantics(mergeDescendants = true) {
+    // 长按窗口菜单（新增手势，点按语义不变）：打开/还原/
+    // 置顶/最大化/最小化/关闭直达 manager；横滚中移动
+    // 过阈值菜单自动放弃、滚动照常接管。
+    MochiContextMenu(
+        items = windowContextMenuItems(
+            kind = kind,
+            running = running,
+            minimized = minimized,
+            maximized = maximized,
+            focused = focused,
+            onOpen = { onMenuAction { manager.open(kind) } },
+            onToggleMaximize = { onMenuAction { manager.toggleMaximize(kind) } },
+            onMinimize = { onMenuAction { manager.minimize(kind) } },
+            onClose = { onMenuAction { manager.close(kind) } },
+        ),
+        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        cornerRadius = ShellTokens.CornerSmall,
+    ) {
+        MochiIconButton(
+            onClick = onClick,
+            modifier = Modifier.semantics(mergeDescendants = true) {
                 contentDescription = kind.title
                 stateDescription = when {
                     focused -> "当前窗口"
+                    minimized -> "已最小化"
                     running -> "已打开"
                     else -> "未打开"
                 }
+            },
+            style = MochiButtonStyle.Tonal,
+            colors = shellMochiColors(
+                container = if (focused) {
+                    ShellTokens.TextPrimary.copy(alpha = 0.20f)
+                } else {
+                    Color.Transparent
+                },
+                content = ShellTokens.TextPrimary,
+            ),
+            cornerRadius = ShellTokens.CornerSmall,
+            size = slotDp,
+            // 在横滚行里：滑滚过阈值让给滚动，不误触点按
+            behavior = MochiButtonDefaults.behavior(yieldToScroll = true),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    kind.icon(),
+                    contentDescription = null,
+                    tint = if (focused || running) {
+                        ShellTokens.TextPrimary
+                    } else {
+                        ShellTokens.TextPrimary.copy(alpha = 0.62f)
+                    },
+                    modifier = Modifier.size(23.dp),
+                )
+                Spacer(Modifier.height(ShellTokens.IconGap))
+                Box(
+                    Modifier
+                        .size(5.dp)
+                        .background(
+                            if (running) ShellTokens.TextPrimary else Color.Transparent,
+                            CircleShape,
+                        ),
+                )
             }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() }
-            .padding(top = 6.dp),
-    ) {
-        Icon(
-            kind.icon(),
-            contentDescription = null,
-            tint = if (focused || running) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.62f),
-            modifier = Modifier.size(23.dp),
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(
-            Modifier
-                .size(5.dp)
-                .background(if (running) ShellTokens.TextPrimary else Color.Transparent, CircleShape),
-        )
+        }
     }
 }
 
@@ -411,6 +548,11 @@ private fun DockIcon(
  * Windows 11 开始菜单：底部居中 640×720 上限的亚克力面板，
  * 顶部搜索、6 列固定应用、双列推荐区，底部独立用户/电源栏。
  * 窄屏按可用宽收缩并减列，标签始终预留两行高度完整显示。
+ * Mochi 化：搜索换 MochiSearchBar（清除钮+聚焦取消钮），
+ * 磁贴/推荐行换 MochiSurface（按压指示+焦点环），导入/
+ * 电源展开项换 MochiButton，用户头像换 MochiAvatar，
+ * 无结果换 MochiEmptyState；面板玻璃模糊与布局口径不变，
+ * 间距统一 24/16/8/4。
  */
 @Composable
 fun StartMenu(
@@ -544,22 +686,28 @@ fun StartMenu(
                         bottom = ShellTokens.PageMargin,
                     ),
               ) {
-                StartSearchField(
+                // Mochi 搜索栏：高保 48 触控档（库默认 36 太矮），
+                // 内置清除钮只清字、聚焦后滑出取消钮清字收键盘；
+                // 回车搜索语义与旧版一致（首个窗口优先，其次曲目）。
+                MochiSearchBar(
                     query = query,
                     onQueryChange = { query = it },
-                    onClear = { query = "" },
+                    placeholder = "搜索窗口、曲目",
+                    cancelText = "清除搜索",
                     onSearch = {
                         filteredKinds.firstOrNull()?.let {
                             manager.open(it)
                             onDismiss()
                         } ?: filteredTracks.firstOrNull()?.let { play(it) }
                     },
+                    onCancel = { query = "" },
+                    height = ShellTokens.TouchTarget,
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(ShellTokens.Gap))
 
                 if (q.isNotEmpty()) {
                     SectionHeader("搜索结果", "${filteredKinds.size + filteredTracks.size} 项")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(ShellTokens.TitleGap))
                     if (filteredKinds.isEmpty() && filteredTracks.isEmpty()) {
                         EmptyLine("没有找到窗口或曲目，换个关键词试试")
                     }
@@ -583,7 +731,7 @@ fun StartMenu(
                     }
                 } else {
                     SectionHeader("已固定")
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(ShellTokens.TitleGap))
                     PinnedGrid(
                         kinds = filteredKinds,
                         columns = columns,
@@ -593,13 +741,13 @@ fun StartMenu(
                             onDismiss()
                         },
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(ShellTokens.Gap))
                     SectionHeader("推荐")
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(ShellTokens.TitleGap))
                     if (twoColumnRecommend) {
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ShellTokens.Gap),
                         ) {
                             Column(Modifier.weight(1f)) {
                                 RecommendGroupTitle("最近曲目")
@@ -677,7 +825,7 @@ fun StartMenu(
                                 ) { play(track) }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(ShellTokens.TitleGap))
                         RecommendGroupTitle("最近导出")
                         if (recentExports.isEmpty()) {
                             RecommendRow(
@@ -703,10 +851,10 @@ fun StartMenu(
                             }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(ShellTokens.Gap))
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
                     ) {
                         ImportChip(
                             Icons.Filled.UploadFile,
@@ -755,10 +903,10 @@ fun StartMenu(
                             .padding(
                                 start = panelPaddingH,
                                 end = panelPaddingH,
-                                top = 12.dp,
-                                bottom = 12.dp,
+                                top = ShellTokens.TitleGap,
+                                bottom = ShellTokens.TitleGap,
                             ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
                     ) {
                         ImportChip(Icons.Filled.Article, "重置布局", Modifier.weight(1f)) {
                             manager.resetLayout(landscape)
@@ -782,44 +930,36 @@ fun StartMenu(
                     Modifier
                         .fillMaxWidth()
                         .background(ShellTokens.StartMenuFooter)
-                        .padding(horizontal = panelPaddingH, vertical = 12.dp),
+                        .padding(horizontal = panelPaddingH, vertical = ShellTokens.TitleGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val userInteraction = remember { MutableInteractionSource() }
-                    Row(
-                        Modifier
-                            .heightIn(min = ShellTokens.TouchTarget)
-                            .pressScale(userInteraction)
-                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = "kotiya，打开关于"
-                            }
-                            .clickable(
-                                interactionSource = userInteraction,
-                                indication = null,
-                                role = Role.Button,
-                            ) {
-                                manager.open(Win2Kind.ABOUT)
-                                onDismiss()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    MochiButton(
+                        onClick = {
+                            manager.open(Win2Kind.ABOUT)
+                            onDismiss()
+                        },
+                        modifier = Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = "kotiya，打开关于"
+                        },
+                        style = MochiButtonStyle.Tonal,
+                        colors = shellMochiColors(
+                            container = Color.Transparent,
+                            content = ShellTokens.TextPrimary,
+                        ),
+                        cornerRadius = ShellTokens.CornerSmall,
+                        contentPadding = PaddingValues(
+                            horizontal = ShellTokens.TitleGap,
+                            vertical = 0.dp,
+                        ),
+                        minHeight = ShellTokens.TouchTarget,
                     ) {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF315C9E)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "K",
-                                color = Color.White,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
+                        MochiAvatar(
+                            initials = "K",
+                            size = 36.dp,
+                            background = Brush.verticalGradient(
+                                listOf(Color(0xFF315C9E), Color(0xFF2F6F73)),
+                            ),
+                        )
                         Text(
                             "kotiya",
                             color = ShellTokens.TextPrimary,
@@ -830,108 +970,40 @@ fun StartMenu(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    val powerInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .pressScale(powerInteraction)
-                            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                            .background(
-                                if (powerOpen) ShellTokens.TextPrimary else ShellTokens.TextPrimary.copy(alpha = 0.10f),
-                            )
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = "电源与布局"
-                                stateDescription =
-                                    if (powerOpen) "已展开" else "已收起"
-                            }
-                            .clickable(
-                                interactionSource = powerInteraction,
-                                indication = null,
-                                role = Role.Button,
-                            ) { powerOpen = !powerOpen },
-                        contentAlignment = Alignment.Center,
+                    MochiIconButton(
+                        onClick = { powerOpen = !powerOpen },
+                        modifier = Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = "电源与布局"
+                            stateDescription = if (powerOpen) "已展开" else "已收起"
+                        },
+                        style = MochiButtonStyle.Tonal,
+                        colors = shellMochiColors(
+                            container = if (powerOpen) {
+                                ShellTokens.TextPrimary
+                            } else {
+                                ShellTokens.TextPrimary.copy(alpha = 0.10f)
+                            },
+                            content = if (powerOpen) {
+                                ShellTokens.GlassTint
+                            } else {
+                                ShellTokens.TextPrimary
+                            },
+                        ),
+                        cornerRadius = ShellTokens.CornerSmall,
+                        size = ShellTokens.TouchTarget,
                     ) {
                         Icon(
                             Icons.Filled.PowerSettingsNew,
                             contentDescription = null,
-                            tint = if (powerOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
+                            tint = if (powerOpen) {
+                                ShellTokens.GlassTint
+                            } else {
+                                ShellTokens.TextPrimary
+                            },
                             modifier = Modifier.size(21.dp),
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onClear: () -> Unit,
-    onSearch: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(ShellTokens.TouchTarget)
-            .clip(RoundedCornerShape(50))
-            .background(ShellTokens.TextPrimary.copy(alpha = 0.08f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.16f), RoundedCornerShape(50))
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Filled.Search,
-            contentDescription = null,
-            tint = ShellTokens.TextSecondary,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(
-                    "搜索窗口、曲目",
-                    color = ShellTokens.TextSecondary,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(color = ShellTokens.TextPrimary, fontSize = 15.sp),
-                cursorBrush = SolidColor(ShellTokens.TextPrimary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (query.isNotEmpty()) {
-            val interaction = remember { MutableInteractionSource() }
-            Box(
-                Modifier
-                    .size(width = 40.dp, height = ShellTokens.TouchTarget)
-                    .pressScale(interaction)
-                    .clip(CircleShape)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "清除搜索"
-                    }
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        role = Role.Button,
-                    ) { onClear() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = null,
-                    tint = ShellTokens.TextSecondary,
-                    modifier = Modifier.size(17.dp),
-                )
             }
         }
     }
@@ -950,7 +1022,7 @@ private fun SectionHeader(title: String, trailing: String? = null) {
             modifier = Modifier.weight(1f),
         )
         if (trailing != null) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(ShellTokens.TitleGap))
             Text(
                 trailing, color = ShellTokens.TextSecondary,
                 fontSize = 12.sp, maxLines = 1,
@@ -968,11 +1040,11 @@ private fun PinnedGrid(
     onOpen: (Win2Kind) -> Unit,
 ) {
     if (kinds.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap)) {
         for (rowKinds in kinds.chunked(columns)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
             ) {
                 for (kind in rowKinds) {
                     PinnedTile(
@@ -996,68 +1068,71 @@ private fun PinnedTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(kind) { MutableInteractionSource() }
-    Column(
-        modifier
+    // MochiSurface 整块可点：按压指示+焦点环由库给，
+    // 底色透明透出开始菜单玻璃，不叠第二层实色。
+    MochiSurface(
+        modifier = modifier
             // Win11 固定磁贴约 88 高：40 图标 + 4 间距 + 两行 30 标签
-            // + 上下各 6 内边距 = 86，标签不再被固定高度裁掉。
+            // + 上下各 8 内边距 = 90，标签不再被固定高度裁掉。
             .heightIn(min = 88.dp)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .semantics(mergeDescendants = true) {
                 contentDescription = kind.title
                 stateDescription = if (running) "已打开" else "未打开"
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() }
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Top,
+            },
+        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        color = Color.Transparent,
+        contentColor = ShellTokens.TextPrimary,
+        onClick = onClick,
     ) {
-        Box(contentAlignment = Alignment.BottomCenter) {
-            Box(
-                Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                    .background(kind.tileColor()),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    kind.icon(),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            if (running) {
-                Box(
-                    Modifier
-                        .padding(bottom = 3.dp)
-                        .size(5.dp)
-                        .background(ShellTokens.TextPrimary, CircleShape),
-                )
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Box(
+        Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 30.dp),
-            contentAlignment = Alignment.TopCenter,
+                .padding(horizontal = ShellTokens.IconGap, vertical = ShellTokens.TitleGap),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top,
         ) {
-            Text(
-                kind.title,
-                color = ShellTokens.TextPrimary,
-                fontSize = 12.sp,
-                lineHeight = 15.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Box(contentAlignment = Alignment.BottomCenter) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(ShellTokens.CornerSmall))
+                        .background(kind.tileColor()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        kind.icon(),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                if (running) {
+                    Box(
+                        Modifier
+                            .padding(bottom = 3.dp)
+                            .size(5.dp)
+                            .background(ShellTokens.TextPrimary, CircleShape),
+                    )
+                }
+            }
+            Spacer(Modifier.height(ShellTokens.IconGap))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 30.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Text(
+                    kind.title,
+                    color = ShellTokens.TextPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -1071,7 +1146,7 @@ private fun RecommendGroupTitle(title: String) {
             tint = ShellTokens.TextSecondary,
             modifier = Modifier.size(16.dp),
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(ShellTokens.IconGap))
         Text(
             title,
             color = ShellTokens.TextSecondary,
@@ -1081,7 +1156,7 @@ private fun RecommendGroupTitle(title: String) {
             overflow = TextOverflow.Ellipsis,
         )
     }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(ShellTokens.TitleGap))
 }
 
 @Composable
@@ -1092,49 +1167,56 @@ private fun RecommendRow(
     accent: Color,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(title, subtitle) { MutableInteractionSource() }
-    Row(
-        Modifier
+    MochiSurface(
+        modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title，$subtitle"
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            },
+        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        color = Color.Transparent,
+        contentColor = ShellTokens.TextPrimary,
+        onClick = onClick,
     ) {
-        Box(
+        Row(
             Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-                .background(accent),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .padding(
+                    horizontal = ShellTokens.TitleGap,
+                    vertical = ShellTokens.TitleGap,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = ShellTokens.TextPrimary,
-                fontSize = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                subtitle,
-                color = ShellTokens.TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(ShellTokens.CornerSmall))
+                    .background(accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon, contentDescription = null, tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(ShellTokens.TitleGap))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = ShellTokens.TextPrimary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    color = ShellTokens.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1146,28 +1228,30 @@ private fun ImportChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val interaction = remember(title) { MutableInteractionSource() }
-    Row(
-        modifier
-            .heightIn(min = ShellTokens.TouchTarget)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(ShellTokens.CornerSmall))
-            .background(ShellTokens.TextPrimary.copy(alpha = 0.09f))
-            .border(0.5.dp, ShellTokens.TextPrimary.copy(alpha = 0.12f), RoundedCornerShape(ShellTokens.CornerSmall))
-            .semantics(mergeDescendants = true) {
-                contentDescription = title
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() }
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    // MochiButton：高保 48、圆角 16、半透明底透出面板
+    // 玻璃；窄屏三等分时内边距收至 8 防文案被挤没。
+    MochiButton(
+        onClick = onClick,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = title
+        },
+        style = MochiButtonStyle.Tonal,
+        colors = shellMochiColors(
+            container = ShellTokens.TextPrimary.copy(alpha = 0.09f),
+            content = ShellTokens.TextPrimary,
+            outline = ShellTokens.TextPrimary.copy(alpha = 0.12f),
+        ),
+        cornerRadius = ShellTokens.CornerSmall,
+        contentPadding = PaddingValues(
+            horizontal = ShellTokens.TitleGap,
+            vertical = 0.dp,
+        ),
+        minHeight = ShellTokens.TouchTarget,
     ) {
-        Icon(icon, contentDescription = null, tint = ShellTokens.TextPrimary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(7.dp))
+        Icon(
+            icon, contentDescription = null,
+            tint = ShellTokens.TextPrimary, modifier = Modifier.size(18.dp),
+        )
         Text(
             title, color = ShellTokens.TextPrimary, fontSize = 13.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1177,24 +1261,24 @@ private fun ImportChip(
 
 @Composable
 private fun EmptyLine(text: String) {
-    Box(
-        Modifier.fillMaxWidth()
-            .heightIn(min = ShellTokens.TouchTarget)
-            .semantics {
-                liveRegion = LiveRegionMode.Polite
-                contentDescription = text
-            }
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            text,
-            color = ShellTokens.TextSecondary,
-            fontSize = 13.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    // Mochi 空状态：图标+标题+说明居中、模糊淡入；
+    // liveRegion 保留，读屏仍播报无结果。
+    MochiEmptyState(
+        title = "没有找到窗口或曲目",
+        modifier = Modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = text
+        },
+        message = "换个关键词试试",
+        icon = {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = null,
+                tint = ShellTokens.TextSecondary,
+                modifier = Modifier.size(28.dp),
+            )
+        },
+    )
 }
 
 private fun formatExportTime(timeMs: Long): String {

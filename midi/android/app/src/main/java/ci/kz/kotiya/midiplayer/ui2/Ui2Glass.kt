@@ -29,10 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +53,12 @@ import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.winGlassBackdrop
+import androidx.compose.foundation.layout.PaddingValues
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSwitch
 import android.os.SystemClock
 
 /**
@@ -176,7 +178,8 @@ internal fun Ui2Card(
     }
 }
 
-/** 主按钮：白实心胶囊黑字（深色）/ 近黑底白字（浅色）。 */
+/** 主按钮：Mochi ProminentGlass（27.8.8 全面重构换芯，
+ *  高度档位/守卫/语义不变，玻璃动效由库给）。 */
 @Composable
 internal fun Ui2PrimaryButton(
     text: String,
@@ -184,48 +187,27 @@ internal fun Ui2PrimaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
     val guard = remember { Ui2ClickGuard(500L) }
-    Box(
-        modifier
+    MochiButton(
+        onClick = { if (guard.tryAcquire()) onClick() },
+        modifier = modifier
             .heightIn(min = ShellTokens.CapsulePrimaryHeight)
             .widthIn(min = ShellTokens.TouchTarget)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.Capsule)
-            .background(
-                if (enabled) {
-                    if (Win.isDark) Color.White else Color(0xFF101418)
-                } else {
-                    Win.ButtonBg
-                },
-            )
             .semantics(mergeDescendants = true) {
                 contentDescription = text
                 if (!enabled) stateDescription = "已禁用"
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-            ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = ShellTokens.Gap, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+            },
+        enabled = enabled,
+        style = MochiButtonStyle.ProminentGlass,
+        minHeight = ShellTokens.CapsulePrimaryHeight,
+        contentPadding = PaddingValues(horizontal = ShellTokens.Gap, vertical = 0.dp),
     ) {
-        Text(
-            text,
-            color = if (enabled) Win.OnAccent else Win.TextDisabled,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** 次按钮：实色胶囊+细描边。[repeatable] 给步进/测速/排序等
- *  需连点的按钮豁免防重复守卫，其余 350ms 内第二次点按吞掉。 */
+/** 次按钮：Mochi Glass（换芯同上）。[repeatable] 豁免守卫。 */
 @Composable
 internal fun Ui2GhostButton(
     text: String,
@@ -235,31 +217,22 @@ internal fun Ui2GhostButton(
     repeatable: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
     val guard = remember(repeatable) {
         Ui2ClickGuard(if (repeatable) 0L else 350L)
     }
-    Box(
-        modifier
+    MochiButton(
+        onClick = { if (guard.tryAcquire()) onClick() },
+        modifier = modifier
             .heightIn(min = ShellTokens.CapsuleSecondaryHeight)
             .widthIn(min = ShellTokens.TouchTarget)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.Capsule)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
             .semantics(mergeDescendants = true) {
                 contentDescription = text
                 if (!enabled) stateDescription = "已禁用"
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-            ) { if (guard.tryAcquire()) onClick() }
-            .padding(horizontal = ShellTokens.CardPadding, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+            },
+        enabled = enabled,
+        style = MochiButtonStyle.Glass,
+        minHeight = ShellTokens.CapsuleSecondaryHeight,
+        contentPadding = PaddingValues(horizontal = ShellTokens.CardPadding, vertical = 0.dp),
     ) {
         Text(
             text,
@@ -276,30 +249,22 @@ internal fun Ui2GhostButton(
     }
 }
 
-/** 选中胶囊（分段/筛选）：选中白底黑字，未选实色。
- *  外层触控区 48dp、内层视觉胶囊不变高，不撑大筛选行。
- *  large（27.8.7 曲库筛选分段）：视觉胶囊拉满 48dp 高、
- *  最小宽 72dp、字号 15，与 iOS 分段同量级；默认关，
- *  其余调用点视觉零变化。 */
+/** 选中胶囊：MochiChip（换芯，触控区 48、large 档 48 高）。 */
 @Composable
 internal fun Ui2Chip(
     text: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    // 窄窗收纳：内边距 14->10，触控高仍 48 不缩
     compact: Boolean = false,
     large: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
     val guard = remember { Ui2ClickGuard(250L) }
     Box(
         modifier
             .heightIn(min = ShellTokens.TouchTarget)
             .widthIn(min = ShellTokens.TouchTarget)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .semantics(mergeDescendants = true) {
                 contentDescription = text
                 stateDescription = when {
@@ -307,57 +272,20 @@ internal fun Ui2Chip(
                     selected -> "已选中"
                     else -> "未选中"
                 }
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-            ) { if (guard.tryAcquire()) onClick() },
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .then(
-                    if (large) {
-                        Modifier.heightIn(min = 48.dp)
-                            .widthIn(min = 72.dp)
-                    } else {
-                        Modifier
-                    },
-                )
-                .clip(Ui2.Capsule)
-                .background(
-                    when {
-                        selected && Win.isDark -> Color.White
-                        selected -> Color(0xFF101418)
-                        else -> Ui2.CardFillSoft
-                    },
-                )
-                .border(
-                    0.5.dp,
-                    if (selected) Color.Transparent else Ui2.Highlight,
-                    Ui2.Capsule,
-                )
-                .padding(
-                    horizontal = 16.dp,
-                    vertical = 8.dp,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text,
-                color = when {
-                    !enabled -> Win.TextDisabled
-                    selected -> Win.OnAccent
-                    else -> Win.TextMain
-                },
-                fontSize = if (large) 15.sp else 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        MochiChip(
+            label = text,
+            selected = selected,
+            onClick = { if (guard.tryAcquire()) onClick() },
+            modifier = if (large) {
+                Modifier.heightIn(min = 48.dp).widthIn(min = 72.dp)
+            } else {
+                Modifier
+            },
+            enabled = enabled,
+        )
     }
 }
 
@@ -398,18 +326,10 @@ internal fun Ui2SwitchRow(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        Switch(
+        MochiSwitch(
             checked = checked,
-            // 整行已是开关语义，Switch 本体不再单独收点按防双触发
             onCheckedChange = null,
             enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF0E7490),
-                uncheckedThumbColor = Win.TextDim,
-                uncheckedTrackColor = Win.ButtonBg,
-                uncheckedBorderColor = Win.Border,
-            ),
         )
     }
 }
@@ -435,20 +355,15 @@ internal fun Ui2SliderRow(
             Text(valueText, color = Win.TextDim, fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Slider(
+        MochiSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
-            onValueChangeFinished = onValueChangeFinished,
-            valueRange = range,
-            enabled = enabled,
             modifier = Modifier.semantics {
                 contentDescription = "$title，当前 $valueText"
             },
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color(0xFF22A8C7),
-                inactiveTrackColor = Win.ButtonBg,
-            ),
+            enabled = enabled,
+            valueRange = range,
+            onValueChangeFinished = onValueChangeFinished,
         )
     }
 }

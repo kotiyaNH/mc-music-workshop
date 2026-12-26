@@ -3,6 +3,15 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-26 · v27.8.8 安卓 Mochi 全面重构（同批 vc72，五线并行，本地提交，未推送、未构建、真机未验）
+
+- 背景：kotiya「开始安卓的全面重构」+极致完美主义+多线并发不省额度。五线按屏并行（搜索音色歌单/工坊/设置/走带混音菜单对话框/Dock桌面）+主线共享层换芯。
+- 共享层：Ui2PrimaryButton→MochiButton ProminentGlass、Ui2GhostButton→Glass、Ui2Chip→MochiChip、Ui2SwitchRow→MochiSwitch、Ui2SliderRow→MochiSlider，高度档位/防连点守卫/无障碍语义不变，全部调用点零改动全屏受益。
+- 逐屏：页签/种类/格式 chip→MochiTabRow 横滑；文本输入→MochiTextField；曲目/推荐行→MochiSurface 按压高光；进度→MochiWavyProgressBar；节拍器滑杆 detents 吸附；勾选→MochiCheckbox；空态→MochiEmptyState；工坊选择网格→MochiSelectFrame+SelectionCheck；设置分类卡/迷你钮/对话框；走带混音圆钮/推子/菜单对话框→MochiIconButton/VerticalSlider/Dialog/Dropdown/ContextMenu；Dock/开始菜单/桌面层可换组件→Mochi 玻璃组件。间距全归一 24/16/8/4。
+- 保留：16 窗多窗口整套（拖动/八向缩放/红绿灯/最大化/Genie/Dock 行为/位置恢复/平板平铺）原实现，库组件只进窗口内；DAW/卷帘/五线谱/编辑器画布/模拟器/文件选择器/封面绘制保留；全屏面板 Dialog 容器保留（MochiDialog 装不下双栏）；全部业务逻辑零改动，功能一项不少。
+- 自查 10 轮：1 五线文件分区无冲突 2 组件签名逐个对 0.7.0 源码 3 括号平衡 8 文件全零 4 Mochi 组件清点 30+ 种 5 功能对照清点 6 双适配核算 7 间距归一核 8 preflight quick 全过 9 版本断言 27.8.8/106/vc72 10 git diff 终检压仓 workflow 不入。预览 ~/workspace/your_files/mc-android-mochi-full-preview.png（手机五屏+平板多窗口，示意非真机截图）。
+- 未验：安卓编译（本机无 Java，云端构建验）、真机观感/触感/玻璃功耗、空态占高、TabRow 色差、包体实测。
+
 ## 2026-12-26 · v27.8.8 安卓 Mochi Compose 重构第一批（vc72，iOS 版本号对齐 build106 不动代码，本地提交，未推送、未构建、真机未验）
 
 - 背景：kotiya「现在就直接开始把原来的UI一步步替换成这个库里面的」+ 铁令功能一项不少、手机+平板双适配、效果比以前更好、多窗口是主打卖点。

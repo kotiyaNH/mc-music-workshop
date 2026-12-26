@@ -8,7 +8,6 @@ import android.media.AudioTrack
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -17,7 +16,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,11 +37,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,12 +55,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -89,6 +86,7 @@ import ci.kz.kotiya.midiplayer.workshop.ExportOptions
 import ci.kz.kotiya.midiplayer.workshop.LayoutKind
 import ci.kz.kotiya.midiplayer.workshop.MusicExporter
 import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -98,6 +96,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiCheckboxDefaults
+import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
+import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiTabRow
+import ui.feice.mochi.basic.MochiTextField
+import ui.feice.mochi.basic.MochiTextFieldDefaults
+import ui.feice.mochi.basic.MochiWavyProgressBar
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -124,6 +132,17 @@ import kotlin.math.sin
  * 走 CoreLibrary.importBytesWithResult 真回执，批量导出走
  * MusicExporter 真引擎逐首回执打包 zip，节拍器/参考音走
  * AudioTrack 真发声。
+ *
+ * 27.8.8 Mochi 全面重构（本文件）：页签/智能列表种类/批量
+ * 格式换 MochiTabRow（横滑+选中下划线动画+自动滚到选中），
+ * 文本输入换 MochiTextField（胶囊 48 高、聚焦清除钮、莫奈
+ * 光标），曲目行换 MochiSurface 按压高光，下载进度换
+ * MochiWavyProgressBar，节拍器滑杆换 MochiSlider（预设
+ * detents 吸附），批量勾选换 MochiCheckbox，空态换
+ * MochiEmptyState。主/次按钮与 chip 走 Ui2Glass 共享控件
+ * （内部已换 MochiButton/MochiChip），调用点保留。全屏
+ * 面板对话框保留 Dialog 容器：MochiDialog 是 320dp 警告框、
+ * 装不下 94%×92% 面板，强换会丢平板双栏与关闭手势。
  */
 
 private enum class FeatureTab(val label: String) {
@@ -226,17 +245,21 @@ internal fun Ui2FeaturesPanel(
             Ui2GhostButton("关闭") { onClose() }
         }
         Spacer(Modifier.height(16.dp))
-        // 六页签窄窗（320dp）横滑：Row 在横滚容器里按
-        // 固有宽度排布，胶囊不被挤压/截断，宽窗一排全显
-        Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // 六页签 MochiTabRow 横滑：窄窗（320dp）不挤压截断、
+        // 选中自动滚入可视区，宽窗一排全显；外层保 48 触控高
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            FeatureTab.entries.forEach { item ->
-                Ui2Chip(item.label, tab == item) { tab = item }
-            }
+            MochiTabRow(
+                tabs = persistentListOf(
+                    *FeatureTab.entries.map { it.label }
+                        .toTypedArray(),
+                ),
+                selectedIndex = tab.ordinal,
+                onSelect = { tab = FeatureTab.entries[it] },
+                scrollable = true,
+            )
         }
         Spacer(Modifier.height(16.dp))
         AnimatedContent(
@@ -295,6 +318,11 @@ internal fun Ui2FeaturesPanel(
     }
 }
 
+/**
+ * 文本输入：MochiTextField 胶囊（48 高与按钮同档、聚焦且
+ * 有内容时出清除钮、IME 组合态不打断）。配色绑 Win/Ui2
+ * 莫奈语义色，玻璃卡面不透下层。调用点签名不变。
+ */
 @Composable
 private fun FeatureTextField(
     value: String,
@@ -303,32 +331,49 @@ private fun FeatureTextField(
     enabled: Boolean = true,
     onChange: (String) -> Unit,
 ) {
-    Box(
-        modifier
-            .clip(Ui2.InnerRadius)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        if (value.isEmpty()) {
-            Text(hint, color = Win.TextDim, fontSize = 13.sp)
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = TextStyle(
-                color = if (enabled) Win.TextMain else Win.TextDim,
-                fontSize = 13.sp,
-            ),
-            cursorBrush = SolidColor(Win.AccentBright),
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
+    MochiTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = modifier.heightIn(min = 48.dp),
+        placeholder = hint,
+        enabled = enabled,
+        singleLine = true,
+        textStyle = TextStyle(
+            color = if (enabled) Win.TextMain else Win.TextDim,
+            fontSize = 14.sp,
+        ),
+        colors = MochiTextFieldDefaults.colors(
+            container = Ui2.CardFillSoft,
+            content = Win.TextMain,
+            placeholder = Win.TextDim,
+            cursor = Win.AccentBright,
+            icon = Win.TextDim,
+            error = Win.Danger,
+            errorContainer = Ui2.CardFillSoft,
+            supporting = Win.TextDim,
+        ),
+    )
 }
 
+/** 空态：MochiEmptyState 模糊淡入，保留读屏 polite 播报。 */
+@Composable
+private fun FeatureEmptyState(title: String, hint: String? = null) {
+    MochiEmptyState(
+        title = title,
+        message = hint,
+        modifier = Modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription =
+                if (hint.isNullOrBlank()) title else "$title。$hint"
+        },
+    )
+}
+
+/**
+ * 曲目行：MochiSurface 整行按压高光（原 clickable 无反馈），
+ * 实色软填充保玻璃层级，内边距 16/8、最小高 48 不变。
+ * trailing 内的按钮各自消费点击，不触发整行。
+ */
 @Composable
 private fun TrackRow(
     track: CoreTrack,
@@ -336,35 +381,41 @@ private fun TrackRow(
     trailing: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Ui2.InnerRadius)
-            .background(Ui2.CardFillSoft)
-            .clickable { onClick() }
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    MochiSurface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = Ui2.InnerRadius,
+        color = Ui2.CardFillSoft,
+        contentColor = Win.TextMain,
+        onClick = onClick,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = Win.TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                track.subtitleFor(title),
-                color = Win.TextDim,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = Win.TextMain,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    track.subtitleFor(title),
+                    color = Win.TextDim,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            trailing()
         }
-        Spacer(Modifier.width(8.dp))
-        trailing()
     }
 }
 
@@ -443,7 +494,7 @@ private fun PlaylistsTab(
         }
         status?.let { Ui2StatusLine(it) }
         if (playlists.isEmpty()) {
-            Ui2EmptyState(
+            FeatureEmptyState(
                 "还没有歌单",
                 "在上方输入名称新建。",
             )
@@ -580,12 +631,12 @@ private fun PlaylistsTab(
                                 }
                         }
                         if (tracks.isEmpty()) {
-                            Ui2EmptyState("曲库是空的", "先导入 MIDI。")
+                            FeatureEmptyState("曲库是空的", "先导入 MIDI。")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     if (resolved.isEmpty()) {
-                        Ui2EmptyState("歌单是空的", "点「添加曲目」选曲。")
+                        FeatureEmptyState("歌单是空的", "点「添加曲目」选曲。")
                     }
                     // 已入单行带 ↑↓移除三钮，最多双列保标题可读
                     FeatureGrid(
@@ -891,7 +942,7 @@ private fun RecommendTab(
         }
         Spacer(Modifier.height(16.dp))
         when {
-            tracks.isEmpty() -> Ui2EmptyState(
+            tracks.isEmpty() -> FeatureEmptyState(
                 if (isLoading) "正在读取曲库…" else "曲库是空的",
                 if (isLoading) {
                     null
@@ -899,7 +950,7 @@ private fun RecommendTab(
                     "先导入 MIDI，或到「在线曲库」粘贴直链下载。"
                 },
             )
-            items.isEmpty() -> Ui2EmptyState(
+            items.isEmpty() -> FeatureEmptyState(
                 "暂时没有可推荐的曲目",
                 "曲库里只有正在播放的这一首，播完或导入新曲后再看。",
             )
@@ -922,16 +973,20 @@ private fun RecommendTab(
                         val track = item.track
                         val title = titleOf(track)
                         val fav = track.id in favorites
+                        MochiSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = Ui2.InnerRadius,
+                            color = Ui2.CardFillSoft,
+                            contentColor = Win.TextMain,
+                            onClick = {
+                                onPlay(items.map { it.track }, track)
+                            },
+                        ) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(Ui2.InnerRadius)
-                                .background(Ui2.CardFillSoft)
-                                .clickable {
-                                    onPlay(items.map { it.track }, track)
-                                }
                                 .heightIn(min = 48.dp)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -973,6 +1028,7 @@ private fun RecommendTab(
                                 if (fav) "♥ 已收藏" else "♡ 收藏",
                             ) { library.toggleFavorite(track.id) }
                         }
+                        }
                     }
                 }
             }
@@ -999,13 +1055,27 @@ private fun SmartTab(
         )
     }
     Column(Modifier.fillMaxSize()) {
+        // 五种智能列表 MochiTabRow 横滑（窄窗不挤），
+        // 播放全部独立一行不与页签抢宽
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            MochiTabRow(
+                tabs = persistentListOf(
+                    *CoreSmartList.entries.map { it.label }
+                        .toTypedArray(),
+                ),
+                selectedIndex = kind.ordinal,
+                onSelect = { kind = CoreSmartList.entries[it] },
+                scrollable = true,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CoreSmartList.entries.forEach { item ->
-                Ui2Chip(item.label, kind == item) { kind = item }
-            }
             Ui2PrimaryButton(
                 "播放全部", enabled = list.isNotEmpty(),
             ) { onPlay(list, list.first()) }
@@ -1220,26 +1290,19 @@ private fun OnlineTab(library: CoreLibrary) {
             if (phase == OnlinePhase.DOWNLOADING) {
                 Spacer(Modifier.height(16.dp))
                 val total = totalBytes
-                if (total > 0) {
-                    val fraction = (downloadedBytes.toFloat() / total)
-                        .coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier.fillMaxWidth()
-                            .height(6.dp)
-                            .clip(Ui2.Capsule),
-                        color = Win.AccentBright,
-                        trackColor = Win.ButtonBg,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth()
-                            .height(6.dp)
-                            .clip(Ui2.Capsule),
-                        color = Win.AccentBright,
-                        trackColor = Win.ButtonBg,
-                    )
-                }
+                // Mochi 波浪进度：有总量定值推进、无总量扫过，
+                // 完成/减弱动态时波幅平滑收拢
+                MochiWavyProgressBar(
+                    progress = if (total > 0) {
+                        (downloadedBytes.toFloat() / total)
+                            .coerceIn(0f, 1f)
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Win.AccentBright,
+                    trackColor = Win.ButtonBg,
+                )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     onlineProgressText(downloadedBytes, totalBytes),
@@ -1794,16 +1857,24 @@ private fun BatchTab(
     }
 
     Column(Modifier.fillMaxSize()) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        // 三种导出格式 MochiTabRow 横滑：长标签窄窗不截断，
+        // 换格式仍重置语法警告确认（原 chip 语义不变）
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            BatchKind.entries.forEach { item ->
-                Ui2Chip(item.label, kind == item) {
-                    kind = item
+            MochiTabRow(
+                tabs = persistentListOf(
+                    *BatchKind.entries.map { it.label }
+                        .toTypedArray(),
+                ),
+                selectedIndex = kind.ordinal,
+                onSelect = {
+                    kind = BatchKind.entries[it]
                     confirmMismatch = false
-                }
-            }
+                },
+                scrollable = true,
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1851,31 +1922,49 @@ private fun BatchTab(
                     )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
         if (tracks.isEmpty()) {
-            Ui2EmptyState("曲库是空的", "先导入 MIDI。")
+            FeatureEmptyState("曲库是空的", "先导入 MIDI。")
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             gridItems(tracks, key = { it.id }) { track ->
                 val checked = track.id in effectiveSelected
                 TrackRow(
                     track, titleOf(track),
                     trailing = {
-                        Text(
-                            if (checked) "☑ 已选" else "☐ 选择",
-                            color = if (checked) {
-                                Win.AccentBright
-                            } else {
-                                Win.TextDim
-                            },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        // Mochi 勾选圈只显示、整行点击切换
+                        // （onCheckedChange=null 不抢行手势）
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            MochiCheckbox(
+                                checked = checked,
+                                onCheckedChange = null,
+                                enabled = !exporting,
+                                colors = MochiCheckboxDefaults.colors(
+                                    checked = Win.AccentBright,
+                                    ring = Win.TextDim,
+                                ),
+                            )
+                            Text(
+                                if (checked) "已选" else "选择",
+                                color = if (checked) {
+                                    Win.AccentBright
+                                } else {
+                                    Win.TextDim
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     },
                 ) {
                     if (!exporting) {
@@ -2333,7 +2422,7 @@ private fun ToolsTab(wide: Boolean) {
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "$bpm BPM",
@@ -2342,7 +2431,7 @@ private fun ToolsTab(wide: Boolean) {
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.weight(1f),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     (0 until beatsPerBar).forEach { index ->
                         Box(
                             Modifier
@@ -2362,13 +2451,20 @@ private fun ToolsTab(wide: Boolean) {
                     }
                 }
             }
-            Slider(
+            // MochiSlider：相对拖动不跳指、预设 BPM detents
+            // 吸附轻震，整数语义与原 Slider 一致
+            MochiSlider(
                 value = bpm.toFloat(),
                 onValueChange = { bpm = it.toInt().coerceIn(30, 240) },
+                modifier = Modifier.fillMaxWidth()
+                    .semantics {
+                        contentDescription = "节拍速度，当前 $bpm BPM"
+                    },
                 valueRange = 30f..240f,
-                colors = SliderDefaults.colors(
-                    thumbColor = Win.AccentBright,
-                    activeTrackColor = Win.AccentBright,
+                detents = listOf(60f, 80f, 100f, 120f, 140f, 160f),
+                colors = MochiSliderDefaults.colors(
+                    activeTrack = Win.AccentBright,
+                    inactiveTrack = Win.ButtonBg,
                 ),
             )
             FlowRow(
@@ -2391,7 +2487,7 @@ private fun ToolsTab(wide: Boolean) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Ui2PrimaryButton(
                     if (running) "停止" else "开始",
@@ -2426,10 +2522,9 @@ private fun ToolsTab(wide: Boolean) {
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(4.dp))
             Spacer(Modifier.height(8.dp))
             Text("吉他标准调弦", color = Win.TextDim, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2456,9 +2551,9 @@ private fun ToolsTab(wide: Boolean) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
             Text("半音阶 C4–C5", color = Win.TextDim, fontSize = 12.sp)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2494,14 +2589,14 @@ private fun ToolsTab(wide: Boolean) {
         if (wide) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Box(Modifier.weight(1f)) { metronomeCard() }
                 Box(Modifier.weight(1f)) { tunerCard() }
             }
         } else {
             metronomeCard()
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(16.dp))
             tunerCard()
         }
     }

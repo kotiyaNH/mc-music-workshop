@@ -3,7 +3,6 @@ package ci.kz.kotiya.midiplayer.ui2
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +60,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,11 +82,16 @@ import ci.kz.kotiya.midiplayer.core2.coreFormatTime
 import ci.kz.kotiya.midiplayer.ui2.shell.LocalWin2Manager
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
 
 /**
  * UI2 面板（安卓 DAW 改造）：音轨 / 钢琴卷帘 / 混音统一电脑 DAW 样式——
@@ -190,49 +199,81 @@ private fun rememberUi2Position(positionState: State<Double>): Double {
 
 // ---------------- DAW 小控件 ----------------
 
-/** 工具栏小按钮（高 30dp，DAW 密度）：选中态白/黑反色，accent 主操作。 */
+/**
+ * 工具栏小按钮（高 40dp，DAW 密度）：Mochi 玻璃胶囊换芯，
+ * 选中/主操作黑白反色语义不变，按压放大/指尖高光/触感由库给。
+ * 不加防连点守卫：缩放/移调/速度需连点，语义与旧版一致。
+ */
 @Composable
 private fun Ui2ToolButton(
     text: String,
     selected: Boolean = false,
     accent: Boolean = false,
     enabled: Boolean = true,
+    height: androidx.compose.ui.unit.Dp = 40.dp,
     onClick: () -> Unit,
 ) {
-    val bg = when {
-        accent && enabled -> if (Win.isDark) Color.White else Color(0xFF101418)
-        selected && Win.isDark -> Color.White
-        selected -> Color(0xFF101418)
+    val emphasized = selected || accent
+    val style = if (emphasized) {
+        MochiButtonStyle.ProminentGlass
+    } else {
+        MochiButtonStyle.Glass
+    }
+    val container = when {
+        emphasized && Win.isDark -> Color.White
+        emphasized -> Color(0xFF101418)
         else -> Ui2.CardFillSoft
     }
-    Box(
-        Modifier.height(40.dp)
-            .clip(Ui2.SmallRadius)
-            .background(bg)
-            .border(
-                0.5.dp,
-                if (selected || accent) Color.Transparent else Ui2.Highlight,
-                Ui2.SmallRadius,
-            )
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
+    MochiButton(
+        onClick = onClick,
+        modifier = Modifier.height(height)
+            .widthIn(min = height)
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+                stateDescription = when {
+                    !enabled -> "已禁用"
+                    selected -> "已选中"
+                    else -> "未选中"
+                }
+            },
+        enabled = enabled,
+        style = style,
+        colors = MochiButtonDefaults.colors(style).copy(
+            container = container,
+            content = if (emphasized) Win.OnAccent else Win.TextMain,
+            outline = if (emphasized) {
+                Color.Transparent
+            } else {
+                Ui2.Highlight
+            },
+            disabledContainer = Ui2.CardFillSoft,
+            disabledContent = Win.TextDisabled,
+        ),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        minHeight = height,
     ) {
         Text(
             text,
             color = when {
                 !enabled -> Win.TextDisabled
-                selected || accent -> Win.OnAccent
+                emphasized -> Win.OnAccent
                 else -> Win.TextMain
             },
             fontSize = 12.sp,
-            fontWeight = if (selected || accent) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (emphasized) {
+                FontWeight.Bold
+            } else {
+                FontWeight.Medium
+            },
             maxLines = 1,
         )
     }
 }
 
-/** 轨道头 M/S 小方钮：M 选中红、S 选中黄（DAW 惯例），未选实色。 */
+/**
+ * 轨道头 M/S 圆钮（36dp）：MochiIconButton 换芯，
+ * M 选中红、S 选中黄（DAW 惯例）不变，未选玻璃底。
+ */
 @Composable
 private fun Ui2MsButton(
     text: String,
@@ -241,17 +282,28 @@ private fun Ui2MsButton(
     selectedFg: Color,
     onClick: () -> Unit,
 ) {
-    Box(
-        Modifier.size(width = 36.dp, height = 36.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (selected) selectedBg else Ui2.CardFillSoft)
-            .border(
-                0.5.dp,
-                if (selected) Color.Transparent else Ui2.Highlight,
-                RoundedCornerShape(6.dp),
-            )
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center,
+    val style = if (selected) {
+        MochiButtonStyle.Filled
+    } else {
+        MochiButtonStyle.Glass
+    }
+    MochiIconButton(
+        onClick = onClick,
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = if (text == "M") "静音" else "独奏"
+            stateDescription = if (selected) "已开启" else "未开启"
+        },
+        style = style,
+        colors = MochiButtonDefaults.colors(style).copy(
+            container = if (selected) selectedBg else Ui2.CardFillSoft,
+            content = if (selected) selectedFg else Win.TextDim,
+            outline = if (selected) {
+                Color.Transparent
+            } else {
+                Ui2.Highlight
+            },
+        ),
+        size = 36.dp,
     ) {
         Text(
             text,
@@ -262,8 +314,13 @@ private fun Ui2MsButton(
 }
 
 /**
- * 轨道头迷你滑杆（音量/声像/主音量）：点按定位 + 横拖实时回调，
- * 声像类双极范围画中心刻度。手势只认横向，不抢轨道头纵向滚动。
+ * 轨道头迷你滑杆（音量/声像/主音量）：MochiSlider 换芯，
+ * 值域与拖动回调不变（音量 0..1 线性、声像 -1..1，库内无 dB 换算）。
+ * 声像双极传 origin=0：填充从中心起、中心刻度、过中心触感，
+ * 并以 detent 吸附正中（C 位好找）；旧版点按跳值改为库的相对拖动，
+ * 按在哪都能拖、不误跳。轨道头行高 28dp 钳制库的 44dp 触控高
+ * （拇指 24dp 仍完整），主音量传 44dp 用满触控区。
+ * 手势偏竖向不消费，不抢轨道头纵向滚动（库行为）。
  */
 @Composable
 private fun Ui2MiniSlider(
@@ -273,92 +330,33 @@ private fun Ui2MiniSlider(
     range: ClosedFloatingPointRange<Float>,
     accent: Color,
     labelWidth: androidx.compose.ui.unit.Dp = 28.dp,
+    sliderHeight: androidx.compose.ui.unit.Dp = 28.dp,
     onValueChange: (Float) -> Unit,
 ) {
-    val currentOnChange by rememberUpdatedState(onValueChange)
-    val fraction = ((value - range.start) / (range.endInclusive - range.start))
-        .coerceIn(0f, 1f)
+    val bipolar = range.start < 0f && range.endInclusive > 0f
     Row(
-        Modifier.fillMaxWidth().height(28.dp),
+        Modifier.fillMaxWidth().height(sliderHeight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             label, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
             modifier = Modifier.width(labelWidth),
         )
-        Box(
-            Modifier.weight(1f).fillMaxHeight()
-                .pointerInput(range) {
-                    detectTapGestures { offset ->
-                        val f = (offset.x / size.width).coerceIn(0f, 1f)
-                        currentOnChange(
-                            range.start + f * (range.endInclusive - range.start),
-                        )
-                    }
-                }
-                .pointerInput(range) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            val f = (offset.x / size.width).coerceIn(0f, 1f)
-                            currentOnChange(
-                                range.start +
-                                    f * (range.endInclusive - range.start),
-                            )
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            val f = (change.position.x / size.width)
-                                .coerceIn(0f, 1f)
-                            currentOnChange(
-                                range.start +
-                                    f * (range.endInclusive - range.start),
-                            )
-                            change.consume()
-                        },
-                    )
+        MochiSlider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            modifier = Modifier.weight(1f).height(sliderHeight)
+                .semantics {
+                    contentDescription = "$label，当前 $valueText"
                 },
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val cy = size.height / 2f
-                val trackH = 4.dp.toPx()
-                drawRoundRect(
-                    color = Win.ButtonBg,
-                    topLeft = Offset(0f, cy - trackH / 2f),
-                    size = Size(size.width, trackH),
-                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-                )
-                if (range.start < 0f && range.endInclusive > 0f) {
-                    // 双极（声像）中心刻度 + 从中心起填色
-                    val cx = size.width / 2f
-                    drawLine(
-                        Win.TextDim.copy(alpha = 0.7f),
-                        Offset(cx, cy - 6.dp.toPx()),
-                        Offset(cx, cy + 6.dp.toPx()),
-                        strokeWidth = 1.5f,
-                    )
-                    val thumbX = fraction * size.width
-                    drawRoundRect(
-                        color = accent.copy(alpha = 0.85f),
-                        topLeft = Offset(minOf(cx, thumbX), cy - trackH / 2f),
-                        size = Size(abs(thumbX - cx), trackH),
-                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-                    )
-                } else {
-                    drawRoundRect(
-                        color = accent.copy(alpha = 0.9f),
-                        topLeft = Offset(0f, cy - trackH / 2f),
-                        size = Size(fraction * size.width, trackH),
-                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-                    )
-                }
-                val thumbX = (fraction * size.width)
-                    .coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
-                drawCircle(Color.White, radius = 6.5.dp.toPx(),
-                    center = Offset(thumbX, cy))
-                drawCircle(accent, radius = 6.5.dp.toPx(),
-                    center = Offset(thumbX, cy), style =
-                    androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
-            }
-        }
+            valueRange = range,
+            origin = if (bipolar) 0f else null,
+            detents = if (bipolar) listOf(0f) else emptyList(),
+            colors = MochiSliderDefaults.colors(
+                activeTrack = accent,
+                inactiveTrack = Win.ButtonBg,
+            ),
+        )
         Text(
             valueText, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
             textAlign = TextAlign.End,
@@ -408,7 +406,7 @@ private fun Ui2TrackHeader(
                     Offset(size.width - 0.5f, size.height), strokeWidth = 1f,
                 )
             }
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         val msButtons: @Composable () -> Unit = {
@@ -420,25 +418,16 @@ private fun Ui2TrackHeader(
                 CorePlayer.setSolo(ch.channel, !solo)
             }
             Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier.height(22.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Ui2.CardFillSoft)
-                    .border(0.5.dp, Ui2.Highlight, RoundedCornerShape(6.dp))
-                    .clickable { onPreview() }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("试听", color = Win.TextMain, fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium, maxLines = 1)
-            }
+            // 试听：旧 22dp 自绘小框触控太小，换 Mochi 胶囊 32dp
+            // （不超 M/S 36dp 行高，窄头宽度与旧版相当）
+            Ui2ToolButton("试听", height = 32.dp) { onPreview() }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(10.dp).clip(CircleShape)
                     .background(color.copy(alpha = if (active) 1f else 0.35f)),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 "通道 ${ch.channel + 1} · ${ui2InstrumentName(ch)}",
                 color = if (muted) Win.TextDim else Win.TextMain,
@@ -758,10 +747,10 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
             Modifier.fillMaxSize()
                 .padding(
                     when {
-                        maxWidth >= 1200.dp -> 20.dp
+                        maxWidth >= 1200.dp -> 24.dp
                         outerWide -> 16.dp
-                        maxWidth >= 600.dp -> 14.dp
-                        else -> 10.dp
+                        maxWidth >= 600.dp -> 16.dp
+                        else -> 8.dp
                     },
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -770,7 +759,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = Win.TextMain, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     "${coreFormatTime(position)} / " +
                         coreFormatTime(state.duration) +
@@ -796,13 +785,13 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                 Win2Kind.MIXER,
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                     }
                 }
                 Ui2ToolButton(
                     if (state.isPlaying) "暂停" else "播放", accent = true,
                 ) { CorePlayer.togglePlay() }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Ui2ToolButton("回开头") { CorePlayer.seekTo(0.0) }
             }
             // 工具栏：跟随 + 横向缩放（按钮真接线）+ 曲目摘要
@@ -810,7 +799,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 Modifier.fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Ui2ToolButton("跟随播放", selected = follow) {
                     follow = !follow
@@ -836,7 +825,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                         hScroll.scrollTo(0)
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     "${parsed.channels.size} 通道 · ${parsed.notes.size} 音符",
                     color = Win.TextDim, fontSize = 12.sp, maxLines = 1,
@@ -855,7 +844,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 val transposeButtons: @Composable () -> Unit = {
                     Text("移调 ${state.transpose}", color = Win.TextMain,
                         fontSize = 12.sp, maxLines = 1)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Ui2ToolButton("−") {
                         CorePlayer.setTranspose(state.transpose - 1)
                     }
@@ -878,7 +867,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                         .clip(Ui2.SmallRadius)
                         .background(Ui2.CardFillSoft)
                         .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     if (mixerWide) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -888,18 +877,19 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                     "${(state.masterVolume * 100).roundToInt()}%",
                                     state.masterVolume, 0f..1f,
                                     Ui2.Accent, labelWidth = 42.dp,
+                                    sliderHeight = 44.dp,
                                 ) { CorePlayer.setMasterVolume(it) }
                             }
                             Spacer(Modifier.width(16.dp))
                             speedButtons()
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             transposeButtons()
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             clearButton()
                         }
                     } else {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) {
@@ -909,9 +899,10 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                             .roundToInt()}%",
                                         state.masterVolume, 0f..1f,
                                         Ui2.Accent, labelWidth = 42.dp,
+                                        sliderHeight = 44.dp,
                                     ) { CorePlayer.setMasterVolume(it) }
                                 }
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(8.dp))
                                 transposeButtons()
                             }
                             Row(
@@ -919,7 +910,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 speedButtons()
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(8.dp))
                                 clearButton()
                             }
                         }
@@ -1103,7 +1094,7 @@ private fun DawFrame(
                                 strokeWidth = 1f,
                             )
                         }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 8.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
@@ -1735,40 +1726,70 @@ internal fun Ui2ScorePanel(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (ch in parsed.channels) {
                     val sel = channel == ch.channel
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .clip(Ui2.InnerRadius)
-                            .background(
-                                when {
-                                    sel && Win.isDark -> Color.White
-                                    sel -> Color(0xFF101418)
-                                    else -> Ui2.CardFillSoft
-                                },
-                            )
-                            .border(
-                                0.5.dp,
-                                if (sel) Color.Transparent else Ui2.Highlight,
-                                Ui2.InnerRadius,
-                            )
-                            .clickable { channel = ch.channel }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            "通道 ${ch.channel + 1}",
-                            color = if (sel) Win.OnAccent else Win.TextMain,
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                        Text(
-                            ui2InstrumentName(ch),
-                            color = if (sel) {
-                                Win.OnAccent.copy(alpha = 0.75f)
-                            } else {
-                                Win.TextDim
+                    // 通道卡：Mochi 玻璃按钮换芯（圆角 16 与内层档同），
+                    // 选中黑白反色不变；两行文案左对齐占满按钮宽
+                    val chanStyle = if (sel) {
+                        MochiButtonStyle.ProminentGlass
+                    } else {
+                        MochiButtonStyle.Glass
+                    }
+                    MochiButton(
+                        onClick = { channel = ch.channel },
+                        modifier = Modifier.fillMaxWidth()
+                            .semantics(mergeDescendants = true) {
+                                contentDescription =
+                                    "通道 ${ch.channel + 1} · " +
+                                        ui2InstrumentName(ch)
+                                stateDescription =
+                                    if (sel) "已选中" else "未选中"
                             },
-                            fontSize = 12.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        style = chanStyle,
+                        colors = MochiButtonDefaults.colors(chanStyle).copy(
+                            container = when {
+                                sel && Win.isDark -> Color.White
+                                sel -> Color(0xFF101418)
+                                else -> Ui2.CardFillSoft
+                            },
+                            content = if (sel) {
+                                Win.OnAccent
+                            } else {
+                                Win.TextMain
+                            },
+                            outline = if (sel) {
+                                Color.Transparent
+                            } else {
+                                Ui2.Highlight
+                            },
+                        ),
+                        cornerRadius = 16.dp,
+                        contentPadding = PaddingValues(
+                            horizontal = 16.dp, vertical = 8.dp,
+                        ),
+                        minHeight = 48.dp,
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(
+                                "通道 ${ch.channel + 1}",
+                                color = if (sel) {
+                                    Win.OnAccent
+                                } else {
+                                    Win.TextMain
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                            Text(
+                                ui2InstrumentName(ch),
+                                color = if (sel) {
+                                    Win.OnAccent.copy(alpha = 0.75f)
+                                } else {
+                                    Win.TextDim
+                                },
+                                fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -1839,7 +1860,7 @@ internal fun Ui2ScorePanel(
                         Win.TextDim
                     },
                     fontSize = 14.sp,
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(24.dp),
                 )
             }
         }
@@ -1847,7 +1868,7 @@ internal fun Ui2ScorePanel(
     val scoreControls: @Composable () -> Unit = {
         Ui2SliderRow("谱面缩放", "${(scale * 100).toInt()}%",
             scale, 0.6f..2f) { scale = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Ui2PrimaryButton(
                 if (exporting) "导出中…" else "导出 PNG 长图",
                 enabled = !exporting && score != null,
@@ -1891,7 +1912,7 @@ internal fun Ui2ScorePanel(
             Ui2GhostButton("回开头") { CorePlayer.seekTo(0.0) }
         }
         status?.let {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Ui2StatusLine(it, statusError)
         }
     }
@@ -1904,10 +1925,10 @@ internal fun Ui2ScorePanel(
         }
         Column(
             Modifier.fillMaxSize()
-                .padding(if (maxWidth >= 1080.dp) 20.dp else 14.dp),
+                .padding(if (maxWidth >= 1080.dp) 24.dp else 16.dp),
         ) {
             Ui2SectionHeader("01", displayTitle)
-            Spacer(Modifier.height(if (wide) 14.dp else 10.dp))
+            Spacer(Modifier.height(if (wide) 16.dp else 8.dp))
             if (wide) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
@@ -1917,15 +1938,15 @@ internal fun Ui2ScorePanel(
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         scoreBox(Modifier.weight(1f).fillMaxWidth())
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         scoreControls()
                     }
                 }
             } else {
                 channelPicker(false)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 scoreBox(Modifier.weight(1f).fillMaxWidth())
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 scoreControls()
             }
         }

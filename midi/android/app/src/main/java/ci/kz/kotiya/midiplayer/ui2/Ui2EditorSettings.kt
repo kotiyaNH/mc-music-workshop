@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,7 +12,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,9 +34,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,11 +54,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,19 +84,32 @@ import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import java.io.File
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
+import ui.feice.mochi.basic.MochiDialogAction
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiIconButton
+import ui.feice.mochi.basic.MochiSurface
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import ui.feice.mochi.basic.MochiVerticalDivider
 
 /**
  * UI2 编辑器 + 设置（安卓全重建路3）。
  * 编辑器挂现有 MidiEditorState 逻辑：dirty 黄标、草稿
  * 自动保存/恢复、导出真回执（onResult true 才清草稿）。
  * 设置分组卡：外观/播放/音色/窗口模块/文件存储/工坊/
- * 关于诊断；一屏一层玻璃，卡片实色。
+ * 关于诊断；一屏一层玻璃，卡片实色。外围控件（分类卡/
+ * 选择卡/迷你按钮/状态胶囊/返回钮/确认对话框）走 Mochi
+ * 组件，开关/滑杆/按钮/chip 调用不变（Ui2Glass 内已换芯）；
+ * 编辑器画布与卷帘保留 MidiEditorScreen 原实现。
  */
 
 // ---------------- 编辑器 ----------------
@@ -144,7 +156,7 @@ internal fun Ui2EditorPanel(
                 Text(title, color = Win.TextMain, fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     if (dirty) "● 未保存，草稿已自动保存" else "已保存",
                     color = if (dirty) {
@@ -154,7 +166,7 @@ internal fun Ui2EditorPanel(
                     },
                     fontSize = 13.sp, fontWeight = FontWeight.Bold,
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 if (onClose != null) {
                     Ui2PrimaryButton(
                         "关闭编辑器", Modifier.fillMaxWidth(),
@@ -168,7 +180,7 @@ internal fun Ui2EditorPanel(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
-        Column(Modifier.fillMaxSize().padding(if (wide) 20.dp else 14.dp)) {
+        Column(Modifier.fillMaxSize().padding(if (wide) 24.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!wide) {
                     Text(
@@ -180,22 +192,18 @@ internal fun Ui2EditorPanel(
                 }
                 Spacer(Modifier.weight(1f))
                 if (dirty) {
-                    Box(
-                        Modifier.clip(Ui2.Capsule)
-                            .background(Color(0xFF8A6D1F).copy(alpha = 0.95f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            "● 未保存",
-                            color = Color.White, fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold, maxLines = 1,
-                        )
-                    }
+                    // 未保存状态胶囊：MochiBadge 弹出/收回，
+                    // 琥珀底白字保对比（原自绘胶囊同色）
+                    MochiBadge(
+                        text = "● 未保存",
+                        color = Color(0xFF8A6D1F),
+                        contentColor = Color.White,
+                    )
                 } else {
                     Text("已保存", color = Win.TextDim, fontSize = 12.sp)
                 }
             }
-            Spacer(Modifier.height(if (wide) 14.dp else 10.dp))
+            Spacer(Modifier.height(if (wide) 16.dp else 8.dp))
             if (wide) {
                 // 宽窗：编辑区 + 右侧检查器分区
                 Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -294,9 +302,8 @@ internal fun Ui2SettingsPanel(
                     Modifier.width(if (large) 236.dp else 190.dp),
                     large = large,
                 ) { selectedName = it.name }
-                Box(
-                    Modifier.width(1.dp).fillMaxHeight()
-                        .background(Win.Border),
+                MochiVerticalDivider(
+                    Modifier.fillMaxHeight(), color = Win.Border,
                 )
                 Box(Modifier.weight(1f)) {
                     Ui2SettingsDetail(
@@ -315,31 +322,22 @@ internal fun Ui2SettingsPanel(
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val backInteraction = remember {
-                        MutableInteractionSource()
-                    }
-                    val backScale = rememberPressScale(backInteraction)
-                    Box(
-                        Modifier.size(40.dp)
-                            .graphicsLayer {
-                                scaleX = backScale; scaleY = backScale
-                            }
-                            .clip(CircleShape)
-                            .background(Ui2.CardFillSoft)
-                            .border(0.5.dp, Ui2.Highlight, CircleShape)
-                            .clickable(
-                                interactionSource = backInteraction,
-                                indication = null,
-                            ) { selectedName = null },
-                        contentAlignment = Alignment.Center,
+                    // 返回钮：Mochi 玻璃圆钮，触控区 48
+                    MochiIconButton(
+                        onClick = { selectedName = null },
+                        modifier = Modifier.semantics {
+                            contentDescription = "返回设置分类"
+                        },
+                        style = MochiButtonStyle.Glass,
+                        size = 48.dp,
                     ) {
                         Text("‹", color = Win.TextMain, fontSize = 20.sp,
                             fontWeight = FontWeight.Bold)
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(selected.title, color = Win.TextMain,
                         fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 }
@@ -376,64 +374,57 @@ private fun Ui2SettingsCats(
     Column(
         modifier.fillMaxHeight()
             .verticalScroll(rememberScrollState())
-            .padding(
-                horizontal = if (large) 16.dp else 12.dp,
-                vertical = if (large) 18.dp else 14.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(if (large) 8.dp else 6.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         for (cat in Ui2SettingsCat.entries) {
             val isSel = selected == cat
-            val catInteraction = remember(cat) {
-                MutableInteractionSource()
-            }
-            val catScale = rememberPressScale(catInteraction)
-            Row(
-                Modifier.fillMaxWidth()
-                    .graphicsLayer {
-                        scaleX = catScale; scaleY = catScale
-                    }
-                    .clip(Ui2.InnerRadius)
-                    .background(
-                        if (isSel) {
-                            if (Win.isDark) Color.White
-                            else Color(0xFF101418)
-                        } else {
-                            Ui2.CardFillSoft
-                        },
-                    )
-                    .border(
-                        0.5.dp,
-                        if (isSel) Color.Transparent else Ui2.Highlight,
-                        Ui2.InnerRadius,
-                    )
-                    .clickable(
-                        interactionSource = catInteraction,
-                        indication = null,
-                    ) { onSelect(cat) }
-                    .padding(
-                        horizontal = if (large) 18.dp else 16.dp,
-                        vertical = if (large) 15.dp else 13.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
+            // 分类选择卡：MochiSurface 按压高光+焦点环，
+            // 选中反色（深色白底/浅色黑底）与原设计一致
+            MochiSurface(
+                modifier = Modifier.fillMaxWidth().semantics {
+                    stateDescription = if (isSel) "已选中" else "未选中"
+                },
+                shape = Ui2.InnerRadius,
+                color = if (isSel) {
+                    if (Win.isDark) Color.White else Color(0xFF101418)
+                } else {
+                    Ui2.CardFillSoft
+                },
+                contentColor = if (isSel) Win.OnAccent else Win.TextMain,
+                onClick = { onSelect(cat) },
             ) {
-                Text(
-                    cat.title,
-                    color = if (isSel) Win.OnAccent else Win.TextMain,
-                    fontSize = if (large) 15.sp else 14.sp,
-                    fontWeight = if (isSel) {
-                        FontWeight.Bold
-                    } else {
-                        FontWeight.Medium
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                if (navigates) {
+                Row(
+                    Modifier.align(Alignment.Center).fillMaxWidth()
+                        .border(
+                            0.5.dp,
+                            if (isSel) Color.Transparent else Ui2.Highlight,
+                            Ui2.InnerRadius,
+                        )
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (large) 16.dp else 8.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        "›",
-                        color = if (isSel) Win.OnAccent else Win.TextDim,
-                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        cat.title,
+                        color = if (isSel) Win.OnAccent else Win.TextMain,
+                        fontSize = if (large) 15.sp else 14.sp,
+                        fontWeight = if (isSel) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Medium
+                        },
+                        modifier = Modifier.weight(1f),
                     )
+                    if (navigates) {
+                        Text(
+                            "›",
+                            color = if (isSel) Win.OnAccent else Win.TextDim,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
@@ -506,71 +497,60 @@ private fun Ui2SettingsDetail(
     val entries = remember(logTick) {
         AppLog.entries().takeLast(60)
     }
-    if (confirmGateReset) {
-        AlertDialog(
-            onDismissRequest = { confirmGateReset = false },
-            containerColor = Win.DialogGlass,
-            titleContentColor = Win.TextMain,
-            textContentColor = Win.TextDim,
-            title = { Text("确认重置同步状态？") },
-            text = {
-                Text(
-                    "将清掉本机同步歌单条目与删除记录" +
-                        "（收藏/音色/播放记忆/别名不受影响，" +
-                        "导出时会自动重新生成）。已删条目可能" +
-                        "被旧同步包带回，重置后首次导入请核对。" +
-                        "损坏原文会先备份。",
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !gateBusy,
-                    onClick = {
-                        confirmGateReset = false
-                        gateBusy = true
-                        gateStatus = null
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    LibrarySyncStore
-                                        .confirmResetCorruptState(
-                                            context,
-                                        )
-                                }
-                                corruptGate = LibrarySyncStore
-                                    .isCorruptGateActive(context)
-                                gateStatus =
-                                    "同步状态已重置，闸门已解除，" +
-                                        "可以重新导出/导入；" +
-                                        "首次导入请核对已删条目" +
-                                        "是否被带回。"
-                                gateStatusError = false
-                            } catch (e: Exception) {
-                                corruptGate = LibrarySyncStore
-                                    .isCorruptGateActive(context)
-                                gateStatus =
-                                    "确认重置失败：" +
-                                        (e.message ?: "未知错误") +
-                                        "。闸门仍在，请重试。"
-                                gateStatusError = true
-                            } finally {
-                                gateBusy = false
+    // 同步重置确认：Mochi 玻璃确认框（危险红字/点外取消/
+    // 预见式返回），确认逻辑与原 AlertDialog 逐字一致；
+    // 点了先执行 onClick 再回调 onDismissRequest 关框。
+    MochiConfirmationDialog(
+        visible = confirmGateReset,
+        onDismissRequest = { confirmGateReset = false },
+        title = "确认重置同步状态？",
+        message = "将清掉本机同步歌单条目与删除记录" +
+            "（收藏/音色/播放记忆/别名不受影响，" +
+            "导出时会自动重新生成）。已删条目可能" +
+            "被旧同步包带回，重置后首次导入请核对。" +
+            "损坏原文会先备份。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "确认重置",
+                role = MochiDialogActionRole.Destructive,
+                enabled = !gateBusy,
+                onClick = {
+                    gateBusy = true
+                    gateStatus = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                LibrarySyncStore
+                                    .confirmResetCorruptState(context)
                             }
+                            corruptGate = LibrarySyncStore
+                                .isCorruptGateActive(context)
+                            gateStatus =
+                                "同步状态已重置，闸门已解除，" +
+                                    "可以重新导出/导入；" +
+                                    "首次导入请核对已删条目" +
+                                    "是否被带回。"
+                            gateStatusError = false
+                        } catch (e: Exception) {
+                            corruptGate = LibrarySyncStore
+                                .isCorruptGateActive(context)
+                            gateStatus =
+                                "确认重置失败：" +
+                                    (e.message ?: "未知错误") +
+                                    "。闸门仍在，请重试。"
+                            gateStatusError = true
+                        } finally {
+                            gateBusy = false
                         }
-                    },
-                ) {
-                    Text("确认重置", color = Win.Danger)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { confirmGateReset = false },
-                ) {
-                    Text("取消")
-                }
-            },
-        )
-    }
+                    }
+                },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
     // 瀑布流自适应网格：列数按详情实际宽算（格 >=320dp），
     // 卡高各算各的紧贴排布。旧 FlowRow 按行取最高卡，
     // 短卡下方整块留空、宽窗也只有固定两列，浪费空间。
@@ -597,20 +577,20 @@ private fun Ui2SettingsDetail(
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Adaptive(320.dp),
         modifier = Modifier.fillMaxSize()
-            .padding(if (columns >= 2) 20.dp else 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalItemSpacing = 12.dp,
+            .padding(if (columns >= 2) 24.dp else 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalItemSpacing = 16.dp,
     ) {
         when (cat) {
             Ui2SettingsCat.APPEARANCE -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "深浅模式")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2SetThemeGrid(themeMode) { onThemeModeChange(it) }
                 } }
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("02", "窗口模糊")
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     var blurLocal by remember(config.blurPercent) {
                         mutableFloatStateOf(config.blurPercent)
                     }
@@ -656,7 +636,7 @@ private fun Ui2SettingsDetail(
                 } }
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("03", "窗口")
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow("全屏", null, fullscreen) {
                         onToggleFullscreen()
                     }
@@ -670,7 +650,7 @@ private fun Ui2SettingsDetail(
             Ui2SettingsCat.PLAYBACK -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "播放")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -688,7 +668,7 @@ private fun Ui2SettingsDetail(
                             state.repeatMode == RepeatMode.SHUFFLE,
                         ) { CorePlayer.setRepeatMode(RepeatMode.SHUFFLE) }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -711,11 +691,11 @@ private fun Ui2SettingsDetail(
                         Ui2GhostButton("−", repeatable = true) {
                             CorePlayer.setTranspose(state.transpose - 1)
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Ui2GhostButton("+", repeatable = true) {
                             CorePlayer.setTranspose(state.transpose + 1)
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Ui2GhostButton("归零") {
                             CorePlayer.setTranspose(0)
                         }
@@ -730,7 +710,7 @@ private fun Ui2SettingsDetail(
                         "02", "睡眠定时",
                         state.sleepMinutes?.let { "剩 $it 分钟" } ?: "未开",
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -749,7 +729,7 @@ private fun Ui2SettingsDetail(
             Ui2SettingsCat.SOUND -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "音色模式")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2SetSoundModeGrid(state.soundMode) {
                         CorePlayer.setSoundMode(it)
                     }
@@ -763,14 +743,14 @@ private fun Ui2SettingsDetail(
                     Ui2SectionHeader(
                         "02", "音色库", "当前 ${state.soundFontName}",
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     if (soundFonts.isEmpty()) {
                         Text("暂无条目，内置音色可用。",
                             color = Win.TextDim, fontSize = 13.sp)
                     }
                     for (entry in soundFonts) {
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Ui2SetWaveBadge(
@@ -778,7 +758,7 @@ private fun Ui2SettingsDetail(
                                 entry.id == state.soundFontId &&
                                     state.soundMode == SoundMode.REAL,
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(entry.name, color = Win.TextMain,
                                     fontSize = 14.sp,
@@ -827,7 +807,7 @@ private fun Ui2SettingsDetail(
                         },
                         onClose = { kind -> onCloseWindow(kind) },
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2GhostButton("恢复默认桌面") {
                         DesktopStore.resetDesktop()
                         hiddenKinds = emptySet()
@@ -850,7 +830,7 @@ private fun Ui2SettingsDetail(
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (track in songs) {
                             Row(
@@ -953,7 +933,7 @@ private fun Ui2SettingsDetail(
                 } }
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("03", "同步包")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     if (corruptGate) {
                         Text(
                             "本机同步状态已损坏（原文已备份），" +
@@ -963,10 +943,10 @@ private fun Ui2SettingsDetail(
                                 "后再同步。",
                             color = Win.TextDim, fontSize = 13.sp,
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             horizontalArrangement =
-                                Arrangement.spacedBy(10.dp),
+                                Arrangement.spacedBy(8.dp),
                         ) {
                             Ui2PrimaryButton(
                                 "从备份恢复",
@@ -1014,9 +994,9 @@ private fun Ui2SettingsDetail(
                                 danger = true,
                             ) { confirmGateReset = true }
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Ui2PrimaryButton(
                             "导出同步包",
                             enabled = !corruptGate && !gateBusy,
@@ -1027,11 +1007,11 @@ private fun Ui2SettingsDetail(
                         ) { onImportSync() }
                     }
                     gateStatus?.let {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Ui2StatusLine(it, gateStatusError)
                     }
                     if (syncStatus.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Ui2StatusLine(syncStatus)
                     }
                 } }
@@ -1039,12 +1019,12 @@ private fun Ui2SettingsDetail(
             Ui2SettingsCat.WORKSHOP -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "工坊默认语法")
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Ui2SetSyntaxGrid(style) { next ->
                         WorkshopPrefs.setSyntax(context, next.name)
                         syntaxTick++
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                     Ui2PrimaryButton("打开 MC 工坊") {
                         onOpenWindow(Win2Kind.WORKSHOP)
                     }
@@ -1059,7 +1039,7 @@ private fun Ui2SettingsDetail(
                             "${record.fileName} · ${record.kind}",
                             color = Win.TextMain, fontSize = 13.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(vertical = 3.dp),
+                            modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
                     if (records.isNotEmpty()) {
@@ -1079,8 +1059,8 @@ private fun Ui2SettingsDetail(
                         "曲库 ${songs.size} 首",
                         color = Win.TextDim, fontSize = 13.sp,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Ui2GhostButton("关于窗口") {
                             onOpenWindow(Win2Kind.ABOUT)
                         }
@@ -1095,7 +1075,7 @@ private fun Ui2SettingsDetail(
                         "${AppLog.entryCount} 条 · " +
                             "${AppLog.fileSizeBytes / 1024} KB",
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1114,7 +1094,7 @@ private fun Ui2SettingsDetail(
                             logTick++
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 300.dp)
                             .verticalScroll(rememberScrollState()),
@@ -1122,7 +1102,7 @@ private fun Ui2SettingsDetail(
                         for (line in entries) {
                             Text(line, color = Win.TextDim,
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(vertical = 2.dp))
+                                modifier = Modifier.padding(vertical = 4.dp))
                         }
                         if (entries.isEmpty()) {
                             Text("日志为空。", color = Win.TextDim,
@@ -1138,7 +1118,9 @@ private fun Ui2SettingsDetail(
 
 // ---------------- 可视化选择组件（程序化 Canvas，无外部素材） ----------------
 
-/** 设置选择卡：选中强调描边 2dp + 右上勾，未选柔和卡底。 */
+/** 设置选择卡：MochiSurface 按压高光，选中强调描边 2dp +
+ *  右上 MochiBadge 勾，未选柔和卡底。描边走内层叠层，
+ *  不被 Surface 底色盖住；叠层无指针输入，不挡内层按钮。 */
 @Composable
 private fun Ui2SetPickCard(
     selected: Boolean,
@@ -1146,43 +1128,38 @@ private fun Ui2SetPickCard(
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
-    Box(
-        modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.InnerRadius)
-            .background(
-                if (selected) {
-                    Ui2.Accent.copy(alpha = 0.16f)
-                } else {
-                    Ui2.CardFillSoft
-                },
-            )
-            .border(
+    MochiSurface(
+        modifier = modifier.semantics {
+            stateDescription = if (selected) "已选中" else "未选中"
+        },
+        shape = Ui2.InnerRadius,
+        color = if (selected) {
+            Ui2.Accent.copy(alpha = 0.16f)
+        } else {
+            Ui2.CardFillSoft
+        },
+        contentColor = Win.TextMain,
+        onClick = onClick,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) { content() }
+        Box(
+            Modifier.matchParentSize().border(
                 if (selected) 2.dp else 0.5.dp,
                 if (selected) Ui2.Accent else Ui2.Highlight,
                 Ui2.InnerRadius,
-            )
-            .clickable(
-                interactionSource = interaction, indication = null,
-            ) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) { content() }
+            ),
+        )
         if (selected) {
-            Box(
-                Modifier.align(Alignment.TopEnd).size(20.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(Ui2.Accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("✓", color = Color.White, fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold)
-            }
+            MochiBadge(
+                text = "✓",
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .padding(4.dp),
+                color = Ui2.Accent,
+                contentColor = Color.White,
+            )
         }
     }
 }
@@ -1258,7 +1235,7 @@ private fun Ui2SetThemeGrid(
                     Modifier.fillMaxWidth().height(62.dp)
                         .clip(Ui2.SmallRadius),
                 )
-                Spacer(Modifier.height(7.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(label, color = Win.TextMain, fontSize = 13.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
             }
@@ -1352,7 +1329,7 @@ private fun Ui2SetBlurPreset(
             percent,
             Modifier.fillMaxWidth().height(38.dp).clip(Ui2.SmallRadius),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Text(label, color = Win.TextMain, fontSize = 12.sp,
             fontWeight = FontWeight.Bold, maxLines = 1)
     }
@@ -1420,7 +1397,7 @@ private fun Ui2SetSoundModeGrid(
                             cap = StrokeCap.Round))
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(label, color = Win.TextMain, fontSize = 14.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
                 if (desc.isNotBlank()) {
@@ -1435,23 +1412,27 @@ private fun Ui2SetSoundModeGrid(
 /** 音色库条目波形徽：条高由名称种子决定，恒定可辨。 */
 @Composable
 private fun Ui2SetWaveBadge(seed: Int, active: Boolean) {
-    Box(
-        Modifier.size(44.dp).clip(Ui2.SmallRadius)
-            .background(
-                if (active) {
-                    Ui2.Accent.copy(alpha = 0.22f)
-                } else {
-                    Ui2.CardFillSoft
-                },
-            )
-            .border(
+    MochiSurface(
+        modifier = Modifier.size(48.dp),
+        shape = Ui2.SmallRadius,
+        color = if (active) {
+            Ui2.Accent.copy(alpha = 0.22f)
+        } else {
+            Ui2.CardFillSoft
+        },
+        contentColor = Win.TextMain,
+    ) {
+        Box(
+            Modifier.matchParentSize().border(
                 if (active) 1.5.dp else 0.5.dp,
                 if (active) Ui2.Accent else Ui2.Highlight,
                 Ui2.SmallRadius,
             ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(width = 30.dp, height = 22.dp)) {
+        )
+        Canvas(
+            Modifier.align(Alignment.Center)
+                .size(width = 30.dp, height = 24.dp),
+        ) {
             var s = seed
             val bars = 7
             val bw = size.width / bars
@@ -1494,17 +1475,20 @@ private fun Ui2SetSyntaxGrid(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(40.dp)
-                            .clip(androidx.compose.foundation.shape
-                                .CircleShape)
-                            .background(Ui2.Accent.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center,
+                    MochiSurface(
+                        modifier = Modifier.size(48.dp),
+                        shape = CircleShape,
+                        color = Ui2.Accent.copy(alpha = 0.18f),
+                        contentColor = Ui2.Accent,
                     ) {
-                        Text(labelGlyph.second, color = Ui2.Accent,
-                            fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            labelGlyph.second, color = Ui2.Accent,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(labelGlyph.first, color = Win.TextMain,
                             fontSize = 14.sp, fontWeight = FontWeight.Bold,
@@ -1730,7 +1714,7 @@ private fun Ui2SetModuleGrid(
                             onClick = { onToggleHidden(kind) },
                         ) {
                             Ui2SetModuleIcon(kind, hidden)
-                            Spacer(Modifier.height(5.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(kind.title,
                                 color = if (hidden) {
                                     Win.TextDisabled
@@ -1741,30 +1725,23 @@ private fun Ui2SetModuleGrid(
                                 fontWeight = FontWeight.Bold, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(4.dp))
-                            Box(
-                                Modifier.clip(Ui2.Capsule)
-                                    .background(
-                                        if (hidden) {
-                                            Ui2.CardFillSoft
-                                        } else {
-                                            Ui2.Accent.copy(alpha = 0.20f)
-                                        },
-                                    )
-                                    .padding(horizontal = 9.dp, vertical = 3.dp),
-                            ) {
-                                Text(if (hidden) "已隐藏" else "显示中",
-                                    color = if (hidden) {
-                                        Win.TextDim
-                                    } else {
-                                        Ui2.Accent
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(7.dp))
+                            MochiBadge(
+                                text = if (hidden) "已隐藏" else "显示中",
+                                color = if (hidden) {
+                                    Ui2.CardFillSoft
+                                } else {
+                                    Ui2.Accent.copy(alpha = 0.20f)
+                                },
+                                contentColor = if (hidden) {
+                                    Win.TextDim
+                                } else {
+                                    Ui2.Accent
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
                             Row(
                                 horizontalArrangement =
-                                    Arrangement.spacedBy(6.dp),
+                                    Arrangement.spacedBy(8.dp),
                             ) {
                                 Ui2SetMiniButton("打开") { onOpen(kind) }
                                 Ui2SetMiniButton("关闭") { onClose(kind) }
@@ -1778,20 +1755,21 @@ private fun Ui2SetModuleGrid(
     }
 }
 
+/** 模块卡迷你按钮：Mochi 玻璃胶囊（原自绘胶囊同档，
+ *  高 36 触控更稳），350ms 防连点守卫与次按钮一致。 */
 @Composable
 private fun Ui2SetMiniButton(text: String, onClick: () -> Unit) {
-    val interaction = remember(text) { MutableInteractionSource() }
-    val scale = rememberPressScale(interaction)
-    Box(
-        Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(Ui2.Capsule)
-            .background(Ui2.CardFillSoft)
-            .border(0.5.dp, Ui2.Highlight, Ui2.Capsule)
-            .clickable(
-                interactionSource = interaction, indication = null,
-            ) { onClick() }
-            .padding(horizontal = 13.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+    val guard = remember { Ui2ClickGuard(350L) }
+    MochiButton(
+        onClick = { if (guard.tryAcquire()) onClick() },
+        modifier = Modifier.semantics {
+            contentDescription = text
+        },
+        style = MochiButtonStyle.Glass,
+        minHeight = 36.dp,
+        contentPadding = PaddingValues(
+            horizontal = 8.dp, vertical = 0.dp,
+        ),
     ) {
         Text(text, color = Win.TextMain, fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1)
