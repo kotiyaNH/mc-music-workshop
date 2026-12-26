@@ -844,6 +844,29 @@ final class CorePlayer: ObservableObject {
                     }
                     self.parsed = parsed
                     self.duration = parsed.duration
+                    // 解析结果刷新当前快照：面板/大卡/
+                    // 实际播放同源，不再 3329 vs 3580
+                    // 两份元数据各说各话。
+                    if var track = self.currentTrack {
+                        track = CoreTrack(
+                            id: track.id, title: track.title,
+                            url: track.url,
+                            duration: parsed.duration,
+                            channelCount:
+                                parsed.channels.count,
+                            noteCount: parsed.notes.count,
+                            fileSizeBytes:
+                                track.fileSizeBytes,
+                            addedAt: track.addedAt)
+                        self.currentTrack = track
+                        if self.queue.indices.contains(
+                            self.queueIndex),
+                           self.queue[self.queueIndex].id
+                               == track.id {
+                            self.queue[self.queueIndex] =
+                                track
+                        }
+                    }
                     // 按曲恢复的 solo 若指向本曲不存在
                     // 的通道，effectiveMuted 会把全部
                     // 通道静音（进度照走整曲无声），且
@@ -856,6 +879,15 @@ final class CorePlayer: ObservableObject {
                         .isSubset(of: validChannels) {
                         self.soloChannels
                             .formIntersection(validChannels)
+                    }
+                    // 继承的 mute/solo 覆盖全部通道时
+                    // 整曲无声进度照走：清掉继承静音，
+                    // 不让用户对着无声进度猜。
+                    if !validChannels.isEmpty,
+                       validChannels.isSubset(
+                           of: self.effectiveMuted) {
+                        self.mutedChannels = []
+                        self.soloChannels = []
                     }
                     self.resetChannelState(from: parsed)
                     self.anchorPosition = min(
@@ -1947,7 +1979,12 @@ final class CorePlayer: ObservableObject {
             .map { "\($0.key):\($0.value)" }.joined(separator: ",")
         let muted = effectiveMuted.sorted()
             .map(String.init).joined(separator: ",")
-        return [currentTrack?.id ?? "",
+        // 指纹带解析身份：同名文件内容已变时
+        // 旧 SF2 不得冒充新曲复用。
+        let parsedID = parsed.map {
+            "\($0.notes.count)|\($0.duration)"
+        } ?? ""
+        return [currentTrack?.id ?? "", parsedID,
                 soundFontID, String(transpose), muted,
                 vols, pans, String(masterVolume)]
             .joined(separator: "|")

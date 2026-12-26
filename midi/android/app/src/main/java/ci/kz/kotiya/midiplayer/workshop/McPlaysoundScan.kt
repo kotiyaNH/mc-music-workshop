@@ -903,9 +903,17 @@ object McPlaysoundScan {
                 "tick", "time", "clock", "music", "score",
             ).any { lower.contains(it) }
         }
+        fun span(objective: String): Long {
+            val values = distinct[objective]
+                ?: return 0L
+            val lo = values.minOrNull() ?: return 0L
+            val hi = values.maxOrNull() ?: return 0L
+            return hi - lo
+        }
         fun best(pool: List<String>): String? =
             pool.maxWithOrNull(
-                compareBy<String> { frequency[it] ?: 0 }
+                compareBy<String> { span(it) }
+                    .thenBy { frequency[it] ?: 0 }
                     .thenBy { -(firstSeen[it] ?: 0) },
             )
         val eligible = frequency.keys.filter { objective ->
@@ -915,7 +923,11 @@ object McPlaysoundScan {
             ) {
                 false
             } else if (isKeyword(objective)) {
-                (frequency[objective] ?: 0) * 2 >= total
+                // 跨度>=200 且取值多样的真时钟豁免
+                // 覆盖率（同 iOS，防主轨带分数存档压扁）
+                (frequency[objective] ?: 0) * 2 >= total ||
+                    (span(objective) >= 200 &&
+                        (distinct[objective]?.size ?: 0) >= 20)
             } else {
                 (distinct[objective]?.size ?: 0) > 1 ||
                     total == 1
@@ -924,7 +936,9 @@ object McPlaysoundScan {
         val rejected = frequency.keys
             .filter {
                 isKeyword(it) &&
-                    (frequency[it] ?: 0) * 2 < total
+                    (frequency[it] ?: 0) * 2 < total &&
+                    !(span(it) >= 200 &&
+                        (distinct[it]?.size ?: 0) >= 20)
             }
             .maxByOrNull { frequency[it] ?: 0 }
             ?.let { it to (frequency[it] ?: 0) }

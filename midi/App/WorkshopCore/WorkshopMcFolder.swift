@@ -1605,8 +1605,20 @@ enum WCMcFolder {
             return ["tick", "time", "clock", "music", "score"]
                 .contains { lower.contains($0) }
         }
+        // 值跨度：真时钟跨度数千 tick，小值域目标
+        // （beat=0..3/声部号）跨度个位数。best 先
+        // 比跨度再比频次，小值域不得压过真时钟
+        // 把全曲压扁（27.8.7 调查机制 B）。
+        func span(_ objective: String) -> Int64 {
+            guard let values = distinct[objective],
+                  let lo = values.min(),
+                  let hi = values.max() else { return 0 }
+            return hi - lo
+        }
         func best(_ pool: [String]) -> String? {
             pool.max { a, b in
+                let sa = span(a), sb = span(b)
+                if sa != sb { return sa < sb }
                 let fa = frequency[a] ?? 0
                 let fb = frequency[b] ?? 0
                 if fa != fb { return fa < fb }
@@ -1623,9 +1635,17 @@ enum WCMcFolder {
                 return false
             }
             if isKeyword(objective) {
-                // 关键词最低覆盖率：一半。单音序列
-                // 覆盖即全覆盖，自然过线。
-                return (frequency[objective] ?? 0) * 2 >= total
+                // 关键词最低覆盖率：一半；但值跨度
+                // >=200 tick 且取值多样的真时钟豁免
+                // （只有主轨带分数、伴奏靠连锁时覆盖
+                // 可低至三成，锚点插值保留全曲范围；
+                // 偶发 tick=5 门控跨度 0 不豁免）。
+                // 27.8.5 覆盖门槛曾把这类存档压扁。
+                if (frequency[objective] ?? 0) * 2 >= total {
+                    return true
+                }
+                return span(objective) >= 200
+                    && (distinct[objective]?.count ?? 0) >= 20
             }
             return (distinct[objective]?.count ?? 0) > 1
                 || total == 1
@@ -1636,6 +1656,8 @@ enum WCMcFolder {
             .filter {
                 isKeyword($0)
                     && (frequency[$0] ?? 0) * 2 < total
+                    && !(span($0) >= 200
+                         && (distinct[$0]?.count ?? 0) >= 20)
             }
             .max {
                 (frequency[$0] ?? 0) < (frequency[$1] ?? 0)
