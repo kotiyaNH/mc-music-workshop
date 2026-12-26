@@ -1305,7 +1305,20 @@ internal fun Ui2WorkshopPanel(
                                         current, options,
                                     )
                             val result = McPlaysoundScan
-                                .songResult(rawTitle, fnEvents)
+                                .songResult(
+                                    rawTitle, fnEvents,
+                                    // 原曲时长不截尾
+                                    originalDurationTicks =
+                                        if (current.durationSec > 0) {
+                                            5 + kotlin.math.round(
+                                                current.durationSec *
+                                                    20.0 /
+                                                    options.speed,
+                                            ).toInt()
+                                        } else {
+                                            0
+                                        },
+                                )
                                 .copy(
                                     droppedZeroVolume =
                                         fnDropped,
@@ -1325,9 +1338,8 @@ internal fun Ui2WorkshopPanel(
                                 "${packReceipt.noteCount} 音），" +
                                 "进游戏导入并在世界行为包里" +
                                 "启用，输入 " +
-                                McPlaysoundScan.playCommand(
-                                    rawTitle,
-                                ) + " 播放，停止加 _stop" +
+                                "/function ${packReceipt.base}" +
+                                " 播放，停止加 _stop" +
                                 receiptWarningText(
                                     packReceipt.warnings,
                                 )
@@ -1344,7 +1356,20 @@ internal fun Ui2WorkshopPanel(
                                         current, options,
                                     )
                             val result = McPlaysoundScan
-                                .songResult(rawTitle, fnEvents)
+                                .songResult(
+                                    rawTitle, fnEvents,
+                                    // 原曲时长不截尾
+                                    originalDurationTicks =
+                                        if (current.durationSec > 0) {
+                                            5 + kotlin.math.round(
+                                                current.durationSec *
+                                                    20.0 /
+                                                    options.speed,
+                                            ).toInt()
+                                        } else {
+                                            0
+                                        },
+                                )
                                 .copy(
                                     droppedZeroVolume =
                                         fnDropped,
@@ -1812,7 +1837,7 @@ internal fun Ui2WorkshopPanel(
                                 " · 函数名：" +
                                 McPlaysoundScan.sanitizeOutputName(
                                     effectiveExportTitle(), "playsound",
-                                ),
+                                ) + "_内容哈希（生成后回执为准）",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 11.sp,
                         )
@@ -2457,14 +2482,23 @@ internal fun Ui2WorkshopPanel(
                                 val outputName =
                                     archiveOutputNames[entry.dir.path]
                                         ?: entry.name
-                                val base =
-                                    McPlaysoundScan.sanitizeOutputName(
-                                        outputName, "playsound",
+                                // 实际函数名带内容哈希，
+                                // 预览与生成同口径
+                                val previewSyntax =
+                                    effectiveSyntax(
+                                        Ui2ExportKind.FUNCTION_PACK,
                                     )
+                                val base = remember(
+                                    scanned, outputName,
+                                    previewSyntax,
+                                ) {
+                                    McPlaysoundScan.previewBase(
+                                        scanned, outputName,
+                                        previewSyntax,
+                                    )
+                                }
                                 val playCommand =
-                                    McPlaysoundScan.playCommand(
-                                        outputName,
-                                    )
+                                    "/function $base"
                                 Text(
                                     "导入曲名：${entry.name}" +
                                         (scanned.detectedTitle

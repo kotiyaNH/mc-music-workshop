@@ -325,7 +325,9 @@ struct UI2SettingsSheet: View {
                         let wasCurrent =
                             engine.currentTrack?.id == track.id
                         let position = engine.position
-                        let playing = engine.isPlaying
+                        // 准备中（解析/SF2 加载）已登记
+                        // 的起播意图也算，同曲目菜单口径
+                        let playing = engine.wantsPlayback
                         if let renamed = library.renameFile(
                             track: track, newTitle: renameText) {
                             if wasCurrent,

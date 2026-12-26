@@ -121,6 +121,9 @@ struct WCMcPlaysoundEvent: Codable, Equatable, Sendable {
     var z: Int
     var mode: Int
     var tickDelay: Int
+    /// 所在维度（0 主世界/1 下界/2 末地，选曲路径 0）：
+    /// 邻接/聚类按维度隔离，同坐标不同维度不串链。
+    var dimension: Int = 0
 }
 
 /// 只读扫描结果。
@@ -183,6 +186,9 @@ struct WCMcGenerationReport: Equatable, Sendable {
     var droppedZeroVolumeCount: Int = 0
     /// 音高超出 0.5...2.0 按八度折叠的音数。
     var pitchFoldedCount: Int = 0
+    /// 同 tick 同声同折叠音高合并掉的音数
+    /// （能量合并只播一份，不叠音不占摊开名额）。
+    var mergedNoteCount: Int = 0
     /// 包内容哈希（函数文件字节 FNV-1a 64，
     /// manifest 除外）：UUID/版本随它变，
     /// 内容改了游戏认得出是新包。
@@ -421,16 +427,37 @@ enum WCMcFolder {
         var x: Int
         var y: Int
         var z: Int
+        /// 维度（方块实体键 13 字节时 bytes 8...11，
+        /// 9 字节主世界 0）：邻接只在同维度内走。
+        var dimension: Int = 0
+        /// facing_direction（子区块 palette 读出，
+        /// 0 下/1 上/2 北/3 南/4 西/5 东）；
+        /// 读不到为 nil，排序退回邻接推断。
+        var facing: Int? = nil
         var isPlaysound: Bool {
-            // 必须是独立命令词：title/say 里出现
-            // "playsound" 字样不算发声事件，否则
-            // 节拍表会混进假音、函数文件多播假命令。
-            command.split(whereSeparator: {
+            // 剥 execute 包装后首词必须是 playsound：
+            // title/say 里出现 "playsound" 字样不算
+            // 发声事件，否则节拍表会混进假音。
+            let inner = WCMcFolder.stripExecutePrefix(
+                WCMcFolder.normalizeCommand(command))
+            let head = inner.split(whereSeparator: {
                 $0 == " " || $0 == "\t"
-            }).contains {
-                $0.lowercased() == "playsound"
-                    || $0.lowercased() == "/playsound"
-            }
+            }).first?.lowercased()
+            return head == "playsound"
+        }
+    }
+
+    /// facing_direction -> 邻接方向向量。
+    static func facingDelta(_ facing: Int?)
+        -> (Int, Int, Int)? {
+        switch facing {
+        case 0: return (0, -1, 0)
+        case 1: return (0, 1, 0)
+        case 2: return (0, 0, -1)
+        case 3: return (0, 0, 1)
+        case 4: return (-1, 0, 0)
+        case 5: return (1, 0, 0)
+        default: return nil
         }
     }
 
@@ -592,6 +619,20 @@ enum WCMcFolder {
             }
             guard userKey[userKey.startIndex + tagOffset] == 0x31
             else { continue }
+            // 13 字节键 bytes 8...11 是维度小端 int32，
+            // 9 字节键主世界维度 0。维度不带进
+            // RawBlock，同坐标下界/末地方块会与
+            // 主世界串成一条链。
+            var dimension = 0
+            if userKey.count == 13 {
+                var raw: UInt32 = 0
+                for i in 0..<4 {
+                    raw |= UInt32(userKey[
+                        userKey.startIndex + 8 + i])
+                        << UInt32(8 * i)
+                }
+                dimension = Int(Int32(bitPattern: raw))
+            }
             guard record.value.count <= maxChunkValueBytes else {
                 brokenEntities += 1
                 continue
@@ -630,12 +671,36 @@ enum WCMcFolder {
                     auto: int("auto") ?? 0,
                     x: int("x") ?? 0,
                     y: int("y") ?? 0,
-                    z: int("z") ?? 0))
+                    z: int("z") ?? 0,
+                    dimension: dimension))
             }
         }
         if brokenEntities > 0 {
             warnings.append("\(brokenEntities) 处方块实体数据"
                 + "损坏或过大，已跳过。")
+        }
+        // 朝向第二遍：facing_direction 只在子区块
+        // palette 里（实体 NBT 没有），只重读含命令
+        // 方块的子区块（tag 0x2F），按朝向走链才
+        // 不会在转弯/交叉处走错序。读不到朝向的
+        // 块排序退回邻接推断并明示数量。
+        if !blocks.isEmpty {
+            let faced = applyFacings(
+                blocks: &blocks, info: info,
+                tableByNumber: tableByNumber, key: key)
+            let missing = blocks.filter {
+                $0.isPlaysound && $0.facing == nil
+            }.count
+            if faced == 0, missing > 0 {
+                warnings.append("没读到命令方块朝向"
+                    + "（子区块 palette 缺失或格式不认），"
+                    + "链序按邻接推断，转弯处可能与"
+                    + "原触发顺序不一致。")
+            } else if missing > 0 {
+                warnings.append("\(missing) 个 playsound "
+                    + "命令方块没读到朝向，排序按邻接"
+                    + "推断，其余按朝向走链。")
+            }
         }
 
         // 扫存档已有函数名，输出名冲突当场可查
@@ -675,6 +740,212 @@ enum WCMcFolder {
             detectedTitle: detectTitle(blocks))
     }
 
+    private static func floorDiv(_ a: Int, _ b: Int) -> Int {
+        let q = a / b
+        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
+    }
+
+    /// 子区块键：chunkX/chunkZ 小端 + [维度] +
+    /// tag 0x2F + subY 字节（负 subY 两补码字节）。
+    private static func subchunkKey(
+        dimension: Int, chunkX: Int, chunkZ: Int, subY: Int,
+        explicitDimension: Bool = false
+    ) -> Data {
+        var out = Data()
+        func put32(_ value: Int) {
+            let raw = UInt32(bitPattern: Int32(
+                truncatingIfNeeded: value))
+            for i in 0..<4 {
+                out.append(UInt8((raw >> UInt32(8 * i)) & 0xFF))
+            }
+        }
+        put32(chunkX)
+        put32(chunkZ)
+        if dimension != 0 || explicitDimension {
+            put32(dimension)
+        }
+        out.append(0x2F)
+        out.append(UInt8(subY & 0xFF))
+        return out
+    }
+
+    /// 解析子区块（version 8/9、第一层 palette）里
+    /// 命令方块的 facing_direction：返回
+    /// 局部索引 (lx<<8)|(lz<<4)|ly -> 朝向。
+    /// 格式不认/越界返回空，不猜。
+    private static func subchunkCommandFacings(
+        _ data: Data
+    ) -> [Int: Int] {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 3,
+              bytes[0] == 8 || bytes[0] == 9,
+              bytes[1] >= 1 else { return [:] }
+        var offset = bytes[0] == 9 ? 3 : 2
+        guard offset < bytes.count else { return [:] }
+        let bits = Int(bytes[offset] >> 1)
+        offset += 1
+        guard bits <= 16 else { return [:] }
+        var words: [UInt32] = []
+        if bits > 0 {
+            let blocksPerWord = 32 / bits
+            let wordCount = (4096 + blocksPerWord - 1)
+                / blocksPerWord
+            guard offset + wordCount * 4 + 4 <= bytes.count
+            else { return [:] }
+            words.reserveCapacity(wordCount)
+            for w in 0..<wordCount {
+                var word: UInt32 = 0
+                for i in 0..<4 {
+                    word |= UInt32(bytes[offset + w * 4 + i])
+                        << UInt32(8 * i)
+                }
+                words.append(word)
+            }
+            offset += wordCount * 4
+        }
+        guard offset + 4 <= bytes.count else { return [:] }
+        var paletteCountRaw: UInt32 = 0
+        for i in 0..<4 {
+            paletteCountRaw |= UInt32(bytes[offset + i])
+                << UInt32(8 * i)
+        }
+        offset += 4
+        let paletteCount = Int(Int32(
+            bitPattern: paletteCountRaw))
+        guard paletteCount >= 0, paletteCount <= 65536
+        else { return [:] }
+        // palette 是连续小端 NBT compound 根流
+        let reader = WCNbtReader(
+            data: Data(bytes[offset...]))
+        var paletteFacing: [Int?] = []
+        paletteFacing.reserveCapacity(paletteCount)
+        for _ in 0..<paletteCount {
+            guard let fields = try? reader
+                .readNextTypedRootFields() else {
+                return [:]
+            }
+            func field(_ name: String) -> WCNbtValue? {
+                fields.first(where: { $0.0 == name })?.1
+            }
+            var name = ""
+            if case .str(let v)? = field("name") { name = v }
+            var facing: Int? = nil
+            if name.contains("command_block"),
+               case .compoundVal(let states)? = field("states"),
+               let value = states.first(where: {
+                   $0.0 == "facing_direction"
+               })?.1.intValue,
+               (0...5).contains(value) {
+                facing = value
+            }
+            paletteFacing.append(facing)
+        }
+        var result: [Int: Int] = [:]
+        if bits == 0 {
+            if let facing = paletteFacing.first ?? nil {
+                for idx in 0..<4096 { result[idx] = facing }
+            }
+            return result
+        }
+        let blocksPerWord = 32 / bits
+        let mask: UInt32 = bits >= 32
+            ? 0xFFFF_FFFF : (UInt32(1) << UInt32(bits)) - 1
+        for idx in 0..<4096 {
+            let word = words[idx / blocksPerWord]
+            let shift = UInt32((idx % blocksPerWord) * bits)
+            let paletteIndex = Int((word >> shift) & mask)
+            if paletteIndex < paletteFacing.count,
+               let facing = paletteFacing[paletteIndex] {
+                result[idx] = facing
+            }
+        }
+        return result
+    }
+
+    /// 第二遍读存活表，只留含命令方块的子区块
+    /// 最新版本，解析 palette 朝向写回 blocks。
+    /// 返回读到朝向的块数；任何一步失败只少朝向，
+    /// 不让扫描整体失败（朝向是排序增强不是必需）。
+    private static func applyFacings(
+        blocks: inout [RawBlock],
+        info: WCLevelDb.ManifestInfo,
+        tableByNumber: [Int64: URL],
+        key: [UInt8]?
+    ) -> Int {
+        var needed: [Data: [Int]] = [:]
+        for (i, block) in blocks.enumerated() {
+            let key = subchunkKey(
+                dimension: block.dimension,
+                chunkX: floorDiv(block.x, 16),
+                chunkZ: floorDiv(block.z, 16),
+                subY: floorDiv(block.y, 16))
+            needed[key, default: []].append(i)
+            if block.dimension == 0 {
+                // 个别存档主世界也显式写维度 0
+                // （14 字节键），两种都认。
+                let explicit = subchunkKey(
+                    dimension: 0,
+                    chunkX: floorDiv(block.x, 16),
+                    chunkZ: floorDiv(block.z, 16),
+                    subY: floorDiv(block.y, 16),
+                    explicitDimension: true)
+                needed[explicit, default: []].append(i)
+            }
+        }
+        var latest: [Data: (seq: UInt64, value: Data)] = [:]
+        var retainedBytes = 0
+        for number in info.liveTables.sorted() {
+            guard let tableURL = tableByNumber[number],
+                  let raw = try? readBounded(
+                      tableURL,
+                      maxBytes: WCLevelDb.maxTableBytes),
+                  let plain = try? WCSaveCrypto.plainData(
+                      raw, entryLabel: tableURL.lastPathComponent,
+                      key: key,
+                      validate: WCSaveCrypto.isLevelDbTablePlain),
+                  let records = try? WCLevelDb.readTable(plain)
+            else { continue }
+            for (internalKey, value) in records {
+                guard internalKey.count > 8 else { continue }
+                let userKey = Data(internalKey.dropLast(8))
+                guard needed[userKey] != nil else { continue }
+                let suffix = internalKey.suffix(8)
+                var packed: UInt64 = 0
+                for (i, byte) in suffix.enumerated() {
+                    packed |= UInt64(byte) << UInt64(8 * i)
+                }
+                let seq = packed >> 8
+                guard UInt8(packed & 0xFF) == 1 else { continue }
+                if let old = latest[userKey] {
+                    if old.seq >= seq { continue }
+                    retainedBytes -= old.value.count
+                }
+                retainedBytes += value.count
+                guard retainedBytes <= 64 * 1024 * 1024
+                else { return 0 }
+                latest[userKey] = (seq, value)
+            }
+        }
+        var faced = 0
+        for (subKey, indices) in needed {
+            guard let record = latest[subKey] else { continue }
+            let facings = subchunkCommandFacings(record.value)
+            if facings.isEmpty { continue }
+            for i in indices {
+                let block = blocks[i]
+                let lx = block.x - floorDiv(block.x, 16) * 16
+                let ly = block.y - floorDiv(block.y, 16) * 16
+                let lz = block.z - floorDiv(block.z, 16) * 16
+                if let facing = facings[
+                    (lx << 8) | (lz << 4) | ly] {
+                    blocks[i].facing = facing
+                    faced += 1
+                }
+            }
+        }
+        return faced
+    }
+
     private static func readBounded(
         _ url: URL, maxBytes: Int
     ) throws -> Data {
@@ -695,9 +966,10 @@ enum WCMcFolder {
         _ blocks: [RawBlock]
     ) -> String? {
         func cleanCandidate(_ raw: String) -> String? {
-            var text = raw
+            var text = WCMcFolder.displayTitle(raw)
+            text = text
                 .split(separator: "\n").first.map(String.init)
-                ?? raw
+                ?? text
             text = text.trimmingCharacters(
                 in: .whitespacesAndNewlines)
             if let range = text.range(of: "开始播放") {
@@ -801,14 +1073,25 @@ enum WCMcFolder {
             var depth = 0
             var tokenCount = 0
             var inToken = false
+            var inQuote = false
+            var escaped = false
             var innerStart: String.Index?
             for index in command.indices {
                 let ch = command[index]
-                if ch == "[" || ch == "{" { depth += 1 }
-                if ch == "]" || ch == "}" {
-                    depth = max(0, depth - 1)
+                if escaped {
+                    escaped = false
+                } else if ch == "\\", inQuote {
+                    escaped = true
+                } else if ch == "\"" {
+                    inQuote.toggle()
+                } else if !inQuote {
+                    if ch == "[" || ch == "{" { depth += 1 }
+                    if ch == "]" || ch == "}" {
+                        depth = max(0, depth - 1)
+                    }
                 }
-                if (ch == " " || ch == "\t"), depth == 0 {
+                if (ch == " " || ch == "\t"), depth == 0,
+                   !inQuote {
                     if inToken {
                         tokenCount += 1
                         inToken = false
@@ -842,11 +1125,16 @@ enum WCMcFolder {
     ) -> (events: [WCMcPlaysoundEvent], sequenceCount: Int,
           warnings: [String], nonSoundCount: Int) {
         var warnings: [String] = []
-        struct Pos: Hashable { var x: Int; var y: Int; var z: Int }
+        // 坐标键带维度：同坐标不同维度是两块，
+        // 邻接绝不跨维度串链。
+        struct Pos: Hashable {
+            var x: Int; var y: Int; var z: Int; var dim: Int
+        }
         var indexByPos: [Pos: Int] = [:]
         var duplicatePos = 0
         for (i, block) in blocks.enumerated() {
-            let pos = Pos(x: block.x, y: block.y, z: block.z)
+            let pos = Pos(x: block.x, y: block.y, z: block.z,
+                          dim: block.dimension)
             if indexByPos[pos] == nil {
                 indexByPos[pos] = i
             } else {
@@ -863,8 +1151,24 @@ enum WCMcFolder {
             let b = blocks[i]
             return dirs.compactMap { d in
                 indexByPos[Pos(x: b.x + d.0, y: b.y + d.1,
-                               z: b.z + d.2)]
+                               z: b.z + d.2, dim: b.dimension)]
             }
+        }
+        // 朝向指向的邻居（链的真正下一块：连锁块
+        // 被它背后朝向它的块触发）。
+        func facingTarget(_ i: Int) -> Int? {
+            let b = blocks[i]
+            guard let d = facingDelta(b.facing) else {
+                return nil
+            }
+            return indexByPos[Pos(
+                x: b.x + d.0, y: b.y + d.1, z: b.z + d.2,
+                dim: b.dimension)]
+        }
+        // 有没有邻居朝向指向 i（有=它是链中段，
+        // 不是起点）。
+        func pointedTo(_ i: Int) -> Bool {
+            neighbors(i).contains { facingTarget($0) == i }
         }
 
         // 邻接组件
@@ -898,8 +1202,12 @@ enum WCMcFolder {
                 singletonImpulse.append(only)
                 continue
             }
-            // 起点：脉冲/循环优先，其次度数最小，再坐标序
+            // 起点：没被邻居朝向指着的优先（真链头），
+            // 其次脉冲/循环、度数最小、坐标序。
             let start = component.min { a, b in
+                let aPointed = pointedTo(a)
+                let bPointed = pointedTo(b)
+                if aPointed != bPointed { return !aPointed }
                 let aHead = blocks[a].mode != 2
                 let bHead = blocks[b].mode != 2
                 if aHead != bHead { return aHead }
@@ -917,10 +1225,20 @@ enum WCMcFolder {
                 seen.insert(current)
                 let candidates = neighbors(current)
                     .filter { !seen.contains($0) }
+                // 按朝向走链：当前块朝向指着的邻居是
+                // 真下一块，绝对优先；其次连锁模式；
+                // 朝向指回当前块的是前驱方向，最后选。
+                let target = facingTarget(current)
                 if let next = candidates.min(by: { a, b in
+                    let aTarget = a == target
+                    let bTarget = b == target
+                    if aTarget != bTarget { return aTarget }
                     let aChain = blocks[a].mode == 2
                     let bChain = blocks[b].mode == 2
                     if aChain != bChain { return aChain }
+                    let aBack = facingTarget(a) == current
+                    let bBack = facingTarget(b) == current
+                    if aBack != bBack { return !aBack }
                     return (blocks[a].x, blocks[a].y, blocks[a].z)
                         < (blocks[b].x, blocks[b].y, blocks[b].z)
                 }) {
@@ -956,7 +1274,8 @@ enum WCMcFolder {
         var impulsePlaceholder = 0
         var byRow: [String: [Int]] = [:]
         for i in singletonImpulse {
-            byRow["\(blocks[i].y)|\(blocks[i].z)", default: []]
+            byRow["\(blocks[i].dimension)|\(blocks[i].y)"
+                + "|\(blocks[i].z)", default: []]
                 .append(i)
         }
         for row in byRow.values {
@@ -1152,7 +1471,8 @@ enum WCMcFolder {
                     pitch: parsed.pitch,
                     x: block.x, y: block.y, z: block.z,
                     mode: block.mode,
-                    tickDelay: block.delay))
+                    tickDelay: block.delay,
+                    dimension: block.dimension))
             }
         }
         warnings.append(contentsOf: rejectedKeywordNotes)
@@ -1338,42 +1658,121 @@ enum WCMcFolder {
         return command
     }
 
-    /// 解析 playsound 声音/音量/音调（尽力而为，
-    /// 解析不到留空，不猜）。
+    /// 分词：尊重 []/{} 选择器参数与引号内的空格
+    /// （@a[scores={tick=5}, name="a b"] 是一个
+    /// token），与安卓 tokenize 同口径。
+    static func tokenizeCommand(_ command: String)
+        -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var depth = 0
+        var inQuote = false
+        var escaped = false
+        for ch in command {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\", inQuote {
+                current.append(ch)
+                escaped = true
+            } else if ch == "\"" {
+                current.append(ch)
+                inQuote.toggle()
+            } else if !inQuote, ch == "[" || ch == "{" {
+                depth += 1
+                current.append(ch)
+            } else if !inQuote, ch == "]" || ch == "}" {
+                depth = max(0, depth - 1)
+                current.append(ch)
+            } else if !inQuote, depth == 0,
+                      ch == " " || ch == "\t" {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
+    }
+
+    /// 坐标 token：~ / ^ 相对形式（可带偏移）或
+    /// 纯数字绝对坐标。混合写法（~ 64 ~）三格
+    /// 都是坐标 token。
+    private static func isCoordinateToken(
+        _ token: String
+    ) -> Bool {
+        if Double(token) != nil { return true }
+        guard let first = token.first,
+              first == "~" || first == "^" else {
+            return false
+        }
+        let rest = token.dropFirst()
+        return rest.isEmpty || Double(rest) != nil
+    }
+
+    /// 解析 playsound 声音/音量/音调（语法：
+    /// playsound <声音> [目标] [x y z] [音量]
+    /// [音调] [最小音量]）。声音名剥引号小写化；
+    /// 目标选择器含空格靠分词保整；混合坐标
+    /// （~ 64 ~ / 100 ~ 200 / ~~~ 粘连）都认；
+    /// 音量/音调只取坐标后头两个数字，不把
+    /// 坐标/选择器残数当音量。解析不到留空。
     private static func parsePlaysound(
         _ command: String
     ) -> (sound: String, volume: Double?, pitch: Double?) {
-        let tokens = normalizeCommand(command)
-            .split(whereSeparator: {
-                $0 == " " || $0 == "\t"
-            }).map(String.init)
+        let tokens = tokenizeCommand(normalizeCommand(command))
         guard let at = tokens.firstIndex(where: {
             $0.lowercased() == "playsound"
         }), at + 1 < tokens.count else {
             return ("", nil, nil)
         }
-        let sound = tokens[at + 1]
-        var rest = Array(tokens.dropFirst(at + 3))
-        // 剥坐标：~ / ^ 形式占一或三 token，数字坐标占三
+        var sound = tokens[at + 1]
+        if sound.count >= 2, sound.hasPrefix("\""),
+           sound.hasSuffix("\"") {
+            sound = String(sound.dropFirst().dropLast())
+        }
+        sound = sound.lowercased()
+        var rest = Array(tokens.dropFirst(at + 2))
+        // 目标：@选择器 / 引号玩家名 / 裸玩家名
+        // （非坐标非数字的头 token）。省略目标
+        // 直接坐标/音量时不误吞。
         if let first = rest.first,
-           first.contains("~") || first.contains("^") {
+           first.hasPrefix("@") || first.hasPrefix("\"")
+               || (!isCoordinateToken(first)
+                   && Double(first) == nil) {
             rest.removeFirst()
-            while let next = rest.first,
-                  next.contains("~") || next.contains("^") {
-                rest.removeFirst()
-            }
+        }
+        // 坐标：~~~ 粘连占一格；否则三格坐标
+        // token（相对/绝对混合）占三格；只写
+        // 一两格相对坐标的残写法按相对格剥。
+        if let first = rest.first,
+           first.filter({ $0 == "~" || $0 == "^" }).count >= 2,
+           first.allSatisfy({
+               $0 == "~" || $0 == "^" || $0.isNumber
+                   || $0 == "." || $0 == "-" || $0 == "+"
+           }) {
+            rest.removeFirst()
         } else if rest.count >= 3,
-                  rest.prefix(3).allSatisfy({ Double($0) != nil }) {
+                  rest.prefix(3).allSatisfy(isCoordinateToken) {
             rest.removeFirst(3)
+        } else {
+            var stripped = 0
+            while stripped < 3, let first = rest.first,
+                  first.hasPrefix("~") || first.hasPrefix("^"),
+                  isCoordinateToken(first) {
+                rest.removeFirst()
+                stripped += 1
+            }
         }
-        let numbers = rest.compactMap { Double($0) }
-        if numbers.count >= 2 {
-            return (sound, numbers[0], numbers[1])
-        }
-        if numbers.count == 1 {
-            return (sound, numbers[0], nil)
-        }
-        return (sound, nil, nil)
+        let volume = rest.first.flatMap { Double($0) }
+        let pitch = rest.count > 1
+            ? Double(rest[1]) : nil
+        return (sound,
+                volume.flatMap { $0.isFinite ? $0 : nil },
+                pitch.flatMap { $0.isFinite ? $0 : nil })
     }
 
     // MARK: 转换文件（节拍表 JSON + .mcfunction）
@@ -1437,8 +1836,91 @@ enum WCMcFolder {
 
     /// 函数名唯一入口（UI/回执/生成共用）：输出名
     /// 净化，纯中文/空退 playsound_<hash>。
+    /// 这是净化名（前缀），实际包内函数名还要带
+    /// 内容短哈希，见 contentBase。
     static func functionName(outputName: String) -> String {
         sanitizeOutputName(outputName, fallback: "playsound")
+    }
+
+    /// 实际函数名 = 净化名 + 内容短哈希：
+    /// 同名不同曲/同曲改版/不同语法在同一世界
+    /// 不再同名跨包并存（两份 tick.json 同名
+    /// 双跑会让时钟一 tick 跳两格、漏音变速）。
+    /// 签名由生成方按最终音符表拼（语法+时长+
+    /// 每音 tick|声音|音量|音调），预览报告与
+    /// 实际生成同一份 selectGeneration 口径，
+    /// 界面显示指令以报告 functionName 为准。
+    static func contentBase(
+        sanitized: String, signature: String
+    ) -> String {
+        let stem = sanitized.count > 41
+            ? String(sanitized.prefix(41))
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: "_-"))
+            : sanitized
+        return stem + "_" + shortHash(signature)
+    }
+
+    /// 从实际函数名剥内容哈希后缀得净化名
+    /// （无哈希后缀的旧名原样返回）。
+    static func sanitizedStem(ofBase base: String) -> String {
+        let parts = base.split(separator: "_")
+        guard let last = parts.last, last.count == 6,
+              last.allSatisfy({
+                  $0.isNumber || ("a"..."f").contains($0)
+              }), parts.count > 1 else { return base }
+        return String(base.dropLast(7))
+    }
+
+    /// tick.json 剪掉某净化名函数族的注册值，
+    /// 其余原样保留；解析不了返回 nil（调用方
+    /// 明示警告不静默改）。
+    static func prunedTickJSON(
+        _ data: Data, sanitized: String
+    ) -> Data? {
+        guard let object = try? JSONSerialization
+                .jsonObject(with: data) as? [String: Any],
+              let values = object["values"] as? [String]
+        else { return nil }
+        let kept = values.filter {
+            !isFunctionFamilyStem($0, sanitized: sanitized)
+        }
+        var out = object
+        out["values"] = kept
+        return try? JSONSerialization.data(
+            withJSONObject: out,
+            options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// 函数文件 stem 是否属于某净化名的函数族：
+    /// 本名 / 本名_<6位哈希>，各带可选后缀
+    /// _tick/_stop/_sched/_b<桶号>。注入扫描
+    /// 同名旧包靠它认亲，不误伤 song2 这类
+    /// 只是前缀相同的别的歌。
+    static func isFunctionFamilyStem(
+        _ stem: String, sanitized: String
+    ) -> Bool {
+        func stripSuffix(_ value: String) -> String {
+            for suffix in ["_tick", "_stop", "_sched"] {
+                if value.hasSuffix(suffix) {
+                    return String(value.dropLast(suffix.count))
+                }
+            }
+            if let range = value.range(
+                of: "_b[0-9]+$", options: .regularExpression) {
+                return String(value[..<range.lowerBound])
+            }
+            return value
+        }
+        let core = stripSuffix(stem)
+        if core == sanitized { return true }
+        guard core.hasPrefix(sanitized + "_") else {
+            return false
+        }
+        let hash = core.dropFirst(sanitized.count + 1)
+        return hash.count == 6 && hash.allSatisfy {
+            $0.isNumber || ("a"..."f").contains($0)
+        }
     }
 
     /// 每玩家一份时钟的计分板目标名（≤16 字符）：
@@ -1515,9 +1997,9 @@ enum WCMcFolder {
         return (
             contentHash: contentHash,
             headerUUID: stableUUID(
-                seed: "header:" + base + ":" + contentHash),
+                seed: "header:\(base):\(contentHash)"),
             moduleUUID: stableUUID(
-                seed: "module:" + base + ":" + contentHash),
+                seed: "module:\(base):\(contentHash)"),
             version: version)
     }
 
@@ -1568,6 +2050,34 @@ enum WCMcFolder {
             withJSONObject: object, options: [.sortedKeys])
         else { return "{\"rawtext\":[{\"text\":\"\"}]}" }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 活动栏曲名净化（唯一口径）：剥 § 格式码
+    /// （含 §k 乱码字）、换行/控制字符换空格、
+    /// 空格折叠、限长 48 字加省略号。曲名再长
+    /// 再怪也只占活动栏一行，不撑爆 titleraw。
+    static func displayTitle(_ raw: String) -> String {
+        var out = ""
+        var skipNext = false
+        for ch in raw {
+            if skipNext { skipNext = false; continue }
+            if ch == "§" { skipNext = true; continue }
+            if ch == "\n" || ch == "\r" || ch == "\t"
+                || ch.unicodeScalars.allSatisfy({
+                    $0.value < 0x20 || $0.value == 0x7F
+                }) {
+                out.append(" ")
+            } else {
+                out.append(ch)
+            }
+        }
+        let collapsed = out.split(whereSeparator: {
+            $0 == " "
+        }).joined(separator: " ")
+        if collapsed.count > 48 {
+            return String(collapsed.prefix(48)) + "…"
+        }
+        return collapsed
     }
 
     /// 注释行安全化（只用于 # 注释，不进命令正文）。
@@ -1631,6 +2141,7 @@ enum WCMcFolder {
         var nearDuplicateSequenceCount: Int
         var droppedZeroVolumeCount: Int
         var pitchFoldedCount: Int
+        var mergedNoteCount: Int
         /// 实际生成语法（网易旧语法/国际新语法）。
         var syntax: String
         var contentHash: String
@@ -1672,9 +2183,19 @@ enum WCMcFolder {
             syntax: syntax).report
     }
 
+    /// 声音名严格校验：只认小写 ASCII
+    /// [a-z0-9_.\-:] 且首字字母数字。旧版用
+    /// CharacterSet.alphanumerics，中文/大写
+    /// 声音名也放行，进游戏是无效命令。
+    /// 解析层已小写化，这里只验不改。
     private static func isValidSoundName(_ sound: String) -> Bool {
-        !sound.isEmpty && sound.unicodeScalars.allSatisfy {
-            CharacterSet.alphanumerics.contains($0)
+        guard let first = sound.unicodeScalars.first,
+              (97...122).contains(first.value)
+                  || (48...57).contains(first.value)
+        else { return false }
+        return sound.unicodeScalars.allSatisfy {
+            (97...122).contains($0.value)
+                || (48...57).contains($0.value)
                 || $0 == "_" || $0 == "-" || $0 == "."
                 || $0 == ":"
         }
@@ -1709,17 +2230,67 @@ enum WCMcFolder {
             + "\(formatCommandNumber(vol))"
     }
 
-    /// 24/tick 摊开不删音：超限顺延到后续 tick，
-    /// 时长随之拉长。输入须已按 tick 排序（稳定）。
-    static func spreadTicks(
-        _ ticks: [Int]
-    ) throws -> [Int] {
-        var perTick: [Int: Int] = [:]
-        var result: [Int] = []
-        result.reserveCapacity(ticks.count)
-        for tick in ticks {
-            var t = max(0, tick)
-            while perTick[t, default: 0] >= maxNotesPerTick {
+    /// 24/tick 摊开不删音（不级联版）：先按
+    /// 优先级（音量大/音高高=主音优先，伴奏
+    /// 降级）把每 tick 头 24 音钉在原 tick，
+    /// 超限的伴奏音再顺延到后面有空位的 tick，
+    /// 绝不挤走后面 tick 原本的音——旧版贪心
+    /// 顺延会级联漂移，整段节奏越拖越偏。
+    /// priorities 与 ticks 等长（大者优先），
+    /// 返回每音实际 tick + 移位统计。
+    static func spreadTicksPrioritized(
+        _ ticks: [Int], priorities: [Double]
+    ) throws -> (assigned: [Int], moved: Int,
+                 maxShift: Int) {
+        var assigned = [Int](repeating: 0, count: ticks.count)
+        var occupancy: [Int: Int] = [:]
+        // 第一遍：每 tick 按优先级钉头 24 音
+        var byTick: [Int: [Int]] = [:]
+        for (i, tick) in ticks.enumerated() {
+            let t = max(0, tick)
+            guard t <= maxFunctionDurationTicks else {
+                throw WCError("曲目时长 \(t) tick 超过"
+                    + "函数包上限 \(maxFunctionDurationTicks) "
+                    + "tick，已拒绝生成。")
+            }
+            byTick[t, default: []].append(i)
+        }
+        var overflow: [Int] = []
+        for (tick, indices) in byTick {
+            let ranked = indices.sorted { a, b in
+                let pa = a < priorities.count
+                    ? priorities[a] : 0
+                let pb = b < priorities.count
+                    ? priorities[b] : 0
+                if pa != pb { return pa > pb }
+                return a < b
+            }
+            for (rank, i) in ranked.enumerated() {
+                if rank < maxNotesPerTick {
+                    assigned[i] = tick
+                    occupancy[tick, default: 0] += 1
+                } else {
+                    overflow.append(i)
+                }
+            }
+        }
+        // 第二遍：超限音按原 tick/优先级顺延到
+        // 最早空位（指针单调推进，不回头挤人）。
+        overflow.sort { a, b in
+            if ticks[a] != ticks[b] {
+                return ticks[a] < ticks[b]
+            }
+            let pa = a < priorities.count ? priorities[a] : 0
+            let pb = b < priorities.count ? priorities[b] : 0
+            if pa != pb { return pa > pb }
+            return a < b
+        }
+        var moved = 0
+        var maxShift = 0
+        var pointer = 0
+        for i in overflow {
+            var t = max(pointer, max(0, ticks[i]) + 1)
+            while occupancy[t, default: 0] >= maxNotesPerTick {
                 t += 1
                 guard t <= maxFunctionDurationTicks else {
                     throw WCError("曲目过长或同刻音符过多，"
@@ -1728,14 +2299,56 @@ enum WCMcFolder {
                 }
             }
             guard t <= maxFunctionDurationTicks else {
-                throw WCError("曲目时长 \(t) tick 超过"
-                    + "函数包上限 \(maxFunctionDurationTicks) "
-                    + "tick，已拒绝生成。")
+                throw WCError("曲目过长或同刻音符过多，"
+                    + "摊开后超过函数包时长上限，"
+                    + "已拒绝生成。")
             }
-            perTick[t, default: 0] += 1
-            result.append(t)
+            occupancy[t, default: 0] += 1
+            assigned[i] = t
+            pointer = t
+            moved += 1
+            maxShift = max(maxShift, t - max(0, ticks[i]))
         }
-        return result
+        return (assigned, moved, maxShift)
+    }
+
+    /// 摊开量大警告（移位多/顺延久/时长拉长
+    /// 任一达标）：明说数字，不让用户听感
+    /// 偏移了还以为是原曲。未达标返回 nil。
+    static func spreadWarning(
+        moved: Int, maxShift: Int, noteCount: Int,
+        duration: Int, originalDuration: Int
+    ) -> String? {
+        guard moved > 0 else { return nil }
+        let extensionTicks = duration - originalDuration
+        let large = maxShift >= 20
+            || moved >= max(100, noteCount / 10)
+            || extensionTicks >= 20
+        if large {
+            return "摊开量大：同 tick 超过 "
+                + "\(maxNotesPerTick) 音，\(moved) 音"
+                + "顺延（最大顺延 \(maxShift) tick，"
+                + "约 \(String(format: "%.1f", Double(maxShift) / 20.0)) 秒），"
+                + "主音保留原 tick、伴奏优先顺延，"
+                + "时长 \(duration) tick，节奏可能"
+                + "听感偏移，不删音。"
+        }
+        return "同 tick 超过 \(maxNotesPerTick) 音"
+            + "已顺延摊开不删音（\(moved) 音移位，"
+            + "最大顺延 \(maxShift) tick），时长 "
+            + "\(duration) tick。"
+    }
+
+    /// 24/tick 摊开不删音：无优先级信息时按
+    /// 输入序（先到优先），算法同优先版。
+    static func spreadTicks(
+        _ ticks: [Int]
+    ) throws -> [Int] {
+        try spreadTicksPrioritized(
+            ticks,
+            priorities: ticks.indices.map {
+                Double(ticks.count - $0)
+            }).assigned
     }
 
     /// 序列语义：精确重复去重；近重复备份
@@ -1942,12 +2555,14 @@ enum WCMcFolder {
             if ra != rb { parent[max(ra, rb)] = min(ra, rb) }
         }
         struct Box {
+            var dim: Int
             var minX: Int64; var maxX: Int64
             var minY: Int64; var maxY: Int64
             var minZ: Int64; var maxZ: Int64
         }
         let boxes: [Box] = keptGroups.map { group in
             Box(
+                dim: group.events.first?.dimension ?? 0,
                 minX: Int64(group.events.map(\.x).min() ?? 0),
                 maxX: Int64(group.events.map(\.x).max() ?? 0),
                 minY: Int64(group.events.map(\.y).min() ?? 0),
@@ -1956,7 +2571,10 @@ enum WCMcFolder {
                 maxZ: Int64(group.events.map(\.z).max() ?? 0))
         }
         func intersects(_ a: Box, _ b: Box) -> Bool {
-            a.minX - 32 <= b.maxX + 32
+            // 不同维度永不同簇（同坐标异维度不是
+            // 并行轨，是两首/两处音乐）。
+            a.dim == b.dim
+                && a.minX - 32 <= b.maxX + 32
                 && b.minX - 32 <= a.maxX + 32
                 && a.minY - 32 <= b.maxY + 32
                 && b.minY - 32 <= a.maxY + 32
@@ -2032,12 +2650,75 @@ enum WCMcFolder {
             if a.sound != b.sound { return a.sound < b.sound }
             return (a.pitch ?? 1) < (b.pitch ?? 1)
         }
-        let originalDuration = included.map(\.tick).max() ?? 0
-        let spread = try spreadTicks(included.map(\.tick))
-        for index in included.indices {
-            included[index].tick = spread[index]
+        // 同 tick 同声同折叠音高合并（并行轨同音
+        // 只播一份，能量 sqrt(Σv²) 合并音量）：
+        // 不合并会叠音爆音、还白占 24/tick 名额
+        // 把真音挤去顺延。选曲路径 dedupCommands
+        // 早已合并，扫描路径此前漏了。
+        struct MergeKey: Hashable {
+            var tick: Int; var sound: String
+            var pitchBits: UInt64
         }
-        let duration = included.map(\.tick).max() ?? 0
+        var mergeIndex: [MergeKey: Int] = [:]
+        var mergeEnergy: [Double] = []
+        var merged: [WCMcPlaysoundEvent] = []
+        var mergedNoteCount = 0
+        for event in included {
+            let key = MergeKey(
+                tick: event.tick, sound: event.sound,
+                pitchBits: WCEngine.foldedPitch(
+                    event.pitch ?? 1).bitPattern)
+            let vol = event.volume ?? 0
+            if let at = mergeIndex[key] {
+                mergeEnergy[at] += vol * vol
+                mergedNoteCount += 1
+            } else {
+                mergeIndex[key] = merged.count
+                mergeEnergy.append(vol * vol)
+                merged.append(event)
+            }
+        }
+        for index in merged.indices
+        where mergeEnergy[index] > 0 {
+            let vol = min(1.0, sqrt(mergeEnergy[index]))
+            merged[index].volume = vol
+            merged[index].command = normalizedPlaysoundCommand(
+                sound: merged[index].sound, volume: vol,
+                pitch: merged[index].pitch ?? 1)
+        }
+        included = merged
+        let lastNoteTick = included.map(\.tick).max() ?? 0
+        // 摊开优先级：音量大优先、音高高优先
+        // （主旋律钉原 tick，伴奏降级顺延）。
+        let spread = try spreadTicksPrioritized(
+            included.map(\.tick),
+            priorities: included.map {
+                ($0.volume ?? 0) * 10
+                    + min(WCEngine.foldedPitch(
+                        $0.pitch ?? 1), 2.0)
+            })
+        for index in included.indices {
+            included[index].tick = spread.assigned[index]
+        }
+        included.sort { a, b in
+            if a.tick != b.tick { return a.tick < b.tick }
+            if a.sound != b.sound { return a.sound < b.sound }
+            return (a.pitch ?? 1) < (b.pitch ?? 1)
+        }
+        // 时长取 max(摊开后最后音, 原曲时长)：
+        // 尾部静默/延音段不截尾，活动栏 100%
+        // 与播放结束落在原曲真正的结尾。
+        let spreadEnd = included.map(\.tick).max() ?? 0
+        let originalDuration = max(
+            0, result.durationTicks)
+        guard originalDuration
+                <= maxFunctionDurationTicks else {
+            throw WCError("原曲时长 \(originalDuration) tick "
+                + "超过函数包上限 "
+                + "\(maxFunctionDurationTicks) tick，"
+                + "已拒绝生成。")
+        }
+        let duration = max(spreadEnd, originalDuration)
         // 折叠计数只数实际生成音；节拍表音高
         // 同步折叠，与包内命令一致。
         var pitchFoldedCount = 0
@@ -2076,11 +2757,34 @@ enum WCMcFolder {
             warnings.append("丢弃非声音命令 "
                 + "\(nonSoundDroppedCount) 条。")
         }
-        if duration > originalDuration {
-            warnings.append("同 tick 超过 \(maxNotesPerTick) 音"
-                + "已顺延摊开不删音，时长拉长到 "
-                + "\(duration) tick。")
+        if mergedNoteCount > 0 {
+            warnings.append("同 tick 同音合并 "
+                + "\(mergedNoteCount) 音（只播一份"
+                + "不叠音）。")
         }
+        if let warning = spreadWarning(
+            moved: spread.moved, maxShift: spread.maxShift,
+            noteCount: included.count,
+            duration: spreadEnd,
+            originalDuration: lastNoteTick) {
+            warnings.append(warning)
+        }
+        if originalDuration > spreadEnd {
+            warnings.append("原曲时长 \(originalDuration) "
+                + "tick 长于最后音 \(spreadEnd) tick，"
+                + "尾部静默保留不截尾。")
+        }
+        // 实际函数名带内容短哈希（同名跨包不并存）
+        var signature = syntax.label + "|\(duration)|"
+        for event in included {
+            signature += "\(event.tick)|\(event.sound)|"
+                + formatCommandNumber(event.volume ?? 0)
+                + "|"
+                + formatCommandNumber(event.pitch ?? 1)
+                + ";"
+        }
+        let actualBase = contentBase(
+            sanitized: base, signature: signature)
         let report = WCMcGenerationReport(
             generatedNoteCount: included.count,
             scannedNoteCount: scannedNoteCount,
@@ -2090,14 +2794,15 @@ enum WCMcFolder {
             excludedNoteCount: excludedNoteCount,
             nonSoundDroppedCount: nonSoundDroppedCount,
             durationTicks: duration,
-            functionName: base,
+            functionName: actualBase,
             includedSequenceCount: mainMembers.count,
             warnings: warnings,
             syntax: syntax,
             nearDuplicateSequenceCount:
                 nearDuplicateSequenceCount,
             droppedZeroVolumeCount: droppedZeroVolumeCount,
-            pitchFoldedCount: pitchFoldedCount)
+            pitchFoldedCount: pitchFoldedCount,
+            mergedNoteCount: mergedNoteCount)
         return (included, report)
     }
 
@@ -2117,7 +2822,7 @@ enum WCMcFolder {
         let filled = pct / 5
         let bar = String(repeating: "█", count: filled)
             + String(repeating: "░", count: 20 - filled)
-        return "♪ \(title)\n\(bar) \(pct)% "
+        return "♪ \(displayTitle(title))\n\(bar) \(pct)% "
             + "剩余 \(mmss(duration - tick)) / "
             + "共 \(mmss(duration))"
     }
@@ -2139,7 +2844,8 @@ enum WCMcFolder {
         let seen = seenObjective(functionName: base)
         let holder = clockHolder(functionName: base)
         let owner = ownerId(functionName: base)
-        let title = displayName.isEmpty ? base : displayName
+        let cleanTitle = displayTitle(displayName)
+        let title = cleanTitle.isEmpty ? base : cleanTitle
         var lines = [
             "# \(commentSafe(base)) 启动：/function \(base)"
                 + "（\(report.syntax.label)）",
@@ -2217,8 +2923,12 @@ enum WCMcFolder {
     }
 
     /// 分桶调度（单份时钟）：每 20 tick 一桶子函数
-    /// （无音符桶也生成，活动栏不断档）。tick 函数
-    /// 顺序：初始化分数 -> 中途加入者同步（已停
+    /// （无音符桶也生成，活动栏不断档）。tick.json
+    /// 常驻的 <base>_tick 只做单行门控 dispatch
+    /// （有人在播本曲才进 <base>_sched），没播时
+    /// 每 tick 只求值两行目标初始化+一行门控，
+    /// 不再全量求值上百行 dispatch 拖慢世界；
+    /// sched 顺序：初始化分数 -> 中途加入者同步（已停
     /// 标记 seen=1 者不拉回）-> 假持有者镜像 +1
     /// -> 全员时钟差值同步到镜像（断线重进时钟
     /// 落后多少补多少）-> 按桶 dispatch -> 播完
@@ -2246,8 +2956,8 @@ enum WCMcFolder {
             ? "#mcw" + String(objective.dropFirst(4))
             : "#" + objective
         let owner = ownerId(functionName: base)
-        let title = (displayName?.isEmpty == false)
-            ? displayName! : base
+        let cleanTitle = displayTitle(displayName ?? "")
+        let title = cleanTitle.isEmpty ? base : cleanTitle
         var normalized: [(tick: Int, order: Int,
                           command: String)] = []
         normalized.reserveCapacity(events.count)
@@ -2302,7 +3012,11 @@ enum WCMcFolder {
                 + "\(maxFunctionDurationTicks) tick，"
                 + "已拒绝生成。")
         }
-        let bucketCount = effectiveDuration / bucketSize + 1
+        // 结束语在 duration+1 tick（与 100% 活动栏
+        // 错开一 tick，不再同 tick 互相覆盖），
+        // 桶数要盖住结束 tick。
+        let endTick = effectiveDuration + 1
+        let bucketCount = endTick / bucketSize + 1
         // 桶内选择器：网易以 @s（dispatch 逐人进桶，
         // @s 即听者）；国际以 @a（单次进桶，逐人
         // 执行）。都带 playing/owner/clock 精确门控。
@@ -2327,8 +3041,8 @@ enum WCMcFolder {
         let gate = "@a[scores={\(playing)=1,"
             + "\(ownerObjective)=\(owner)},c=1]"
         let joiners = "@a[scores={\(playing)=0,\(seen)=0}]"
-        var tickLines: [String] = [
-            "# \(commentSafe(base)) 每 tick 调度"
+        var schedLines: [String] = [
+            "# \(commentSafe(base)) 调度（tick 门控进入，勿手动运行）"
                 + "（\(syntax.label)，tick.json 注册，"
                 + "勿手动运行）",
             // 初始化：无分数者得 0（中途加入者识别）。
@@ -2379,31 +3093,53 @@ enum WCMcFolder {
                 : "@a[scores={\(playing)=1,"
                     + "\(ownerObjective)=\(owner),"
                     + "\(clock)=\(lo)..\(hi)}]"
-            tickLines.append(executeWrap(
+            schedLines.append(executeWrap(
                 syntax: syntax, selector: selector,
                 atEyeHeight: false,
                 command: "function \(base)_b\(bucket)"))
         }
-        tickLines.append(
+        schedLines.append(
             "scoreboard players set "
             + "@a[scores={\(ownerObjective)=\(owner),"
             + "\(clock)=\(effectiveDuration + 1)..}] "
             + "\(playing) 0")
-        var entries: [(name: String, text: String)] = [(
-            "functions/\(base)_tick.mcfunction",
-            tickLines.joined(separator: "\n") + "\n")]
+        // 常驻 tick：两行目标初始化（门控选择器
+        // 引用的目标必须存在）+ 单行门控 dispatch。
+        // 没人在播本曲时上百行 dispatch/同步全部
+        // 不求值；多首歌的包同时启用也不拖世界。
+        let tickLines = [
+            "# \(commentSafe(base)) 每 tick 门控"
+                + "（\(syntax.label)，tick.json 注册，"
+                + "勿手动运行）",
+            "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(ownerObjective) dummy",
+            executeWrap(
+                syntax: syntax, selector: gate,
+                atEyeHeight: false,
+                command: "function \(base)_sched"),
+        ]
+        var entries: [(name: String, text: String)] = [
+            ("functions/\(base)_tick.mcfunction",
+             tickLines.joined(separator: "\n") + "\n"),
+            ("functions/\(base)_sched.mcfunction",
+             schedLines.joined(separator: "\n") + "\n"),
+        ]
         for bucket in 0..<bucketCount {
             let lo = bucket * bucketSize
-            var lines = [
-                executeWrap(
+            var lines: [String] = []
+            // 末桶可能只装结束 tick（lo=duration+1），
+            // 那里不再放活动栏，免得与结束语同
+            // tick 覆盖。
+            if lo <= effectiveDuration {
+                lines.append(executeWrap(
                     syntax: syntax,
                     selector: bucketSelector(tick: lo),
                     atEyeHeight: false,
                     command: "titleraw @s actionbar "
                         + rawTextJSON(activityBarText(
                             title: title, tick: lo,
-                            duration: effectiveDuration))),
-            ]
+                            duration: effectiveDuration))))
+            }
             lines.append(contentsOf: buckets[bucket])
             if bucket == bucketCount - 1 {
                 if effectiveDuration % bucketSize != 0 {
@@ -2418,10 +3154,11 @@ enum WCMcFolder {
                                 tick: effectiveDuration,
                                 duration: effectiveDuration))))
                 }
+                // 结束语错开一 tick：100% 活动栏
+                // 先显示一 tick，再被结束语替换。
                 lines.append(executeWrap(
                     syntax: syntax,
-                    selector: bucketSelector(
-                        tick: effectiveDuration),
+                    selector: bucketSelector(tick: endTick),
                     atEyeHeight: false,
                     command: "titleraw @s actionbar "
                         + rawTextJSON(
@@ -2444,10 +3181,12 @@ enum WCMcFolder {
         syntax: WCCommandSyntax
     ) throws -> (files: [(fileName: String, data: Data)],
                  report: WCMcGenerationReport) {
-        let base = functionName(outputName: outputName)
+        let sanitized = functionName(outputName: outputName)
         let selection = try selectGeneration(
-            result: result, base: base, syntax: syntax)
+            result: result, base: sanitized, syntax: syntax)
         var report = selection.report
+        // 实际函数名以报告为准（净化名+内容哈希）
+        let base = report.functionName
         guard report.generatedNoteCount > 0 else {
             throw WCError("没有可生成的 playsound："
                 + "扫描 \(report.scannedNoteCount) 音，"
@@ -2461,8 +3200,10 @@ enum WCMcFolder {
         // 识别名，UI 按识别名>工坊名预填）优先，
         // 其次存档内识别原曲名，再退函数名；
         // 绝不拿存档名冒充原曲名。
-        let title = (displayName?.isEmpty == false)
+        let rawTitle = (displayName?.isEmpty == false)
             ? displayName! : (result.detectedTitle ?? base)
+        let cleanTitle = displayTitle(rawTitle)
+        let title = cleanTitle.isEmpty ? base : cleanTitle
         let startText = functionStartText(
             base: base, displayName: title, report: report,
             extraComments: [
@@ -2521,6 +3262,7 @@ enum WCMcFolder {
             droppedZeroVolumeCount:
                 report.droppedZeroVolumeCount,
             pitchFoldedCount: report.pitchFoldedCount,
+            mergedNoteCount: report.mergedNoteCount,
             syntax: syntax.label,
             contentHash: report.contentHash,
             packUUID: report.packUUID,
@@ -2722,7 +3464,8 @@ enum WCMcFolder {
         let startName = "functions/\(base).mcfunction"
         let stopName = "functions/\(base)_stop.mcfunction"
         let tickName = "functions/\(base)_tick.mcfunction"
-        for name in [startName, stopName, tickName]
+        let schedName = "functions/\(base)_sched.mcfunction"
+        for name in [startName, stopName, tickName, schedName]
         where byName[name] == nil {
             add("行为包缺 \(name)")
         }
@@ -2774,8 +3517,13 @@ enum WCMcFolder {
                 + stopLines.joined(separator: " | "))
         }
 
-        // tick 调度顺序与时长
-        let tickLines = lines(tickName)
+        // tick 门控 + sched 调度顺序与时长：
+        // 常驻 tick 只许两行目标初始化+单行门控
+        // dispatch，全量调度在 sched 里。
+        let tickLines = lines(tickName).filter {
+            !$0.isEmpty && !$0.hasPrefix("#")
+        }
+        let schedLines = lines(schedName)
         let gate = "@a[scores={\(playing)=1,"
             + "\(ownerObjective)=\(owner)},c=1]"
         let joiners = "@a[scores={\(playing)=0,\(seen)=0}]"
@@ -2801,19 +3549,28 @@ enum WCMcFolder {
                 + "\(ownerObjective)=\(owner)}] \(clock) "
                 + "= \(holder) \(clock)",
         ]
+        let gateExpected = [
+            "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(ownerObjective) dummy",
+            wrap(gate, "function \(base)_sched"),
+        ]
+        if tickLines != gateExpected {
+            add("tick 不是单行门控 dispatch："
+                + tickLines.joined(separator: " | "))
+        }
         lastIndex = -1
         for expected in tickExpected {
-            if let index = tickLines.firstIndex(of: expected) {
+            if let index = schedLines.firstIndex(of: expected) {
                 if index < lastIndex {
-                    add("tick 调度顺序错误：\(expected)")
+                    add("sched 调度顺序错误：\(expected)")
                 }
                 lastIndex = index
             } else {
-                add("tick 调度缺（\(syntax.label)）：\(expected)")
+                add("sched 调度缺（\(syntax.label)）：\(expected)")
             }
         }
         var duration: Int?
-        for line in tickLines.reversed()
+        for line in schedLines.reversed()
         where line.hasPrefix("scoreboard players set @a[scores={") {
             if let clockRange = line.range(of: "\(clock)="),
                let dots = line.range(
@@ -2826,10 +3583,11 @@ enum WCMcFolder {
             break
         }
         guard let duration, duration >= 0 else {
-            add("tick 调度缺结尾关开关行")
+            add("sched 调度缺结尾关开关行")
             return problems
         }
-        let bucketCount = duration / 20 + 1
+        // 结束语在 duration+1 tick，桶盖住结束 tick
+        let bucketCount = (duration + 1) / 20 + 1
         // dispatch 唯一性：每桶恰一行、总数恰等桶数
         var dispatchLines: [String] = []
         for bucket in 0..<bucketCount {
@@ -2844,18 +3602,18 @@ enum WCMcFolder {
                     + "\(clock)=\(lo)..\(hi)}]"
             let expected = wrap(
                 selector, "function \(base)_b\(bucket)")
-            let hits = tickLines.filter { $0 == expected }
+            let hits = schedLines.filter { $0 == expected }
             if hits.count != 1 {
-                add("tick dispatch 桶 \(bucket) 有 "
+                add("sched dispatch 桶 \(bucket) 有 "
                     + "\(hits.count) 行（应恰 1 行）")
             }
             dispatchLines.append(expected)
         }
-        let actualDispatch = tickLines.filter {
+        let actualDispatch = schedLines.filter {
             $0.contains(" function \(base)_b")
         }
         if actualDispatch.count != bucketCount {
-            add("tick dispatch 总行数 "
+            add("sched dispatch 总行数 "
                 + "\(actualDispatch.count) != 桶数 \(bucketCount)")
         }
 
@@ -2880,20 +3638,26 @@ enum WCMcFolder {
                 !$0.isEmpty && !$0.hasPrefix("#")
             }
             let lo = bucket * 20
-            let expectedBarPrefix = wrap(
-                bucketSelector(tick: lo),
-                "titleraw @s actionbar ")
-            guard let first = bucketLines.first,
-                  first.hasPrefix(expectedBarPrefix),
-                  let barText = rawText(of: first),
-                  barText.contains("%"),
-                  barText.contains("剩余")
-            else {
-                add("桶 \(bucket) 首行活动栏不合法"
-                    + "（\(syntax.label)）")
-                continue
+            // 末桶可能只装结束 tick（lo=duration+1），
+            // 无活动栏首行；其余桶首行必须是活动栏。
+            var bodyLines = bucketLines
+            if lo <= duration {
+                let expectedBarPrefix = wrap(
+                    bucketSelector(tick: lo),
+                    "titleraw @s actionbar ")
+                guard let first = bucketLines.first,
+                      first.hasPrefix(expectedBarPrefix),
+                      let barText = rawText(of: first),
+                      barText.contains("%"),
+                      barText.contains("剩余")
+                else {
+                    add("桶 \(bucket) 首行活动栏不合法"
+                        + "（\(syntax.label)）")
+                    continue
+                }
+                bodyLines = Array(bucketLines.dropFirst())
             }
-            if bucket == bucketCount - 1 {
+            if bucket == duration / 20 {
                 let finalPrefix = wrap(
                     bucketSelector(tick: duration),
                     "titleraw @s actionbar ")
@@ -2903,15 +3667,25 @@ enum WCMcFolder {
                 if !finalBars.contains(where: {
                     $0.contains("100%")
                 }) {
-                    add("最后一桶缺 100% 活动栏")
-                }
-                if !finalBars.contains(where: {
-                    $0.contains("播放结束")
-                }) {
-                    add("最后一桶缺播放结束提示")
+                    add("时长 tick 缺 100% 活动栏")
                 }
             }
-            for line in bucketLines.dropFirst() {
+            if bucket == bucketCount - 1 {
+                // 结束语必须在 duration+1 tick，
+                // 与 100% 活动栏同 tick 即覆盖 bug。
+                let endPrefix = wrap(
+                    bucketSelector(tick: duration + 1),
+                    "titleraw @s actionbar ")
+                let endBars = bucketLines.filter {
+                    $0.hasPrefix(endPrefix)
+                }.compactMap { rawText(of: $0) }
+                if !endBars.contains(where: {
+                    $0.contains("播放结束")
+                }) {
+                    add("结束 tick 缺播放结束提示")
+                }
+            }
+            for line in bodyLines {
                 if line.contains("titleraw @s actionbar ") {
                     // 活动栏行（末桶 100%/结束）JSON 真解析
                     if rawText(of: line) == nil {
@@ -2999,6 +3773,7 @@ enum WCMcFolder {
             let stem = String(name.dropFirst("functions/".count)
                 .dropLast(".mcfunction".count))
             if stem == base || stem == "\(base)_tick"
+                || stem == "\(base)_sched"
                 || stem == "\(base)_stop" {
                 continue
             }

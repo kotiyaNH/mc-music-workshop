@@ -92,20 +92,61 @@ enum WCExporter {
         // 曲名口径：用户改名（opt.title）优先，未改名
         // 用原曲名；函数名与活动栏同源，不再对不上。
         let title = opt.title.isEmpty ? song.title : opt.title
-        let base = WCMcFolder.functionName(outputName: title)
-        // 24/tick 密度限幅摊开不删音，duration
-        // 随摊开更新，报告与实际生成一致。
+        let sanitized = WCMcFolder.functionName(
+            outputName: title)
+        // 24/tick 密度限幅摊开不删音（主音钉原
+        // tick、伴奏顺延，不级联漂移），duration
+        // 取 max(摊开后最后音, 原曲时长) 不截尾。
         let sorted = commands.sorted { $0.tick < $1.tick }
-        let spread = try WCMcFolder.spreadTicks(
-            sorted.map(\.tick))
-        let duration = spread.max() ?? 0
-        var warnings: [String] = []
-        if duration > (sorted.map(\.tick).max() ?? 0) {
-            warnings.append(
-                "同 tick 超过 \(WCMcFolder.maxNotesPerTick) 音"
-                + "已顺延摊开不删音，时长拉长到 "
-                + "\(duration) tick。")
+        let spreadResult = try WCMcFolder
+            .spreadTicksPrioritized(
+                sorted.map(\.tick),
+                priorities: sorted.map {
+                    $0.note.volume * 10
+                        + min(WCEngine.foldedPitch(
+                            $0.note.pitch), 2.0)
+                })
+        let spread = spreadResult.assigned
+        let lastNoteTick = sorted.map(\.tick).max() ?? 0
+        let spreadEnd = spread.max() ?? 0
+        // 原曲时长：gameTick=5+round(秒*20)，变速
+        // 按 (tick-5)/speed 同式换算。
+        let speed = opt.validated().speed
+        let originalDuration = song.durationSec > 0
+            && song.durationSec.isFinite
+            ? 5 + Int((song.durationSec * 20.0 / speed)
+                .rounded())
+            : 0
+        guard originalDuration
+                <= WCMcFolder.maxFunctionDurationTicks
+        else {
+            throw WCError("原曲时长 \(originalDuration) tick "
+                + "超过函数包上限 "
+                + "\(WCMcFolder.maxFunctionDurationTicks) "
+                + "tick，已拒绝生成。")
         }
+        let duration = max(spreadEnd, originalDuration)
+        var warnings: [String] = []
+        if let warning = WCMcFolder.spreadWarning(
+            moved: spreadResult.moved,
+            maxShift: spreadResult.maxShift,
+            noteCount: sorted.count,
+            duration: spreadEnd,
+            originalDuration: lastNoteTick) {
+            warnings.append(warning)
+        }
+        if originalDuration > spreadEnd {
+            warnings.append("原曲时长 \(originalDuration) "
+                + "tick 长于最后音 \(spreadEnd) tick，"
+                + "尾部静默保留不截尾。")
+        }
+        // 实际函数名带内容短哈希（同名跨包不并存）
+        var signature = opt.syntax.label + "|\(duration)|"
+        for (tick, command) in zip(spread, sorted) {
+            signature += "\(tick)|\(command.command);"
+        }
+        let base = WCMcFolder.contentBase(
+            sanitized: sanitized, signature: signature)
         if droppedZeroVolume > 0 {
             warnings.append("丢弃音量归零 "
                 + "\(droppedZeroVolume) 音（不发声）。")

@@ -293,9 +293,9 @@ private fun playOrToggle(
     track: CoreTrack,
     queue: List<CoreTrack>,
 ) {
-    if (CorePlayer.state.value.currentTrack?.id != track.id) {
-        library.recordPlayed(track.id)
-    }
+    // 不预记最近播放（失败曲不进最近，核心
+    // 解析成功时统一记）；当前曲由核心接管
+    // 目标队列+toggle，不重载。
     CorePlayer.playFromLibrary(
         track, queue,
         resumePosition = library.resumePosition(

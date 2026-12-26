@@ -776,7 +776,10 @@ struct UI2SearchSoundView: View {
                     selectedIDs.insert(track.id)
                 }
             } else if isCurrent {
-                engine.isPlaying ? engine.pause() : engine.play()
+                // 全入口统一 toggle（准备中再点不
+                // 取消意图）+ 接管当前筛选队列
+                engine.adoptQueue(filteredRows.map(\.track))
+                engine.togglePlay()
             } else {
                 engine.playFromLibrary(track,
                                        queue: filteredRows
@@ -814,9 +817,19 @@ struct UI2SearchSoundView: View {
                             ? DesignTokens.accent
                             : DesignTokens.inkTertiary)
                         .frame(width: 36, height: 36)
+                } else if isCurrent
+                            && engine.isPreparingPlayback {
+                    // 解析/SF2 加载中同步转圈（同曲库
+                    // 列表），旧版只显 play.fill 误导
+                    // 再点、也看不出已在准备
+                    PreparingPlaybackIndicator(
+                        color: DesignTokens.accent)
+                        .frame(width: 36, height: 36)
                 } else {
                 Image(systemName: isCurrent && engine.isPlaying
-                      ? "pause.fill" : "play.fill")
+                      ? "pause.fill"
+                      : isCurrent && engine.loadFailed
+                          ? "arrow.clockwise" : "play.fill")
                     .contentTransition(.symbolEffect(.replace))
                     .animation(UI2Motion.resolve(
                         reduceMotion: searchReduceMotion,
@@ -844,8 +857,16 @@ struct UI2SearchSoundView: View {
                 title: title)
             Divider()
             Button {
-                coverTarget = .track(id: ui2CoverFingerprint(track),
-                                     title: title)
+                // 指纹含整文件 SHA256：后台算完再开
+                // 选择器（同曲库入口），旧版菜单点按
+                // 主线程同步算、大 MIDI 直接卡界面
+                Task {
+                    let fingerprint =
+                        await MidiCoverArtEngine
+                            .coverFingerprint(for: track)
+                    coverTarget = .track(
+                        id: fingerprint, title: title)
+                }
             } label: {
                 Label("更换封面",
                       systemImage: "photo.on.rectangle")
@@ -1144,7 +1165,8 @@ struct UI2ControlView: View {
         let isCurrent = engine.currentTrack?.id == track.id
         return Button {
             if isCurrent {
-                engine.isPlaying ? engine.pause() : engine.play()
+                engine.adoptQueue(recentTracks.map(\.track))
+                engine.togglePlay()
             } else {
                 engine.playFromLibrary(track,
                                        queue: recentTracks
@@ -1187,8 +1209,16 @@ struct UI2ControlView: View {
                 title: title)
             Divider()
             Button {
-                coverTarget = .track(id: ui2CoverFingerprint(track),
-                                     title: title)
+                // 指纹含整文件 SHA256：后台算完再开
+                // 选择器（同曲库入口），旧版菜单点按
+                // 主线程同步算、大 MIDI 直接卡界面
+                Task {
+                    let fingerprint =
+                        await MidiCoverArtEngine
+                            .coverFingerprint(for: track)
+                    coverTarget = .track(
+                        id: fingerprint, title: title)
+                }
             } label: {
                 Label("更换封面",
                       systemImage: "photo.on.rectangle")

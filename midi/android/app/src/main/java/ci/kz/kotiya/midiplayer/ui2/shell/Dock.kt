@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Waves
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -119,6 +120,8 @@ data class ShellCoverState(
     val accent: Color,
     val isPlaying: Boolean,
     val progress: Float,
+    /** 解析/SF2 加载中（同 Studio 准备态口径）。 */
+    val isPreparing: Boolean = false,
 )
 
 fun Win2Kind.icon(): ImageVector = when (this) {
@@ -266,7 +269,11 @@ fun ShellDock(
                 .pressScale(coverInteraction)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "当前曲目 ${cover.title}"
-                    stateDescription = if (cover.isPlaying) "正在播放" else "已暂停"
+                    stateDescription = when {
+                        cover.isPreparing -> "准备中"
+                        cover.isPlaying -> "正在播放"
+                        else -> "已暂停"
+                    }
                 }
                 .clickable(
                     interactionSource = coverInteraction,
@@ -285,12 +292,23 @@ fun ShellDock(
                     .background(cover.accent.copy(alpha = 0.88f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Filled.MusicNote,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp),
-                )
+                if (cover.isPreparing) {
+                    // 解析/SF2 加载中同步转圈（同
+                    // Studio/曲库列表），旧版 Dock
+                    // 与暂停无区别、还报「已暂停」
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(19.dp),
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
             Canvas(Modifier.size(slotDp - 2.dp)) {
                 drawArc(
@@ -440,9 +458,8 @@ fun StartMenu(
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
-        if (CorePlayer.state.value.currentTrack?.id != track.id) {
-            library.recordPlayed(track.id)
-        }
+        // 不预记最近播放（失败曲不进最近，核心
+        // 解析成功时统一记）
         CorePlayer.playFromLibrary(
             track, tracks,
             resumePosition = library.resumePosition(

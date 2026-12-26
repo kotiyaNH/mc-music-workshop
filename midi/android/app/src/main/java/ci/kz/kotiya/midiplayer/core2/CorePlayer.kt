@@ -1119,6 +1119,14 @@ object CorePlayer {
         if (effectiveCurrentId() == track.id &&
             _state.value.failedTrackId != track.id
         ) {
+            // 菜单/工具面板/随机等入口点当前曲：
+            // 接管目标队列再 toggle，不整曲重载、
+            // 下一首不回退旧表面队列（同 iOS
+            // adoptQueue 口径）。目标队列不含当前
+            // 曲时不动旧队列。
+            if (queue.any { it.id == track.id }) {
+                setQueue(queue)
+            }
             togglePlay()
             return
         }

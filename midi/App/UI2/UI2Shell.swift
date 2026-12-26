@@ -461,6 +461,17 @@ struct UI2DockCoverButton: View {
             ZStack {
                 coverContent
                 progressRing
+                // 解析/SF2 加载中同步转圈（同 Studio
+                // 播放键/曲库列表口径）：旧版 Dock
+                // 只显封面+进度环，准备中与暂停无
+                // 区别、还报「已暂停」。
+                if engine.currentTrack != nil,
+                   engine.isPreparingPlayback {
+                    PreparingPlaybackIndicator(color: .white)
+                        .padding(5)
+                        .background(Circle()
+                            .fill(.black.opacity(0.38)))
+                }
             }
             .frame(width: size, height: size)
             .contentShape(Circle())
@@ -528,7 +539,9 @@ struct UI2DockCoverButton: View {
         }
         let name = library.displayTitle(for: track)
         let state = engine.currentTrack?.id == track.id
-            ? (engine.isPlaying ? "正在播放" : "已暂停")
+            ? (engine.isPreparingPlayback ? "准备中"
+               : engine.loadFailed ? "播放失败"
+               : engine.isPlaying ? "正在播放" : "已暂停")
             : "未播放"
         return "打开播放页，\(state)：\(name)"
     }

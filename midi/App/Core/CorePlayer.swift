@@ -604,6 +604,15 @@ final class CorePlayer: ObservableObject {
     /// （串行队列保证无并发访问）。
     private static let sf2ScaleCache = SF2ScaleCache()
     private let soundPrepGate = SoundPrepGate()
+    /// 切歌解析串行队列+代际闸门（同安卓 control
+    /// 单线程+loadGeneration）：旧版每 load 一个
+    /// detached 并发解析，连点切歌叠多个整文件
+    /// 解析抢 CPU/内存、最新一首反而最慢，过期
+    /// 结果只靠完成时查代际丢弃。串行且排队中
+    /// 已过期的任务开工前自弃、不真解析。
+    private static let loadParseQueue = DispatchQueue(
+        label: "core.load-parse", qos: .userInitiated)
+    private let loadGate = SoundPrepGate()
 
     init() {
         installObservers()
@@ -645,12 +654,42 @@ final class CorePlayer: ObservableObject {
         if !list.contains(where: { $0.id == track.id }) {
             list.insert(track, at: 0)
         }
+        // 点的正是当前曲（菜单/工具面板/随机等入口
+        // 漏判当前曲时落到这里）：只接管目标队列、
+        // 不整曲重载回退到断点重播，播放进度与
+        // 意图原样保留；autoplay 且尚无起播意图才
+        // 补 play。失败曲不走此路，照常重载重试。
+        // 要暂停当前曲的入口显式走 togglePlay。
+        if currentTrack?.id == track.id, !loadFailed {
+            adoptQueue(list)
+            if autoplay, !wantsPlayback {
+                play()
+            }
+            return
+        }
         queue = list
         loadInternal(track: track, autoplay: autoplay,
                      startAt: resumePosition,
                      queueIndexOverride: list.firstIndex {
                          $0.id == track.id
                      })
+    }
+
+    /// 接管目标队列而不打断当前曲：当前曲在目标
+    /// 队列内时换队列+对齐下标（下一首/随机抽
+    /// 曲从此按目标队列走），不在则不动旧队列。
+    /// 菜单/随机/点歌入口点当前曲时先接管再
+    /// toggle，旧版只 toggle、队列仍是上一表面
+    /// 的，下一首回退到旧队列与所见列表不符。
+    @discardableResult
+    func adoptQueue(_ tracks: [CoreTrack]) -> Bool {
+        guard let current = currentTrack,
+              let index = tracks.firstIndex(where: {
+                  $0.id == current.id
+              }) else { return false }
+        queue = tracks
+        queueIndex = index
+        return true
     }
 
     private func loadInternal(track: CoreTrack, autoplay: Bool,
@@ -718,6 +757,7 @@ final class CorePlayer: ObservableObject {
             || pendingPlayAfterPrep
             || (isPreparing && pendingAutoplay)
         generation += 1
+        loadGate.update(generation)
         let current = generation
         cancelPendingRebuild()
         stopSound()
@@ -762,9 +802,17 @@ final class CorePlayer: ObservableObject {
             nowPlayingArtworkFailedID = nil
         }
         updateNowPlaying()
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { try CoreLibrary.parse(track: track) }
-            await MainActor.run {
+        // 串行解析+开工前代际闸门：排队期间已被
+        // 更新的切歌作废的任务直接自弃，不真解析
+        // 堵住最新一首（见 loadParseQueue 注释）。
+        let gate = loadGate
+        Self.loadParseQueue.async { [weak self] in
+            guard gate.isCurrent(current) else { return }
+            let result = Result {
+                try CoreLibrary.parse(track: track)
+            }
+            DispatchQueue.main.async { [weak self] in
+                Task { @MainActor [weak self] in
                 guard let self, current == self.generation else { return }
                 self.isPreparing = false
                 switch result {
@@ -830,6 +878,7 @@ final class CorePlayer: ObservableObject {
                             error.localizedDescription
                     }
                     self.updateNowPlaying()
+                }
                 }
             }
         }
@@ -912,6 +961,7 @@ final class CorePlayer: ObservableObject {
 
     func stopAndClear() {
         generation += 1
+        loadGate.update(generation)
         cancelPendingRebuild()
         stopSound()
         queue = []
@@ -1522,6 +1572,11 @@ final class CorePlayer: ObservableObject {
     func setSleepTimer(minutes: Int?) {
         if let minutes, minutes > 0 {
             sleepRemaining = Double(minutes) * 60
+            // 真在播才装截止；解析/SF2 加载中设置
+            // 先冻结剩余，真出声时由起播路径重装
+            // （armSleepDeadlineIfNeeded）——旧版
+            // 加载中设置后 beginPlayback 早已跑完、
+            // 完成起播又不重装，定时永不触发。
             sleepDeadline = isPlaying
                 ? Date().addingTimeInterval(
                     Double(minutes) * 60)
@@ -1529,6 +1584,18 @@ final class CorePlayer: ObservableObject {
         } else {
             sleepDeadline = nil
             sleepRemaining = nil
+        }
+    }
+
+    /// 真出声时装睡眠截止（暂停冻结的剩余续计；
+    /// 播放中重建/自动下一首截止已在走，不重置）。
+    /// SF2 异步准备完成、已备好直达、音符盒起播
+    /// 三条真起播路径共用，加载耗时不吃定时。
+    private func armSleepDeadlineIfNeeded() {
+        if sleepDeadline == nil,
+           let remaining = sleepRemaining, remaining > 0 {
+            sleepDeadline = Date()
+                .addingTimeInterval(remaining)
         }
     }
 
@@ -1642,6 +1709,11 @@ final class CorePlayer: ObservableObject {
             }
             return
         }
+        // 试听音量跟主音量走（同音符盒试听只吃
+        // masterGain、不吃通道增益）：旧版不设
+        // volume 恒 1.0，主音量调小后试听仍满
+        // 音量炸耳、与实际播放响度对不上。
+        player.volume = masterVolume
         player.prepareToPlay()
         auditionPlayer = player
         player.play()
@@ -1726,13 +1798,10 @@ final class CorePlayer: ObservableObject {
         guard let parsed, let track = currentTrack,
               duration > 0 else { return }
         cancelPendingRebuild()
-        // 睡眠定时续播重装截止（暂停冻结的剩余续计；
-        // 播放中重建/自动下一首截止已在走，不重置）
-        if sleepDeadline == nil,
-           let remaining = sleepRemaining, remaining > 0 {
-            sleepDeadline = Date()
-                .addingTimeInterval(remaining)
-        }
+        // 睡眠截止不在此处装：SF2 还要后台加载，
+        // 此刻装会把加载耗时算进定时、甚至加载
+        // 完即被停；真出声路径统一重装（见
+        // armSleepDeadlineIfNeeded）。
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
@@ -1741,7 +1810,14 @@ final class CorePlayer: ObservableObject {
             try? session.setPreferredSampleRate(48_000)
             try session.setActive(true)
         } catch {
+            // 起播失败清假播放态：seek/重建路径
+            // stopSound(keepPosition) 保留 isPlaying
+            // 作意图，不清则图标显暂停、进度假走、
+            // 实际无声无 timer。
+            isPlaying = false
+            anchorDate = nil
             errorMessage = "音频会话启动失败"
+            updateNowPlaying()
             return
         }
         if soundMode == .soundFont {
@@ -1768,9 +1844,14 @@ final class CorePlayer: ObservableObject {
         }
         prepareSound(at: anchorPosition, retrigger: true)
         guard synth.startIfNeeded() else {
+            isPlaying = false
+            anchorDate = nil
+            synth.stopAll()
             errorMessage = "合成器启动失败"
+            updateNowPlaying()
             return
         }
+        armSleepDeadlineIfNeeded()
         isPlaying = true
         anchorDate = Date()
         startTimer()
@@ -1786,7 +1867,13 @@ final class CorePlayer: ObservableObject {
     /// SF2 已备好起播（同步直达与异步完成共用）。
     private func startPreparedSoundFont() {
         guard let player = midiPlayer,
-              let track = currentTrack else { return }
+              let track = currentTrack else {
+            // 起播失败不清 isPlaying 会留假播放态
+            isPlaying = false
+            anchorDate = nil
+            updateNowPlaying()
+            return
+        }
         ensurePreferredSampleRate()
         synth.stopAll()
         player.rate = rate
@@ -1797,6 +1884,7 @@ final class CorePlayer: ObservableObject {
                 0, anchorPosition - preparedStart)
         }
         player.play()
+        armSleepDeadlineIfNeeded()
         isPlaying = true
         anchorDate = Date()
         startTimer()
@@ -1823,7 +1911,15 @@ final class CorePlayer: ObservableObject {
 
     private func beginPlaybackNoteBlock(parsed: CoreParsedMIDI,
                                         track: CoreTrack) {
-        guard synth.startIfNeeded() else { return }
+        guard synth.startIfNeeded() else {
+            isPlaying = false
+            anchorDate = nil
+            synth.stopAll()
+            errorMessage = "合成器启动失败"
+            updateNowPlaying()
+            return
+        }
+        armSleepDeadlineIfNeeded()
         isPlaying = true
         anchorDate = Date()
         startTimer()
@@ -1977,15 +2073,31 @@ final class CorePlayer: ObservableObject {
                 preparedSoundKey = nil
                 preparedStartPosition = nil
             }
-            scheduleSoundPrepWatchdog(generation: generation,
-                                      requestedID: requestedID)
+            // 看门狗不在入队时装：串行队列排队等
+            // 前一准备（过期任务渲染中止/整库加载）
+            // 的时间不算本任务卡死，旧版入队即计时
+            // 会把排队中的最新准备误杀切音符盒。
+            // 真正开工后才回主线程装表（见下）。
+            cancelSoundPrepWatchdog()
             let parsedCopy = parsed
             let gate = soundPrepGate
             options.shouldContinue = {
                 gate.isCurrent(generation)
             }
-            Self.soundPrepQueue.async {
+            Self.soundPrepQueue.async { [weak self] in
                 guard gate.isCurrent(generation) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              generation
+                                  == self.soundPrepGeneration,
+                              self.isLoadingSoundFont
+                        else { return }
+                        self.scheduleSoundPrepWatchdog(
+                            generation: generation,
+                            requestedID: requestedID)
+                    }
+                }
                 var options = options
                 // SF2 链 Kestrel 合并+动态增益（后台
                 // 算，不占主线程）：事件流同 tick 聚合
@@ -2133,6 +2245,10 @@ final class CorePlayer: ObservableObject {
                 }
                 self.errorMessage = "音色库「\(requestedID)」"
                     + "加载超时，已切回音符盒。"
+                // 无旧播放器在响：清假播放态，
+                // 待起播意图由下面音符盒起播接管
+                self.isPlaying = false
+                self.anchorDate = nil
                 self.soundMode = .noteBlock
                 self.midiPlayer = nil
                 self.preparedSoundKey = nil
@@ -2207,6 +2323,8 @@ final class CorePlayer: ObservableObject {
             midiPlayer = nil
             effectiveSoundFontID = nil
             errorMessage = "\(reason)，已切回音符盒。"
+            isPlaying = false
+            anchorDate = nil
             soundMode = .noteBlock
             if pendingPlayAfterPrep {
                 pendingPlayAfterPrep = false

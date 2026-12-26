@@ -1339,20 +1339,25 @@ extension UI2StudioView {
             // 单份处理：此处禁再叠 contentTransition
             // （与钮内 Image 双份 replace 叠跑成
             // 重影），禁 overlay 转圈压图标（同色
-            // 叠暂停符成叠图标）。SF2 加载中转圈
-            // 独占图标槽明示，不假装在播。
+            // 叠暂停符成叠图标）。解析中与 SF2 加载
+            // 中同为准备态（isPreparingPlayback，
+            // 同曲库大卡/列表口径）转圈独占图标槽
+            // 明示；旧版只认 SF2 加载，解析中显
+            // play.fill 像没点上、诱导连点。
             WhiteCircleButton(
                 systemImage: engine.isPlaying
-                    || engine.isLoadingSoundFont
+                    || engine.isPreparingPlayback
                     ? "pause.fill" : "play.fill",
                 size: isCompactHeight ? 60 : 76,
-                isLoading: engine.isLoadingSoundFont) {
+                isLoading: engine.isPreparingPlayback) {
                 togglePlay()
             }
             .accessibilityLabel(engine.isLoadingSoundFont
                                 ? "音色加载中"
-                                : engine.isPlaying
-                                    ? "暂停" : "播放")
+                                : engine.isPreparing
+                                    ? "曲目加载中"
+                                    : engine.isPlaying
+                                        ? "暂停" : "播放")
             plainIconButton("forward.end.fill", label: "下一首",
                             size: 30) {
                 stepTrack(1)

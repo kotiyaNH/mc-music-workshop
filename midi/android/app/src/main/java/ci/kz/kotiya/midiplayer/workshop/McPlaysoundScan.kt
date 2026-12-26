@@ -47,6 +47,8 @@ object McPlaysoundScan {
         val z: Int,
         val mode: Int,
         val tickDelay: Int,
+        /** 所在维度（邻接/聚类按维度隔离）。 */
+        val dimension: Int = 0,
     )
 
     /** 只读扫描结果，字段与 iOS WCMcScanResult 一致。 */
@@ -92,10 +94,35 @@ object McPlaysoundScan {
         val x: Int,
         val y: Int,
         val z: Int,
+        /** 维度（实体键 13 字节 bytes 8..11）。 */
+        val dimension: Int = 0,
+        /** facing_direction（子区块 palette，读不到 null）。 */
+        val facing: Int? = null,
     ) {
         val isPlaysound: Boolean
-            get() = command.contains("playsound", ignoreCase = true)
+            get() {
+                // 剥 execute 后首词必须是 playsound，
+                // title/say 里出现字样不算发声。
+                val inner = stripExecutePrefix(
+                    normalizeCommand(command),
+                )
+                val head = inner.split(Regex("[ \t]+"))
+                    .firstOrNull()?.lowercase(Locale.US)
+                return head == "playsound"
+            }
     }
+
+    /** facing_direction -> 邻接方向向量。 */
+    private fun facingDelta(facing: Int?): Triple<Int, Int, Int>? =
+        when (facing) {
+            0 -> Triple(0, -1, 0)
+            1 -> Triple(0, 1, 0)
+            2 -> Triple(0, 0, -1)
+            3 -> Triple(0, 0, 1)
+            4 -> Triple(-1, 0, 0)
+            5 -> Triple(1, 0, 0)
+            else -> null
+        }
 
     /** 进来状态提醒（warnings 第一条，与 iOS 逐字一致）。 */
     fun incomingNote(state: McSaveEncryptionState): String =
@@ -215,7 +242,10 @@ object McPlaysoundScan {
 
         // 读存活表，只留方块实体键（tag 0x31）最新版本，
         // 其余记录不驻内存，大存档扫描内存可控。
-        class Latest(val seq: Long, val type: Int, val value: ByteArray)
+        class Latest(
+            val seq: Long, val type: Int,
+            val value: ByteArray, val userKey: ByteArray,
+        )
         val latest = HashMap<String, Latest>()
         var entryCount = 0
         var retainedBytes = 0L
@@ -277,7 +307,7 @@ object McPlaysoundScan {
                             "已停止扫描以免内存溢出。",
                     )
                 }
-                latest[mapKey] = Latest(seq, type, value)
+                latest[mapKey] = Latest(seq, type, value, userKey)
             }
         }
 
@@ -292,13 +322,27 @@ object McPlaysoundScan {
                 continue
             }
             try {
+                // 13 字节键 bytes 8..11 是维度，
+                // 9 字节主世界 0；不带维度同坐标
+                // 异维度方块会串链。
+                val dimension = if (record.userKey.size == 13) {
+                    var raw = 0
+                    for (i in 0..3) {
+                        raw = raw or
+                            ((record.userKey[8 + i].toInt()
+                                and 0xFF) shl (8 * i))
+                    }
+                    raw
+                } else {
+                    0
+                }
                 NbtEntityReader(record.value).forEachCommandBlock { block ->
                     if (blocks.size >= MAX_COMMAND_BLOCKS) {
                         throw McArchiveException(
                             "命令方块数量超过上限，已停止扫描。",
                         )
                     }
-                    blocks.add(block)
+                    blocks.add(block.copy(dimension = dimension))
                 }
             } catch (e: McArchiveException) {
                 throw e
@@ -312,7 +356,33 @@ object McPlaysoundScan {
             )
         }
 
-        val seq = buildSequences(blocks)
+        // 朝向第二遍：facing 只在子区块 palette
+        // 里，只重读含命令方块的子区块。
+        var facedBlocks: List<RawBlock> = blocks
+        if (blocks.isNotEmpty()) {
+            val (withFacing, faced) = applyFacings(
+                blocks, info.liveTables, tableByNumber, key,
+            )
+            facedBlocks = withFacing
+            val missing = facedBlocks.count {
+                it.isPlaysound && it.facing == null
+            }
+            if (faced == 0 && missing > 0) {
+                warnings.add(
+                    "没读到命令方块朝向（子区块 " +
+                        "palette 缺失或格式不认），链序" +
+                        "按邻接推断，转弯处可能与原" +
+                        "触发顺序不一致。",
+                )
+            } else if (missing > 0) {
+                warnings.add(
+                    "$missing 个 playsound 命令方块" +
+                        "没读到朝向，排序按邻接推断，" +
+                        "其余按朝向走链。",
+                )
+            }
+        }
+        val seq = buildSequences(facedBlocks)
         warnings.addAll(seq.warnings)
         return ScanResult(
             saveName = saveName,
@@ -320,16 +390,243 @@ object McPlaysoundScan {
             commandBlockCount = blocks.size,
             playsoundCount = seq.events.size,
             sequenceCount = seq.sequenceCount,
-            durationTicks = seq.events.maxOfOrNull { it.tick } ?: 0,
+            durationTicks = seq.originalDurationTicks,
             events = seq.events,
             warnings = warnings,
             title = saveName,
             discardedSequences = seq.discardedSequences,
             discardedNotes = seq.discardedNotes,
-            detectedTitle = detectTitle(blocks),
+            detectedTitle = detectTitle(facedBlocks),
             droppedZeroVolume = seq.droppedZeroVolume,
             nearDuplicateSequences = seq.nearDuplicateSequences,
         )
+    }
+
+    private fun floorDiv(a: Int, b: Int): Int {
+        val q = a / b
+        return if (a % b != 0 && (a < 0) != (b < 0)) {
+            q - 1
+        } else {
+            q
+        }
+    }
+
+    /** 子区块键：chunkX/chunkZ + [维度] + 0x2F + subY。 */
+    private fun subchunkKey(
+        dimension: Int, chunkX: Int, chunkZ: Int, subY: Int,
+        explicitDimension: Boolean = false,
+    ): String {
+        val bytes = ArrayList<Byte>()
+        fun put32(value: Int) {
+            for (i in 0..3) {
+                bytes.add(((value shr (8 * i)) and 0xFF).toByte())
+            }
+        }
+        put32(chunkX)
+        put32(chunkZ)
+        if (dimension != 0 || explicitDimension) {
+            put32(dimension)
+        }
+        bytes.add(0x2F.toByte())
+        bytes.add((subY and 0xFF).toByte())
+        return String(
+            bytes.toByteArray(), Charsets.ISO_8859_1,
+        )
+    }
+
+    /**
+     * 解析子区块（version 8/9、第一层 palette）里
+     * 命令方块 facing_direction：局部索引
+     * (lx<<8)|(lz<<4)|ly -> 朝向。格式不认返回空。
+     */
+    private fun subchunkCommandFacings(
+        data: ByteArray,
+    ): Map<Int, Int> {
+        if (data.size < 3) return emptyMap()
+        val version = data[0].toInt()
+        if (version != 8 && version != 9) return emptyMap()
+        if (data[1].toInt() < 1) return emptyMap()
+        var offset = if (version == 9) 3 else 2
+        if (offset >= data.size) return emptyMap()
+        val bits = (data[offset].toInt() and 0xFF) shr 1
+        offset++
+        if (bits > 16) return emptyMap()
+        val words = ArrayList<Int>()
+        if (bits > 0) {
+            val blocksPerWord = 32 / bits
+            val wordCount = (4096 + blocksPerWord - 1) /
+                blocksPerWord
+            if (offset + wordCount * 4 + 4 > data.size) {
+                return emptyMap()
+            }
+            for (w in 0 until wordCount) {
+                var word = 0
+                for (i in 0..3) {
+                    word = word or
+                        ((data[offset + w * 4 + i].toInt()
+                            and 0xFF) shl (8 * i))
+                }
+                words.add(word)
+            }
+            offset += wordCount * 4
+        }
+        if (offset + 4 > data.size) return emptyMap()
+        var paletteCount = 0
+        for (i in 0..3) {
+            paletteCount = paletteCount or
+                ((data[offset + i].toInt() and 0xFF)
+                    shl (8 * i))
+        }
+        offset += 4
+        if (paletteCount !in 0..65536) return emptyMap()
+        val reader = NbtReader(
+            data.copyOfRange(offset, data.size),
+        )
+        val paletteFacing = ArrayList<Int?>()
+        try {
+            repeat(paletteCount) {
+                val fields = reader.readRoot()
+                val name = fields["name"] as? String ?: ""
+                val states = fields["states"]
+                    as? Map<*, *>
+                val facing = (states?.get(
+                    "facing_direction",
+                ) as? Number)?.toInt()
+                paletteFacing.add(
+                    if (name.contains("command_block") &&
+                        facing != null && facing in 0..5
+                    ) {
+                        facing
+                    } else {
+                        null
+                    },
+                )
+            }
+        } catch (e: Exception) {
+            return emptyMap()
+        }
+        val result = HashMap<Int, Int>()
+        if (bits == 0) {
+            paletteFacing.firstOrNull()?.let { facing ->
+                for (idx in 0 until 4096) result[idx] = facing
+            }
+            return result
+        }
+        val blocksPerWord = 32 / bits
+        val mask = (1 shl bits) - 1
+        for (idx in 0 until 4096) {
+            val word = words[idx / blocksPerWord]
+            val shift = (idx % blocksPerWord) * bits
+            val paletteIndex = (word ushr shift) and mask
+            if (paletteIndex < paletteFacing.size) {
+                paletteFacing[paletteIndex]?.let {
+                    result[idx] = it
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 第二遍读存活表，只留含命令方块的子区块
+     * 最新版本，写回朝向。失败只少朝向不抛错。
+     */
+    private fun applyFacings(
+        blocks: List<RawBlock>,
+        liveTables: Set<Long>,
+        tableByNumber: Map<Long, File>,
+        key: ByteArray?,
+    ): Pair<List<RawBlock>, Int> {
+        val needed = HashMap<String, MutableList<Int>>()
+        for ((i, block) in blocks.withIndex()) {
+            val k = subchunkKey(
+                block.dimension,
+                floorDiv(block.x, 16),
+                floorDiv(block.z, 16),
+                floorDiv(block.y, 16),
+            )
+            needed.getOrPut(k) { mutableListOf() }.add(i)
+            if (block.dimension == 0) {
+                // 个别存档主世界也显式写维度 0
+                // （14 字节键），两种都认。
+                val explicit = subchunkKey(
+                    0, floorDiv(block.x, 16),
+                    floorDiv(block.z, 16),
+                    floorDiv(block.y, 16),
+                    explicitDimension = true,
+                )
+                needed.getOrPut(explicit) { mutableListOf() }
+                    .add(i)
+            }
+        }
+        class LatestSub(val seq: Long, val value: ByteArray)
+        val latest = HashMap<String, LatestSub>()
+        var retainedBytes = 0L
+        for (number in liveTables.sorted()) {
+            val tableFile = tableByNumber[number] ?: continue
+            val plain = try {
+                plainData(
+                    readBounded(tableFile, MAX_TABLE_BYTES),
+                    entryLabel = tableFile.name,
+                    key = key,
+                ) { bytes -> isLevelDbTablePlain(bytes) }
+            } catch (e: Exception) {
+                continue
+            }
+            val records = try {
+                LevelDb.readTable(plain)
+            } catch (e: Exception) {
+                continue
+            }
+            for ((internalKey, value) in records) {
+                if (internalKey.size <= 8) continue
+                val userKey = internalKey.copyOfRange(
+                    0, internalKey.size - 8,
+                )
+                val mapKey = String(
+                    userKey, Charsets.ISO_8859_1,
+                )
+                if (mapKey !in needed) continue
+                var packed = 0L
+                for (i in 0..7) {
+                    packed = packed or
+                        ((internalKey[
+                            internalKey.size - 8 + i]
+                            .toLong() and 0xFF) shl (8 * i))
+                }
+                if ((packed and 0xFF).toInt() != 1) continue
+                val seq = packed ushr 8
+                val old = latest[mapKey]
+                if (old != null) {
+                    if (old.seq >= seq) continue
+                    retainedBytes -= old.value.size
+                }
+                retainedBytes += value.size
+                if (retainedBytes > 64L * 1024 * 1024) {
+                    return blocks to 0
+                }
+                latest[mapKey] = LatestSub(seq, value)
+            }
+        }
+        val out = blocks.toMutableList()
+        var faced = 0
+        for ((subKey, indices) in needed) {
+            val record = latest[subKey] ?: continue
+            val facings = subchunkCommandFacings(record.value)
+            if (facings.isEmpty()) continue
+            for (i in indices) {
+                val block = out[i]
+                val lx = block.x - floorDiv(block.x, 16) * 16
+                val ly = block.y - floorDiv(block.y, 16) * 16
+                val lz = block.z - floorDiv(block.z, 16) * 16
+                facings[(lx shl 8) or (lz shl 4) or ly]
+                    ?.let { facing ->
+                        out[i] = block.copy(facing = facing)
+                        faced++
+                    }
+            }
+        }
+        return out to faced
     }
 
     private fun readBounded(file: File, maxBytes: Long): ByteArray {
@@ -397,7 +694,9 @@ object McPlaysoundScan {
     // 序列重建与节拍（与 iOS buildSequences 同口径）
     // ---------------------------------------------------------------
 
-    private data class Pos(val x: Int, val y: Int, val z: Int)
+    private data class Pos(
+        val x: Int, val y: Int, val z: Int, val dim: Int,
+    )
 
     private data class SeqResult(
         val events: List<Event>,
@@ -407,6 +706,8 @@ object McPlaysoundScan {
         val discardedNotes: Int,
         val droppedZeroVolume: Int = 0,
         val nearDuplicateSequences: Int = 0,
+        /** 去重/排除前原曲时长（生成不截尾）。 */
+        val originalDurationTicks: Int = 0,
     )
 
     /** 剥 execute 包装（网易/国际，可嵌套），露内层命令。 */
@@ -420,8 +721,12 @@ object McPlaysoundScan {
             ) {
                 return command
             }
+            // 国际式才有 run 分隔（execute as … run）；
+            // 网易式内层标题里出现 " run " 不误剥。
             val runAt = lower.indexOf(" run ")
-            if (runAt >= 0) {
+            if (runAt >= 0 &&
+                lower.substring(0, runAt).contains(" as ")
+            ) {
                 command = command.substring(runAt + 5).trim()
                 return@repeat
             }
@@ -440,7 +745,8 @@ object McPlaysoundScan {
      */
     private fun detectTitle(blocks: List<RawBlock>): String? {
         fun clean(raw: String): String? {
-            var text = raw.substringBefore("\n").trim()
+            var text = displayTitle(raw)
+                .substringBefore("\n").trim()
             val startAt = text.indexOf("开始播放")
             if (startAt >= 0) text = text.substring(0, startAt)
             text = text.trim('♪', ' ', '\t', '\r', '\n')
@@ -655,7 +961,9 @@ object McPlaysoundScan {
         val indexByPos = HashMap<Pos, Int>()
         var duplicatePos = 0
         for ((i, block) in blocks.withIndex()) {
-            val pos = Pos(block.x, block.y, block.z)
+            val pos = Pos(
+                block.x, block.y, block.z, block.dimension,
+            )
             if (indexByPos.putIfAbsent(pos, i) != null) {
                 duplicatePos++
             }
@@ -673,9 +981,22 @@ object McPlaysoundScan {
         fun neighbors(i: Int): List<Int> {
             val b = blocks[i]
             return dirs.mapNotNull { d ->
-                indexByPos[Pos(b.x + d.first, b.y + d.second, b.z + d.third)]
+                indexByPos[Pos(
+                    b.x + d.first, b.y + d.second,
+                    b.z + d.third, b.dimension,
+                )]
             }
         }
+        fun facingTarget(i: Int): Int? {
+            val b = blocks[i]
+            val d = facingDelta(b.facing) ?: return null
+            return indexByPos[Pos(
+                b.x + d.first, b.y + d.second,
+                b.z + d.third, b.dimension,
+            )]
+        }
+        fun pointedTo(i: Int): Boolean =
+            neighbors(i).any { facingTarget(it) == i }
         fun coordCompare(a: Int, b: Int): Int {
             val ba = blocks[a]
             val bb = blocks[b]
@@ -684,7 +1005,7 @@ object McPlaysoundScan {
             return ba.z.compareTo(bb.z)
         }
 
-        // 邻接组件（无向六邻接，不看朝向）
+        // 邻接组件（同维度六邻接，朝向定链序）
         val visited = HashSet<Int>()
         val components = mutableListOf<List<Int>>()
         for (i in blocks.indices) {
@@ -715,9 +1036,13 @@ object McPlaysoundScan {
                 continue
             }
             val start = component.minWithOrNull { a, b ->
+                val aPointed = pointedTo(a)
+                val bPointed = pointedTo(b)
                 val aHead = blocks[a].mode != 2
                 val bHead = blocks[b].mode != 2
                 when {
+                    aPointed != bPointed ->
+                        if (!aPointed) -1 else 1
                     aHead != bHead -> if (aHead) -1 else 1
                     neighbors(a).size != neighbors(b).size ->
                         neighbors(a).size.compareTo(neighbors(b).size)
@@ -731,13 +1056,23 @@ object McPlaysoundScan {
             while (order.size < component.size) {
                 order.add(current)
                 seen.add(current)
+                val target = facingTarget(current)
                 val next = neighbors(current)
                     .filter { it !in seen }
                     .minWithOrNull { a, b ->
+                        val aTarget = a == target
+                        val bTarget = b == target
                         val aChain = blocks[a].mode == 2
                         val bChain = blocks[b].mode == 2
+                        val aBack = facingTarget(a) == current
+                        val bBack = facingTarget(b) == current
                         when {
-                            aChain != bChain -> if (aChain) -1 else 1
+                            aTarget != bTarget ->
+                                if (aTarget) -1 else 1
+                            aChain != bChain ->
+                                if (aChain) -1 else 1
+                            aBack != bBack ->
+                                if (!aBack) -1 else 1
                             else -> coordCompare(a, b)
                         }
                     }
@@ -763,7 +1098,10 @@ object McPlaysoundScan {
         // 孤立脉冲：同 y 同 z 一排按 x 合并，间距 >24 断开
         var impulsePlaceholder = 0
         val byRow = singletonImpulse.groupBy {
-            blocks[it].y to blocks[it].z
+            Triple(
+                blocks[it].dimension,
+                blocks[it].y, blocks[it].z,
+            )
         }
         for (row in byRow.values.sortedWith(
             compareBy({ it.first().let { i -> blocks[i].y } },
@@ -810,6 +1148,7 @@ object McPlaysoundScan {
         // 各自归一化到 0（晚进并行轨会被拉到曲首叠播）。
         class SeqData(
             val order: Int,
+            val dimension: Int,
             val events: List<Event>,
             val minX: Int, val maxX: Int,
             val minY: Int, val maxY: Int,
@@ -1025,6 +1364,7 @@ object McPlaysoundScan {
                         x = block.x, y = block.y, z = block.z,
                         mode = block.mode,
                         tickDelay = block.delay,
+                        dimension = block.dimension,
                     ),
                 )
             }
@@ -1032,6 +1372,7 @@ object McPlaysoundScan {
             seqData.add(
                 SeqData(
                     order = seq.seqIndex,
+                    dimension = evs.first().dimension,
                     events = evs,
                     minX = evs.minOf { it.x },
                     maxX = evs.maxOf { it.x },
@@ -1062,6 +1403,9 @@ object McPlaysoundScan {
         var discardedSequences = 0
         var discardedNotes = 0
         var nearDuplicateSequences = 0
+        val originalDurationTicks = seqData
+            .flatMap { it.events }
+            .maxOfOrNull { it.tick } ?: 0
         fun exactKey(e: Event, baseTick: Int): String =
             "${e.tick - baseTick}|${e.sound}|" +
                 "${fmtNum(e.volume ?: 1.0)}|" +
@@ -1148,7 +1492,8 @@ object McPlaysoundScan {
                     val a = keptNear[i]
                     val b = keptNear[j]
                     val overlap =
-                        a.minX - 32 <= b.maxX + 32 &&
+                        a.dimension == b.dimension &&
+                            a.minX - 32 <= b.maxX + 32 &&
                             b.minX - 32 <= a.maxX + 32 &&
                             a.minY - 32 <= b.maxY + 32 &&
                             b.minY - 32 <= a.maxY + 32 &&
@@ -1222,6 +1567,7 @@ object McPlaysoundScan {
             discardedNotes = discardedNotes,
             droppedZeroVolume = droppedZeroVolume,
             nearDuplicateSequences = nearDuplicateSequences,
+            originalDurationTicks = originalDurationTicks,
         )
     }
 
@@ -1340,8 +1686,10 @@ object McPlaysoundScan {
                 escaped -> { sb.append(c); escaped = false }
                 c == '\\' && inQuote -> { sb.append(c); escaped = true }
                 c == '"' -> { sb.append(c); inQuote = !inQuote }
-                !inQuote && c == '[' -> { depth++; sb.append(c) }
-                !inQuote && c == ']' -> {
+                !inQuote && (c == '[' || c == '{') -> {
+                    depth++; sb.append(c)
+                }
+                !inQuote && (c == ']' || c == '}') -> {
                     if (depth > 0) depth--; sb.append(c)
                 }
                 !inQuote && depth == 0 && c.isWhitespace() -> {
@@ -1362,6 +1710,22 @@ object McPlaysoundScan {
      * 相对/绝对坐标三种写法；声音名只认 [a-z0-9_.:-]，
      * 音量钳 0..1、音调钳 0.01..256，非有限数丢弃该字段。
      */
+    private fun isCoordinateToken(token: String): Boolean {
+        if (token.toDoubleOrNull() != null) return true
+        val first = token.firstOrNull() ?: return false
+        if (first != '~' && first != '^') return false
+        val rest = token.drop(1)
+        return rest.isEmpty() || rest.toDoubleOrNull() != null
+    }
+
+    /**
+     * 解析 playsound 声音/音量/音调（语法：
+     * playsound <声音> [目标] [x y z] [音量]
+     * [音调] [最小音量]）。声音剥引号小写化、
+     * 只认 [a-z0-9_.:-]；目标选择器含空格靠
+     * 分词保整；混合坐标（~ 64 ~ / ~~~）都认；
+     * 音量/音调只取坐标后头两个数字。
+     */
     private fun parsePlaysound(
         command: String,
     ): Triple<String, Double?, Double?> {
@@ -1372,31 +1736,55 @@ object McPlaysoundScan {
         if (at < 0 || at + 1 >= tokens.size) {
             return Triple("", null, null)
         }
-        val sound = tokens[at + 1].lowercase(Locale.US)
+        var sound = tokens[at + 1]
+        if (sound.length >= 2 && sound.startsWith("\"") &&
+            sound.endsWith("\"")
+        ) {
+            sound = sound.drop(1).dropLast(1)
+        }
+        sound = sound.lowercase(Locale.US)
         if (!sound.matches(Regex("[a-z0-9][a-z0-9_.:-]*"))) {
             return Triple("", null, null)
         }
-        var rest = tokens.drop(at + 3) // 跳过目标选择器（多目标只取一份）
+        var rest = tokens.drop(at + 2)
         val first = rest.firstOrNull()
-        if (first != null && (first.contains('~') ||
-                first.contains('^'))
+        if (first != null && (first.startsWith("@") ||
+                first.startsWith("\"") ||
+                (!isCoordinateToken(first) &&
+                    first.toDoubleOrNull() == null))
         ) {
             rest = rest.drop(1)
-            while (rest.firstOrNull()?.let {
-                    it.contains('~') || it.contains('^')
-                } == true
-            ) {
-                rest = rest.drop(1)
-            }
-        } else if (rest.size >= 3 &&
-            rest.take(3).all { it.toDoubleOrNull() != null }
-        ) {
-            rest = rest.drop(3)
         }
-        val numbers = rest.mapNotNull { it.toDoubleOrNull() }
-            .filter { it.isFinite() }
-        val vol = numbers.getOrNull(0)?.coerceIn(0.0, 1.0)
-        val pitch = numbers.getOrNull(1)?.coerceIn(0.01, 256.0)
+        val head = rest.firstOrNull()
+        when {
+            head != null &&
+                head.count { it == '~' || it == '^' } >= 2 &&
+                head.all {
+                    it == '~' || it == '^' || it.isDigit() ||
+                        it == '.' || it == '-' || it == '+'
+                } -> rest = rest.drop(1)
+            rest.size >= 3 &&
+                rest.take(3).all { isCoordinateToken(it) } ->
+                rest = rest.drop(3)
+            else -> {
+                var stripped = 0
+                while (stripped < 3) {
+                    val t = rest.firstOrNull() ?: break
+                    if (!(t.startsWith("~") ||
+                            t.startsWith("^")) ||
+                        !isCoordinateToken(t)
+                    ) {
+                        break
+                    }
+                    rest = rest.drop(1)
+                    stripped++
+                }
+            }
+        }
+        val vol = rest.getOrNull(0)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+        val pitch = rest.getOrNull(1)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.01, 256.0)
         return Triple(sound, vol, pitch)
     }
 
@@ -1469,6 +1857,105 @@ object McPlaysoundScan {
     fun playCommand(outputName: String): String =
         "/function ${sanitizeOutputName(outputName, "playsound")}"
 
+    /**
+     * 活动栏曲名净化：剥 § 格式码、换行/控制
+     * 字符换空格、折叠空格、限长 48 字。
+     */
+    fun displayTitle(raw: String): String {
+        val sb = StringBuilder()
+        var skipNext = false
+        for (c in raw) {
+            if (skipNext) {
+                skipNext = false
+                continue
+            }
+            when {
+                c == '§' -> skipNext = true
+                c == '\n' || c == '\r' || c == '\t' ||
+                    c.code < 0x20 || c.code == 0x7F ->
+                    sb.append(' ')
+                else -> sb.append(c)
+            }
+        }
+        val collapsed = sb.toString()
+            .split(Regex(" +")).filter { it.isNotEmpty() }
+            .joinToString(" ")
+        return if (collapsed.length > 48) {
+            collapsed.take(48) + "…"
+        } else {
+            collapsed
+        }
+    }
+
+    /**
+     * 实际函数名 = 净化名 + 内容短哈希：同名
+     * 不同曲/改版/不同语法不跨包同名并存
+     * （两份 tick.json 同名双跑时钟跳格）。
+     */
+    fun contentBase(sanitized: String, signature: String): String {
+        val stem = if (sanitized.length > 41) {
+            sanitized.take(41).trim('_', '-')
+        } else {
+            sanitized
+        }
+        return stem + "_" + shortHash(signature)
+    }
+
+    /** 从实际函数名剥内容哈希后缀得净化名。 */
+    fun sanitizedStem(base: String): String {
+        val parts = base.split("_")
+        val last = parts.lastOrNull() ?: return base
+        return if (parts.size > 1 && last.length == 6 &&
+            last.all { it.isDigit() || it in 'a'..'f' }
+        ) {
+            base.dropLast(7)
+        } else {
+            base
+        }
+    }
+
+    /**
+     * 函数 stem 是否属于某净化名函数族：本名 /
+     * 本名_<6位哈希>，可选 _tick/_stop/_sched/
+     * _b<桶号> 后缀。注入扫描同名旧包靠它认亲。
+     */
+    fun isFunctionFamilyStem(
+        stem: String, sanitized: String,
+    ): Boolean {
+        var core = stem
+        for (suffix in listOf("_tick", "_stop", "_sched")) {
+            if (core.endsWith(suffix)) {
+                core = core.dropLast(suffix.length)
+                break
+            }
+        }
+        core = core.replace(Regex("_b[0-9]+$"), "")
+        if (core == sanitized) return true
+        if (!core.startsWith(sanitized + "_")) return false
+        val hash = core.drop(sanitized.length + 1)
+        return hash.length == 6 &&
+            hash.all { it.isDigit() || it in 'a'..'f' }
+    }
+
+    /**
+     * tick.json 剪掉某净化名函数族注册值；
+     * 解析不了返回 null（调用方明示不静默改）。
+     */
+    fun prunedTickJSON(
+        text: String, sanitized: String,
+    ): String? {
+        val values = Regex("\"([^\"]+)\"")
+            .findAll(text).map { it.groupValues[1] }
+            .filter { it != "values" }.toList()
+        if (!text.contains("\"values\"")) return null
+        val kept = values.filter {
+            !isFunctionFamilyStem(it, sanitized)
+        }
+        return "{\"values\":[" +
+            kept.joinToString(",") { jsonString(it) } +
+            "]}\n"
+    }
+
     /** 一步注入函数回执（UI 明示，不假成功）。 */
     data class InjectFunctionResult(
         val base: String,
@@ -1522,6 +2009,8 @@ object McPlaysoundScan {
         val droppedZeroVolume: Int,
         val pitchFolded: Int,
         val spreadMoved: Int,
+        val spreadMaxShift: Int = 0,
+        val mergedNotes: Int = 0,
     )
 
     /**
@@ -1534,6 +2023,7 @@ object McPlaysoundScan {
         result: ScanResult,
     ): ScheduleResult {
         var droppedZeroVolume = 0
+        var mergedNotes = 0
         val groups = LinkedHashMap<
             Triple<Int, String, String>,
             Pair<ScheduledNote, Double>>()
@@ -1559,6 +2049,7 @@ object McPlaysoundScan {
                     rawPitch = parsed.third ?: 1.0,
                 ) to vol * vol
             } else {
+                mergedNotes++
                 old.first to old.second + vol * vol
             }
         }
@@ -1581,22 +2072,96 @@ object McPlaysoundScan {
         val pitchFolded = merged.count {
             it.rawPitch !in 0.5..2.0
         }
-        val perTick = HashMap<Int, Int>()
-        val out = ArrayList<ScheduledNote>(merged.size)
-        var spreadMoved = 0
-        for (note in merged) {
-            var t = note.tick
-            while ((perTick[t] ?: 0) >= 24) t++
-            perTick[t] = (perTick[t] ?: 0) + 1
-            if (t != note.tick) spreadMoved++
-            out.add(if (t == note.tick) note else note.copy(tick = t))
+        // 24/tick 摊开不级联：每 tick 按优先级
+        // （音量大/音高高=主音）钉头 24 音，
+        // 超限伴奏顺延最早空位，不挤走后面
+        // tick 原本的音（旧贪心级联漂移）。
+        val occupancy = HashMap<Int, Int>()
+        val assigned = IntArray(merged.size)
+        val overflow = mutableListOf<Int>()
+        val byTick = merged.indices.groupBy { merged[it].tick }
+        for ((tick, indices) in byTick) {
+            val ranked = indices.sortedWith(
+                compareByDescending<Int> {
+                    merged[it].volume * 10 +
+                        minOf(merged[it].pitch, 2.0)
+                }.thenBy { it },
+            )
+            for ((rank, i) in ranked.withIndex()) {
+                if (rank < 24) {
+                    assigned[i] = tick
+                    occupancy[tick] =
+                        (occupancy[tick] ?: 0) + 1
+                } else {
+                    overflow.add(i)
+                }
+            }
         }
-        out.sortWith(
+        overflow.sortWith(
+            compareBy<Int> { merged[it].tick }
+                .thenByDescending {
+                    merged[it].volume * 10 +
+                        minOf(merged[it].pitch, 2.0)
+                }.thenBy { it },
+        )
+        var spreadMoved = 0
+        var spreadMaxShift = 0
+        var pointer = 0
+        for (i in overflow) {
+            var t = maxOf(pointer, merged[i].tick + 1)
+            while ((occupancy[t] ?: 0) >= 24) {
+                t++
+                require(t <= 1_000_000) {
+                    "曲目过长或同刻音符过多，摊开后" +
+                        "超过函数包时长上限，已拒绝生成。"
+                }
+            }
+            occupancy[t] = (occupancy[t] ?: 0) + 1
+            assigned[i] = t
+            pointer = t
+            spreadMoved++
+            spreadMaxShift = maxOf(
+                spreadMaxShift, t - merged[i].tick,
+            )
+        }
+        val out = merged.mapIndexed { i, note ->
+            if (assigned[i] == note.tick) {
+                note
+            } else {
+                note.copy(tick = assigned[i])
+            }
+        }.sortedWith(
             compareBy({ it.tick }, { it.sound }, { it.pitch }),
         )
         return ScheduleResult(
             out, droppedZeroVolume, pitchFolded, spreadMoved,
+            spreadMaxShift, mergedNotes,
         )
+    }
+
+    /** 摊开量大警告（与 iOS spreadWarning 同口径）。 */
+    private fun spreadWarning(
+        moved: Int, maxShift: Int, noteCount: Int,
+        duration: Int, originalDuration: Int,
+    ): String? {
+        if (moved <= 0) return null
+        val extension = duration - originalDuration
+        val large = maxShift >= 20 ||
+            moved >= maxOf(100, noteCount / 10) ||
+            extension >= 20
+        return if (large) {
+            "摊开量大：同 tick 超过 24 音，$moved 音" +
+                "顺延（最大顺延 $maxShift tick，约 " +
+                String.format(
+                    Locale.US, "%.1f", maxShift / 20.0,
+                ) + " 秒），主音保留原 tick、伴奏" +
+                "优先顺延，时长 $duration tick，" +
+                "节奏可能听感偏移，不删音。"
+        } else {
+            "同 tick 超过 24 音已顺延摊开不删音" +
+                "（$moved 音移位，最大顺延 " +
+                "$maxShift tick），时长 $duration tick。"
+        }
     }
 
     /** execute 包装（语法分流唯一处）。 */
@@ -1701,7 +2266,7 @@ object McPlaysoundScan {
             "$bar $pct% · 剩余 ${mmss(remainTicks)} / " +
                 "总 ${mmss(totalTicks)}"
         }
-        val text = "♪ $title\n$line2"
+        val text = "♪ ${displayTitle(title)}\n$line2"
         // 目标名写全 playing 目标（旧版写死 p=1 字面量，
         // 活动栏永远不显示）；owner 门控防串歌。
         return executeWrap(
@@ -1724,6 +2289,44 @@ object McPlaysoundScan {
     ).first
 
     /**
+     * 预览实际函数名（净化名+内容哈希，与
+     * makeExportFilesWithReceipt 同口径，只跑
+     * 调度不打包）：界面播放指令以它为准，
+     * 不拿净化名冒充实际名。
+     */
+    fun previewBase(
+        result: ScanResult,
+        outputName: String,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+    ): String {
+        val sanitized = sanitizeOutputName(
+            outputName, "playsound",
+        )
+        val notes = scheduleNotes(result).notes
+        if (notes.isEmpty()) return sanitized
+        val totalTicks = maxOf(
+            1, notes.maxOf { it.tick }, result.durationTicks,
+        )
+        val signature = buildString {
+            append(
+                if (syntax == CommandSyntax.INTERNATIONAL) {
+                    "国际新语法"
+                } else {
+                    "网易旧语法"
+                },
+            )
+            append("|").append(totalTicks).append("|")
+            for (note in notes) {
+                append(note.tick).append("|")
+                    .append(note.sound).append("|")
+                    .append(fmtNum(note.volume)).append("|")
+                    .append(fmtNum(note.pitch)).append(";")
+            }
+        }
+        return contentBase(sanitized, signature)
+    }
+
+    /**
      * 生成行为包 .mcpack + 节拍表 + 启动函数副本。
      * 语法按所选贯通全部 execute 行：网易旧语法
      * execute @s[scores={…}] ~ ~1.62 ~ …，国际版
@@ -1743,16 +2346,44 @@ object McPlaysoundScan {
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         displayName: String? = null,
     ): Pair<List<ExportFile>, GenerationReceipt> {
-        val base = sanitizeOutputName(outputName, "playsound")
-        val title = listOfNotNull(
-            result.detectedTitle, displayName, result.title,
-        ).firstOrNull { it.isNotBlank() }
-            ?.replace("\n", " ")?.replace("\r", " ")?.trim()
-            ?.ifBlank { null } ?: base
+        val sanitized = sanitizeOutputName(
+            outputName, "playsound",
+        )
         val schedule = scheduleNotes(result)
         val notes = schedule.notes
         require(notes.isNotEmpty()) { "没有可生成的 playsound 音符" }
-        val totalTicks = maxOf(1, notes.maxOf { it.tick })
+        // 时长取 max(摊开后最后音, 原曲时长) 不截尾
+        val spreadEnd = notes.maxOf { it.tick }
+        require(result.durationTicks <= 1_000_000) {
+            "原曲时长 ${result.durationTicks} tick 超过" +
+                "函数包上限 1000000 tick，已拒绝生成。"
+        }
+        val totalTicks = maxOf(
+            1, spreadEnd, result.durationTicks,
+        )
+        // 实际函数名带内容短哈希（同名跨包不并存）
+        val signature = buildString {
+            append(
+                if (syntax == CommandSyntax.INTERNATIONAL) {
+                    "国际新语法"
+                } else {
+                    "网易旧语法"
+                },
+            )
+            append("|").append(totalTicks).append("|")
+            for (note in notes) {
+                append(note.tick).append("|")
+                    .append(note.sound).append("|")
+                    .append(fmtNum(note.volume)).append("|")
+                    .append(fmtNum(note.pitch)).append(";")
+            }
+        }
+        val base = contentBase(sanitized, signature)
+        val title = listOfNotNull(
+            result.detectedTitle, displayName, result.title,
+        ).firstOrNull { it.isNotBlank() }
+            ?.let { displayTitle(it) }
+            ?.ifBlank { null } ?: base
         val endTick = totalTicks + 1
         val bucketCount = endTick / 20 + 1
         val hash = shortHash(base)
@@ -1769,11 +2400,22 @@ object McPlaysoundScan {
             "网易旧语法"
         }
         val generationWarnings = mutableListOf<String>()
-        if (schedule.spreadMoved > 0) {
+        if (schedule.mergedNotes > 0) {
             generationWarnings.add(
-                "同 tick 超过 24 音已顺延摊开不删音" +
-                    "（${schedule.spreadMoved} 音移位），" +
-                    "时长拉长到 $totalTicks tick。",
+                "同 tick 同音合并 ${schedule.mergedNotes} " +
+                    "音（只播一份不叠音）。",
+            )
+        }
+        spreadWarning(
+            schedule.spreadMoved, schedule.spreadMaxShift,
+            notes.size, spreadEnd,
+            result.events.maxOfOrNull { it.tick } ?: 0,
+        )?.let { generationWarnings.add(it) }
+        if (result.durationTicks > spreadEnd) {
+            generationWarnings.add(
+                "原曲时长 ${result.durationTicks} tick " +
+                    "长于最后音 $spreadEnd tick，尾部" +
+                    "静默保留不截尾。",
             )
         }
         val droppedZeroVolume = result.droppedZeroVolume +
@@ -1836,7 +2478,7 @@ object McPlaysoundScan {
         val gate = "@a[scores={$playing=1," +
             "$OWNER_OBJECTIVE=$owner},c=1]"
         val joiners = "@a[scores={$playing=0,$seen=0}]"
-        val tickLines = mutableListOf(
+        val schedLines = mutableListOf(
             "# ${commentSafe(base)} 每 tick 调度" +
                 "（$syntaxLabel，tick.json 注册，勿手动运行）",
             "scoreboard objectives add $clock dummy",
@@ -1892,19 +2534,31 @@ object McPlaysoundScan {
                 "@a[scores={$playing=1," +
                     "$OWNER_OBJECTIVE=$owner,$clock=$lo..$hi}]"
             }
-            tickLines.add(
+            schedLines.add(
                 executeWrap(
                     syntax, selector, atEyeHeight = false,
                     command = "function ${base}_b$b",
                 ),
             )
         }
-        tickLines.add(
+        schedLines.add(
             "scoreboard players set " +
                 "@a[scores={$OWNER_OBJECTIVE=$owner," +
                 "$clock=${endTick + 1}..}] $playing 0",
         )
-        val tickText = tickLines.joinToString("\n") + "\n"
+        val schedText = schedLines.joinToString("\n") + "\n"
+        // 常驻 tick：两行目标初始化 + 单行门控
+        // dispatch，没播时不全量求值上百行调度。
+        val tickText = listOf(
+            "# ${commentSafe(base)} 每 tick 门控" +
+                "（$syntaxLabel，tick.json 注册，勿手动运行）",
+            "scoreboard objectives add $playing dummy",
+            "scoreboard objectives add $OWNER_OBJECTIVE dummy",
+            executeWrap(
+                syntax, gate, atEyeHeight = false,
+                command = "function ${base}_sched",
+            ),
+        ).joinToString("\n") + "\n"
         val notesByBucket = notes.groupBy { it.tick / 20 }
         val bucketTexts = (0 until bucketCount).map { b ->
             val lo = b * 20
@@ -1940,6 +2594,19 @@ object McPlaysoundScan {
                     ),
                 )
             }
+            if (totalTicks / 20 == b &&
+                totalTicks % 20 != 0
+            ) {
+                // 100% 活动栏在 totalTicks，结束语
+                // 在 endTick 错开一 tick 不覆盖。
+                lines.add(
+                    actionbarLine(
+                        syntax, clock, playing, owner,
+                        totalTicks, title, 100, 0,
+                        totalTicks, ended = false,
+                    ),
+                )
+            }
             if (endTick / 20 == b) {
                 lines.add(
                     actionbarLine(
@@ -1968,6 +2635,8 @@ object McPlaysoundScan {
                 startText.toByteArray(Charsets.UTF_8),
             "functions/${base}_tick.mcfunction" to
                 tickText.toByteArray(Charsets.UTF_8),
+            "functions/${base}_sched.mcfunction" to
+                schedText.toByteArray(Charsets.UTF_8),
             "functions/${base}_stop.mcfunction" to
                 stopText.toByteArray(Charsets.UTF_8),
         )
@@ -2139,7 +2808,21 @@ object McPlaysoundScan {
                 !stopText.contains("set @a"),
         ) { "行为包自检失败：stop 不是只停执行者" }
         val tickText = text("functions/${base}_tick.mcfunction")
-        val dispatch = tickText.lines().count {
+        val tickBody = tickText.lines().filter {
+            it.isNotBlank() && !it.startsWith("#")
+        }
+        require(
+            tickBody.size == 3 &&
+                tickBody.last().contains(
+                    "function ${base}_sched",
+                ),
+        ) {
+            "行为包自检失败：tick 不是单行门控 dispatch"
+        }
+        val schedText = text(
+            "functions/${base}_sched.mcfunction",
+        )
+        val dispatch = schedText.lines().count {
             it.contains("function ${base}_b")
         }
         require(dispatch == expectedBuckets) {
@@ -2214,13 +2897,18 @@ object McPlaysoundScan {
     fun songResult(
         title: String,
         events: List<Pair<Int, String>>,
+        originalDurationTicks: Int = 0,
     ): ScanResult = ScanResult(
         saveName = title,
         encryptionState = McSaveEncryptionState.PLAIN,
         commandBlockCount = 0,
         playsoundCount = events.size,
         sequenceCount = 1,
-        durationTicks = events.maxOfOrNull { it.first } ?: 0,
+        // 原曲时长与最后音取大，生成不截尾
+        durationTicks = maxOf(
+            originalDurationTicks,
+            events.maxOfOrNull { it.first } ?: 0,
+        ),
         events = events.mapIndexed { i, (tick, cmd) ->
             val parsed = parsePlaysound(cmd)
             Event(
@@ -2346,14 +3034,16 @@ object McPlaysoundScan {
         syntaxAutoDetect: Boolean = false,
         displayName: String? = null,
     ): InjectFunctionResult {
-        val base = sanitizeOutputName(outputName, "playsound")
-        val packDir = "behavior_packs/mcw_$base/"
         var registration: String? = null
         var neteaseRegistration: String? = null
         var levelDatName: String? = null
         var levelDatRaw: ByteArray? = null
         var dbEncrypted: Boolean? = null
-        var oldPackUuid: String? = null
+        // 同名跨包扫描素材：包目录前缀 -> 函数 stems，
+        // 包 manifest UUID、tick.json 原文。
+        val packStems = HashMap<String, MutableList<String>>()
+        val packUuids = HashMap<String, String>()
+        val packTickJSON = HashMap<String, Pair<String, String>>()
         java.util.zip.ZipInputStream(save.inputStream()).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
@@ -2381,16 +3071,62 @@ object McPlaysoundScan {
                         val data = zip.readBytes()
                         dbEncrypted = SaveCrypto.hasMagic(data)
                     }
-                    name.endsWith(
-                        packDir + "manifest.json",
-                    ) -> {
-                        val text = zip.readBytes()
-                            .toString(Charsets.UTF_8)
-                        oldPackUuid = Regex(
-                            "\"uuid\"\\s*:\\s*\"([0-9a-fA-F-]{36})\"",
-                        ).find(text)?.groupValues?.get(1)
+                    else -> {
+                        val data = zip.readBytes()
+                        val marker = "behavior_packs/"
+                        val at = name.indexOf(marker)
+                        if (at >= 0) {
+                            val relative = name.substring(
+                                at + marker.length,
+                            )
+                            val parts = relative.split("/")
+                            if (parts.size >= 2) {
+                                val packPrefix = name.substring(
+                                    0, at + marker.length,
+                                ) + parts[0] + "/"
+                                if (parts.size == 2 &&
+                                    parts[1] == "manifest.json"
+                                ) {
+                                    Regex(
+                                        "\"uuid\"\\s*:\\s*" +
+                                            "\"([0-9a-fA-F-]{36})\"",
+                                    ).find(
+                                        data.toString(
+                                            Charsets.UTF_8,
+                                        ),
+                                    )?.groupValues?.get(1)
+                                        ?.let {
+                                            packUuids[packPrefix] = it
+                                        }
+                                }
+                                if (parts.size == 3 &&
+                                    parts[1] == "functions"
+                                ) {
+                                    if (parts[2].endsWith(
+                                            ".mcfunction",
+                                        )
+                                    ) {
+                                        packStems.getOrPut(
+                                            packPrefix,
+                                        ) { mutableListOf() }
+                                            .add(
+                                                parts[2].dropLast(
+                                                    ".mcfunction"
+                                                        .length,
+                                                ),
+                                            )
+                                    } else if (
+                                        parts[2] == "tick.json"
+                                    ) {
+                                        packTickJSON[packPrefix] =
+                                            name to data.toString(
+                                                Charsets.UTF_8,
+                                            )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    else -> zip.readBytes()
                 }
                 e = zip.nextEntry
             }
@@ -2457,9 +3193,68 @@ object McPlaysoundScan {
         val patchedLevelDat =
             patchLevelDatCommands(levelDatRaw!!)
         val uuid = receipt.packUuid
-        val removeUuids = setOfNotNull(
-            oldPackUuid,
+        // 实际函数名以回执为准（净化名+内容哈希）
+        val base = receipt.base
+        val packDir = "behavior_packs/mcw_$base/"
+        val sanitized = sanitizedStem(base)
+        // 同名函数跨包处理：工坊旧包整包移除并
+        // 注销，外来包只删同名函数+剪 tick.json，
+        // 防两份 tick.json 同名双跑时钟跳格。
+        val removedPackPrefixes = mutableListOf<String>()
+        val prunedFunctionFiles = HashSet<String>()
+        val prunedTickJSON = HashMap<String, String>()
+        val staleUuids = mutableSetOf<String>()
+        for ((packPrefix, stems) in packStems) {
+            if (packPrefix == worldRoot + packDir) continue
+            val family = stems.filter {
+                isFunctionFamilyStem(it, sanitized)
+            }
+            if (family.isEmpty()) continue
+            val packName = packPrefix.trimEnd('/')
+                .substringAfterLast('/')
+            if (packName.startsWith("mcw_")) {
+                removedPackPrefixes.add(packPrefix)
+                packUuids[packPrefix]?.let {
+                    staleUuids.add(it)
+                }
+                injectWarnings.add(
+                    "已移除存档里同名旧函数包 $packName" +
+                        "（防同名 tick 双跑）",
+                )
+            } else {
+                for (stem in family) {
+                    prunedFunctionFiles.add(
+                        packPrefix + "functions/" + stem +
+                            ".mcfunction",
+                    )
+                }
+                packTickJSON[packPrefix]?.let {
+                    (tickName, tickText) ->
+                    val pruned = prunedTickJSON(
+                        tickText, sanitized,
+                    )
+                    if (pruned != null) {
+                        prunedTickJSON[tickName] = pruned
+                    } else {
+                        injectWarnings.add(
+                            "存档行为包 $packName 的 " +
+                                "tick.json 解析不了，未剪" +
+                                "同名注册，进游戏若双跑" +
+                                "请手动停用该包",
+                        )
+                    }
+                }
+                injectWarnings.add(
+                    "已从存档行为包 $packName 移除同名" +
+                        "函数 ${family.size} 个（其余" +
+                        "内容保留，防同名双跑）",
+                )
+            }
+        }
+        val removeUuids = staleUuids + setOfNotNull(
+            packUuids[worldRoot + packDir],
             stableUUID("header:$base"),
+            stableUUID("header:$sanitized"),
         )
         val regText = mergeRegistration(
             registration, uuid, receipt.packVersion,
@@ -2490,6 +3285,10 @@ object McPlaysoundScan {
                             e.name.startsWith(
                                 worldRoot + packDir,
                             ) ||
+                                removedPackPrefixes.any {
+                                    e.name.startsWith(it)
+                                } ||
+                                e.name in prunedFunctionFiles ||
                                 e.name == worldRoot +
                                 "world_behavior_packs.json" ||
                                 e.name == worldRoot +
@@ -2497,7 +3296,13 @@ object McPlaysoundScan {
                                 "packs.json" ||
                                 e.name == levelDatName
                         if (!skip && !e.isDirectory) {
-                            put(e.name, data)
+                            val pruned = prunedTickJSON[e.name]
+                            put(
+                                e.name,
+                                pruned?.toByteArray(
+                                    Charsets.UTF_8,
+                                ) ?: data,
+                            )
                         }
                         e = zin.nextEntry
                     }
@@ -3254,6 +4059,71 @@ object McPlaysoundScanSelfCheck {
                     clockResult.detectedTitle
             }
             passed.add("时钟统一基准+识别曲名")
+
+            // 解析脆弱面：选择器含空格、混合坐标、
+            // 带引号大写声音名、§ 曲名、时长不截尾
+            val fragile = McPlaysoundScan.songResult(
+                "§c长§k曲名\n第二行",
+                listOf(
+                    0 to "execute @a[scores={tick=0}, " +
+                        "name=\"a b\"] ~ ~ ~ playsound " +
+                        "\"NOTE.Harp\" @a[scores={tick=0}, " +
+                        "name=\"a b\"] ~ 64 ~ 0.8 1.5",
+                    20 to "playsound note.bell @s " +
+                        "100 ~ 200 1 0.5",
+                ),
+                originalDurationTicks = 100,
+            )
+            val (fragileFiles, fragileReceipt) =
+                McPlaysoundScan.makeExportFilesWithReceipt(
+                    fragile, "fragile",
+                )
+            expect(fragileReceipt.noteCount == 2) {
+                "脆弱解析应生成 2 音，实际 " +
+                    fragileReceipt.noteCount
+            }
+            expect(fragileReceipt.totalTicks == 100) {
+                "原曲时长不截尾应 100，实际 " +
+                    fragileReceipt.totalTicks
+            }
+            expect(
+                McPlaysoundScan.previewBase(
+                    fragile, "fragile",
+                ) == fragileReceipt.base,
+            ) { "预览函数名应与回执一致" }
+            expect(
+                fragileReceipt.base.startsWith("fragile_") &&
+                    fragileReceipt.base.length == 14,
+            ) { "函数名应带内容哈希：${fragileReceipt.base}" }
+            val fragilePack = buildString {
+                java.util.zip.ZipInputStream(
+                    fragileFiles[0].bytes.inputStream(),
+                ).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        append(
+                            zip.readBytes()
+                                .toString(Charsets.UTF_8),
+                        )
+                        entry = zip.nextEntry
+                    }
+                }
+            }
+            expect(
+                fragilePack.contains("note.harp @s") &&
+                    !fragilePack.contains("§") &&
+                    fragilePack.contains(
+                        "function ${fragileReceipt.base}_sched",
+                    ),
+            ) { "声音小写/曲名剥§/tick门控不对" }
+            expect(
+                McPlaysoundScan.isFunctionFamilyStem(
+                    "song_abc123_tick", "song",
+                ) && !McPlaysoundScan.isFunctionFamilyStem(
+                    "song2_tick", "song",
+                ),
+            ) { "函数族判定不对" }
+            passed.add("解析脆弱面/时长/门控/函数族")
 
             return "McPlaysoundScanSelfCheck 通过：" +
                 passed.joinToString("、")

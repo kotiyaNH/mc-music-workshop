@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - UI2 曲库（全重写，路3-乙）
 //
@@ -149,9 +150,6 @@ struct UI2ExploreView: View {
     /// 最近打开的歌单：返回时其卡 zIndex 最高，
     /// 共享封面/标题缩回途中不被邻卡盖住。
     @State private var lastPlaylistID: String?
-    /// 形态切换方向（单曲<歌单<专辑序向）：内容
-    /// 按方向滑入滑出，空间连续不原地淡入。
-    @State private var collectionForward = true
 
     /// 筛选与排序/视图同口径落盘（旧版 @State，
     /// 切页/重启即回全部，与搜索页筛选保留不一致）
@@ -186,6 +184,8 @@ struct UI2ExploreView: View {
     @State private var palettes: [String: CoverPalette] = [:]
     @State private var paletteBox = UI2PaletteBox()
     @State private var showFeatures = false
+    /// 左上朴素菜单钮的确认框（替代 Menu，见 menuCircle）
+    @State private var showTopMenu = false
     /// 更换封面入口目标（长按/··· 菜单触发）
     @State private var coverTarget: UI2CoverEntryTarget?
     /// 封面保存后递增：CoverArtView equatable
@@ -379,18 +379,12 @@ struct UI2ExploreView: View {
     /// 自带上下 inset，首末行可滚出栏外。
     var body: some View {
         ZStack(alignment: .top) {
+            // 分段切换瞬时换内容：撤 gradientBlurSlide
+            // 转场+动画（核弹轮，顶栏点不动四轮未愈，
+            // 转场副本/动画事务整类排除；切没切一眼
+            // 可见，不靠滑动动画证明）。
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.gradientBlurSlide(
-                    forward: collectionForward))
-                .animation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    UI2Motion.pageCurve),
-                    value: collectionRaw)
-                .animation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    UI2Motion.pageCurve),
-                    value: viewModeRaw)
             // 顶栏/头像行下渐变模糊：内容滑入 overlay
             // 区先化开，不锐利透字（50清单#1）
             // 色雾铺满到状态栏：旧版只在安全区内，
@@ -527,10 +521,13 @@ extension UI2ExploreView {
         // （27.8.2 截图实证：选中歌单切不走）。
         // 两侧圆钮等宽（48/横 41），单层排布
         // 分段天然真居中，且上方再无任何覆盖层。
-        // 27.8.5：拆 GlassEffectContainer——三路审计
-        // 唯一剩余差异：工坊/搜索顶栏裸 HStack 能点，
-        // 曲库整条包容器（含 Spacer 间隔三块玻璃+Menu）
-        // 真机仍点不动。裸 HStack 与工坊逐字同构。
+        // 27.8.5 拆 GlassEffectContainer 后真机仍点不动，
+        // 第五轮核弹：分段/左右钮全改朴素结构
+        // （HStack+Text/Image+onTapGesture+
+        // contentShape(Rectangle) 全段命中+震动），
+        // 无玻璃/胶囊命中形/ matchedGeometry/动画/
+        // Menu/ButtonStyle 依赖。点中必震：震了没切
+        // 是状态问题，没震是命中没到，一测分清。
         HStack(spacing: 0) {
             menuCircle
             Spacer(minLength: 0)
@@ -543,100 +540,101 @@ extension UI2ExploreView {
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
             landscape: isLandscape))
+        .confirmationDialog("排序与视图",
+                            isPresented: $showTopMenu,
+                            titleVisibility: .visible) {
+            ForEach(UI2ExploreSort.allCases) { item in
+                Button((sort == item ? "✓ " : "")
+                       + "排序：" + item.label) {
+                    sortRaw = item.rawValue
+                }
+            }
+            Button("歌单 · 工具") { showFeatures = true }
+            Button(timbreLabel) { tapTimbre() }
+            Button(viewMode == .gallery
+                   ? "列表视图" : "画廊视图") {
+                viewModeRaw = (viewMode == .gallery
+                               ? UI2ExploreViewMode.list
+                               : UI2ExploreViewMode.gallery)
+                    .rawValue
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    /// 顶栏点按震动：命中即震（含点已选中段），
+    /// 真机一测分清「没点中」还是「点了没切」。
+    private func topBarHaptic() {
+        UIImpactFeedbackGenerator(style: .light)
+            .impactOccurred()
+    }
+
+    /// 朴素圆钮面：深色实心圆+白图标，整钮
+    /// Rectangle 命中（横屏命中面扩到 44），
+    /// 无玻璃/Button/ButtonStyle。
+    private func plainTopCircle(
+        _ icon: String, label: String,
+        action: @escaping () -> Void) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: isLandscape ? 15 : 17,
+                          weight: .semibold))
+            .foregroundStyle(Color.white)
+            .frame(width: max(chromeButtonSize, 44),
+                   height: max(chromeButtonSize, 44))
+            .background {
+                Circle()
+                    .fill(Color.black.opacity(0.72))
+                    .frame(width: chromeButtonSize,
+                           height: chromeButtonSize)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                topBarHaptic()
+                action()
+            }
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
     }
 
     /// 右圆钮：隐藏顶栏/头像/转盘进沉浸大卡，
     /// 隐藏后顶部小胶囊恢复（不靠手势猜）。
     private var hideChromeButton: some View {
-        Button {
+        plainTopCircle(
+            chromeHidden ? "chevron.down" : "chevron.up",
+            label: chromeHidden ? "显示转盘" : "隐藏转盘") {
             chromeHidden.toggle()
-        } label: {
-            Image(systemName: chromeHidden
-                  ? "chevron.down" : "chevron.up")
-                .font(.system(size: isLandscape ? 15 : 17,
-                              weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: chromeButtonSize,
-                       height: chromeButtonSize)
-                .liquidGlassSurface(in: Circle(),
-                                    interactive: true,
-                                    clear: true)
-                .contentShape(Circle())
-                // 横屏圆钮 41，命中扩到 45≥44
-                .expandedTouchTarget(
-                    horizontal: isLandscape ? 2 : 0,
-                    vertical: isLandscape ? 2 : 0)
         }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(chromeHidden ? "显示转盘" : "隐藏转盘")
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具菜单。
     private var menuCircle: some View {
-        Menu {
-            Picker("排序", selection: Binding(
-                get: { sort },
-                set: { sortRaw = $0.rawValue })) {
-                ForEach(UI2ExploreSort.allCases) { item in
-                    Text(item.label).tag(item)
-                }
-            }
-            Divider()
-            Button {
-                showFeatures = true
-            } label: {
-                Label("歌单 · 工具", systemImage: "music.note.list")
-            }
-            Button { tapTimbre() } label: {
-                Label(timbreLabel, systemImage: "headphones")
-            }
-            Button {
-                viewModeRaw = (viewMode == .gallery
-                               ? UI2ExploreViewMode.list
-                               : UI2ExploreViewMode.gallery).rawValue
-            } label: {
-                Label(viewMode == .gallery ? "列表视图" : "画廊视图",
-                      systemImage: viewMode == .gallery
-                          ? "list.bullet" : "rectangle.stack")
-            }
-        } label: {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: isLandscape ? 17 : 20,
-                              weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: chromeButtonSize,
-                       height: chromeButtonSize)
-                .liquidGlassSurface(in: Circle(),
-                                    interactive: true,
-                                    clear: true)
-                .contentShape(Circle())
-                .expandedTouchTarget(
-                    horizontal: isLandscape ? 2 : 0,
-                    vertical: isLandscape ? 2 : 0)
+        // 朴素钮+确认框替代 Menu：Menu 的呈现/命中
+        // 整类排除（核弹轮），功能项一项不少
+        // （排序三档/歌单工具/音色/视图，见 topBar
+        // confirmationDialog）。
+        plainTopCircle(
+            "line.3.horizontal",
+            label: "排序与视图，当前\(sort.label)") {
+            showTopMenu = true
         }
-        .accessibilityLabel("排序与视图，当前\(sort.label)")
     }
 
-    /// 单曲/歌单/专辑玻璃三段恒显（真机要求：
+    /// 单曲/歌单/专辑朴素三段恒显（真机要求：
     /// 上面那个一直有）：任何形态下单曲都在，
     /// 不再切到歌单就把单曲藏进菜单。段宽恒定
-    /// 不跳变，选中深色实心胶囊液态滑动。
+    /// 不跳变，选中白高亮（核弹轮，见下）。
     private var segmentModes: [UI2CollectionMode] {
         UI2CollectionMode.allCases
     }
 
-    /// 分段选择桥接：共享 FloatingTopSegmented
-    /// （工坊/搜索同款已验证能点），set 时定方向、
-    /// 清歌单选中，再写唯一状态源 collectionRaw。
+    /// 分段选择桥接：set 时清歌单选中，再写
+    /// 唯一状态源 collectionRaw（朴素分段
+    /// onTapGesture 直接写此桥，瞬时切换）。
     private var collectionBinding: Binding<UI2CollectionMode> {
         Binding(
             get: { collectionMode },
             set: { mode in
-                let modes = UI2CollectionMode.allCases
-                collectionForward =
-                    (modes.firstIndex(of: mode) ?? 0)
-                    >= (modes.firstIndex(
-                        of: collectionMode) ?? 0)
                 if mode != .playlists {
                     selectedPlaylistID = nil
                 }
@@ -644,13 +642,56 @@ extension UI2ExploreView {
             })
     }
 
+    /// 朴素三段（核弹轮）：HStack+Text+
+    /// onTapGesture，整段 Rectangle 命中
+    /// （64×48/横 54×40），深色底+选中白高亮
+    /// 黑字，无玻璃/胶囊命中形/滑块动画。
     private var collectionSegment: some View {
-        FloatingTopSegmented(
-            options: segmentModes.map {
-                (value: $0, title: $0.label)
-            },
-            selection: collectionBinding,
-            landscape: isLandscape)
+        HStack(spacing: 2) {
+            ForEach(segmentModes, id: \.self) { mode in
+                Text(mode.label)
+                    .font(.system(
+                        size: isLandscape ? 14 : 16,
+                        weight: collectionMode == mode
+                            ? .bold : .semibold))
+                    .foregroundStyle(
+                        collectionMode == mode
+                            ? Color.black
+                            : Color.white.opacity(0.78))
+                    .lineLimit(1)
+                    .frame(
+                        width: DesignTokens.scaled(
+                            64, landscape: isLandscape),
+                        height: isLandscape ? 40 : 48)
+                    .background {
+                        if collectionMode == mode {
+                            RoundedRectangle(
+                                cornerRadius: 24,
+                                style: .continuous)
+                                .fill(Color.white)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        topBarHaptic()
+                        collectionBinding.wrappedValue = mode
+                    }
+                    .accessibilityLabel(mode.label)
+                    .accessibilityAddTraits(
+                        collectionMode == mode
+                            ? AccessibilityTraits(
+                                [.isButton, .isSelected])
+                            : .isButton)
+                    .accessibilityAction {
+                        collectionBinding.wrappedValue = mode
+                    }
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 28,
+                             style: .continuous)
+                .fill(Color.black.opacity(0.72)))
     }
 
     private var timbreLabel: String {
@@ -1253,6 +1294,9 @@ extension UI2ExploreView {
     private func playOrToggle(_ track: CoreTrack,
                               queue: [CoreTrack]) {
         if engine.currentTrack?.id == track.id {
+            // 接管本表面队列再 toggle：下一首按
+            // 所见列表走，不回退旧表面队列
+            engine.adoptQueue(queue)
             engine.togglePlay()
         } else {
             engine.playFromLibrary(
@@ -1816,7 +1860,22 @@ extension UI2ExploreView {
 
     @ViewBuilder
     private var albumGrid: some View {
-        if filtered.isEmpty {
+        if library.tracks.isEmpty {
+            // 专辑空态明示：旧版落筛选空文案
+            // （「这个状态下没有曲目/换个导出状态」），
+            // 切到专辑像没反应/看不懂。
+            emptyCard(icon: "square.stack",
+                      title: library.isLoading
+                          ? "正在加载曲库" : "专辑是空的",
+                      message: library.isLoading
+                          ? "正在扫描已导入的曲目"
+                          : "导入 MIDI 后，专辑会出现在这里",
+                      actionTitle: library.isLoading
+                          || onImport == nil
+                          ? nil : "导入 MIDI",
+                      loading: library.isLoading,
+                      action: { onImport?() })
+        } else if filtered.isEmpty {
             emptyCard(icon: emptyIcon, title: emptyTitle,
                       message: emptyMessage,
                       actionTitle: "看全部曲目") {
@@ -1990,20 +2049,36 @@ extension UI2ExploreView {
         GeometryReader { geo in
             let layout = gridLayout(width: geo.size.width)
             ScrollView {
-                LazyVGrid(columns: layout.columns, spacing: 16) {
-                    ForEach(Array(UI2SmartList.allCases
-                        .enumerated()), id: \.element.id) {
-                        index, smart in
-                        smartCard(smart, seed: index,
-                                  width: layout.cardWidth)
+                VStack(spacing: 16) {
+                    if playlistStore.playlists.isEmpty {
+                        // 无自建歌单明示：旧版只剩智能卡+
+                        // 新建卡，切到歌单易误认没切/没歌单。
+                        Text("还没有自己的歌单，点下方"
+                             + "「新建歌单」创建；"
+                             + "下面是智能列表。")
+                            .font(.system(size: 13))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
                     }
-                    ForEach(Array(playlistStore.playlists
-                        .enumerated()), id: \.element.id) {
-                        index, playlist in
-                        playlistCard(playlist, seed: index + 5,
-                                     width: layout.cardWidth)
+                    LazyVGrid(columns: layout.columns,
+                              spacing: 16) {
+                        ForEach(Array(UI2SmartList.allCases
+                            .enumerated()), id: \.element.id) {
+                            index, smart in
+                            smartCard(smart, seed: index,
+                                      width: layout.cardWidth)
+                        }
+                        ForEach(Array(playlistStore.playlists
+                            .enumerated()), id: \.element.id) {
+                            index, playlist in
+                            playlistCard(
+                                playlist, seed: index + 5,
+                                width: layout.cardWidth)
+                        }
+                        newPlaylistCard(width: layout.cardWidth)
                     }
-                    newPlaylistCard(width: layout.cardWidth)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, DesignTokens.margin)
@@ -2756,7 +2831,13 @@ extension UI2ExploreView {
                 let currentInQueue = engine.currentTrack.map {
                     current in queue.contains { $0.id == current.id }
                 } ?? false
-                if !currentInQueue, let pick = queue.randomElement() {
+                if currentInQueue {
+                    // 当前曲在本队内：接管目标队列
+                    // （不打断播放），后续随机抽曲按
+                    // 本队走；旧版只切模式不换队列，
+                    // 下一首仍从旧表面队列抽。
+                    engine.adoptQueue(queue)
+                } else if let pick = queue.randomElement() {
                     engine.playFromLibrary(
                         pick, queue: queue,
                         resumePosition:

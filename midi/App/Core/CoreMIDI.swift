@@ -936,7 +936,7 @@ struct CoreParsedMIDI {
     struct CoreRenderOptions {
         var mutedChannels: Set<Int> = []
         var transpose: Int = 0            // 半音，鼓通道不移
-        var channelVolumes: [Int: Float] = [:]  // 0...1 覆盖 CC7
+        var channelVolumes: [Int: Float] = [:]  // 0...1 用户音量乘子（乘原 CC7）
         var channelPans: [Int: Float] = [:]     // -1...1 覆盖 CC10
         var masterVolume: Float = 1
         var startSeconds: Double = 0      // 从此切并 chase
@@ -1058,10 +1058,18 @@ struct CoreParsedMIDI {
             emit(0, [0xC0 | byte,
                      UInt8(clamping: chase.programs[ch]
                            ?? info.program)])
-            let volume = options.channelVolumes[ch].map {
-                Int(min(1, max(0, $0)) * 127)
-            } ?? cc[7] ?? 100
+            // 用户通道音量是乘子不是覆盖值：与
+            // 音符盒（CC7×CC11×用户×主音量）及
+            // 安卓 scaledVolumeValue 同口径。旧版
+            // SF2 用用户值直接覆盖 CC7，原曲 CC7
+            // 低的通道一碰滑杆就跳到近满音量、
+            // 且后续 CC7 自动化被吞，双模式响度
+            // 完全对不上。
+            let userVolume = Double(
+                min(1, max(0, options.channelVolumes[ch] ?? 1)))
+            let volume = cc[7] ?? 100
             let scaledVolume = Int(Double(volume)
+                * userVolume
                 * Double(min(1, max(0, options.masterVolume))))
             emit(0, [0xB0 | byte, 7,
                      UInt8(clamping: scaledVolume)])
@@ -1181,15 +1189,16 @@ struct CoreParsedMIDI {
                 continue
             }
             var d1 = event.data1
-            // 切点后 CC7/CC10 已被覆盖值接管，跳过原事件防打架
+            // 切点后 CC10 已被覆盖值接管跳过原事件；
+            // CC7 按用户乘子×主音量缩放后仍跟随
+            // 原曲线（同音符盒/安卓），不吞自动化
             if event.kind == 0xB0 {
                 if d1 == 7, options.channelVolumes[event.channel] != nil
                     || options.masterVolume != 1 {
-                    // 主音量缩放仍需跟随原 CC7 曲线
-                    if options.channelVolumes[event.channel] != nil {
-                        continue
-                    }
+                    let userVolume = Double(min(1, max(0,
+                        options.channelVolumes[event.channel] ?? 1)))
                     let scaled = Int(Double(event.data2)
+                        * userVolume
                         * Double(min(1, max(0, options.masterVolume))))
                     emit3(nextEventTick, event.status, d1,
                           UInt8(clamping: scaled))

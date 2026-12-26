@@ -719,11 +719,23 @@ struct UI2FeaturesView: View {
 
     private func playQueue(_ queue: [CoreTrack],
                            start: CoreTrack) {
-        guard !queue.isEmpty,
-              let index = queue.firstIndex(where: { $0.id == start.id })
+        guard queue.contains(where: { $0.id == start.id })
         else { return }
-        player.setQueue(queue, startAt: index, autoplay: true)
-        library.recordPlayed(start)
+        // 全入口统一：当前曲接管队列+toggle，
+        // 别的曲单 load 带断点 resume。旧版
+        // setQueue 从头重载绕过 resume、当前曲
+        // 也重播，且点按即 recordPlayed——解析
+        // 失败的曲也被记进最近播放。最近播放
+        // 只由真起播回调 onTrackStarted 记。
+        if player.currentTrack?.id == start.id {
+            player.adoptQueue(queue)
+            player.togglePlay()
+        } else {
+            player.playFromLibrary(
+                start, queue: queue,
+                resumePosition:
+                    library.resumePosition(for: start))
+        }
     }
 
     // MARK: 歌单
@@ -2250,10 +2262,19 @@ struct UI2RecommendView: View {
 
     private func play(_ track: CoreTrack) {
         let queue = items.map(\.track)
-        guard let index = queue.firstIndex(
-            where: { $0.id == track.id }) else { return }
-        player.setQueue(queue, startAt: index, autoplay: true)
-        library.recordPlayed(track)
+        guard queue.contains(where: { $0.id == track.id })
+        else { return }
+        // 同歌单入口统一口径：当前曲接管+toggle，
+        // 别的曲带 resume 单 load，不预记最近播放
+        if player.currentTrack?.id == track.id {
+            player.adoptQueue(queue)
+            player.togglePlay()
+        } else {
+            player.playFromLibrary(
+                track, queue: queue,
+                resumePosition:
+                    library.resumePosition(for: track))
+        }
     }
 
     private func row(_ item: UI2Recommendation) -> some View {

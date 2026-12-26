@@ -382,24 +382,18 @@ final class WCMcFolderStore: ObservableObject {
             .hasSuffix(".mcworld") == true) ? "mcworld" : "zip"
         Task.detached(priority: .userInitiated) {
             let result = Result { () -> (URL, String) in
-                // 回执/包目录/包内函数名同源：与
-                // makeExportFiles 内净化口径一致
-                // （fallback playsound），中文/空
-                // 输出名回执也写包里真名。
-                let base = mcWorkshopFunctionName(
-                    outputName: name)
-                // 生成报告为音数/函数名唯一口径，
-                // 回读对账按报告核对，不拿扫描数冒充；
-                // 核心生成后已自检，注入后再回读对账
+                // 生成报告为音数/函数名唯一口径
+                // （净化名+内容哈希），回执/包目录/
+                // 包内函数名全以报告为准。
                 let (files, report) = try WCMcFolder
                     .makeExportFilesWithReport(
                         result: scanResult, outputName: name,
                         displayName: disp, syntax: syntax)
-                guard report.functionName == base,
-                      report.syntax == syntax else {
-                    throw WCError("函数名口径不一致，"
+                guard report.syntax == syntax else {
+                    throw WCError("生成语法口径不一致，"
                         + "已取消注入。")
                 }
+                let base = report.functionName
                 guard let pack = files.first(where: {
                     $0.fileName.hasSuffix(".mcpack") })
                 else { throw WCError("行为包生成失败") }
@@ -438,6 +432,82 @@ final class WCMcFolderStore: ObservableObject {
                     staleUUIDs.insert(oldUUID)
                 }
                 try? fm.removeItem(at: packDir)
+                // 同名函数跨包扫描（副本内）：工坊旧包
+                // 整包移除并注销，外来包只删同名函数
+                // + 剪 tick.json，防同名 tick 双跑。
+                var conflictNotes: [String] = []
+                let sanitized = WCMcFolder.sanitizedStem(
+                    ofBase: base)
+                let packsDir = copy.appendingPathComponent(
+                    "behavior_packs", isDirectory: true)
+                let packDirs = (try? fm.contentsOfDirectory(
+                    at: packsDir,
+                    includingPropertiesForKeys: nil)) ?? []
+                for dir in packDirs
+                where dir.lastPathComponent != "mcw_\(base)" {
+                    let fnDir = dir.appendingPathComponent(
+                        "functions", isDirectory: true)
+                    let fnFiles = (try? fm
+                        .contentsOfDirectory(
+                            at: fnDir,
+                            includingPropertiesForKeys: nil))
+                        ?? []
+                    let family = fnFiles.filter {
+                        $0.pathExtension == "mcfunction"
+                            && WCMcFolder
+                                .isFunctionFamilyStem(
+                                    $0.deletingPathExtension()
+                                        .lastPathComponent,
+                                    sanitized: sanitized)
+                    }
+                    guard !family.isEmpty else { continue }
+                    if dir.lastPathComponent
+                        .hasPrefix("mcw_") {
+                        if let data = try? Data(contentsOf:
+                                dir.appendingPathComponent(
+                                    "manifest.json")),
+                           let obj = try? JSONSerialization
+                               .jsonObject(with: data)
+                               as? [String: Any],
+                           let header = obj["header"]
+                               as? [String: Any],
+                           let uuid = header["uuid"]
+                               as? String {
+                            staleUUIDs.insert(uuid)
+                        }
+                        try? fm.removeItem(at: dir)
+                        conflictNotes.append(
+                            "已移除同名旧函数包 "
+                            + dir.lastPathComponent)
+                    } else {
+                        for file in family {
+                            try? fm.removeItem(at: file)
+                        }
+                        let tickURL = fnDir
+                            .appendingPathComponent(
+                                "tick.json")
+                        if let data = try? Data(
+                                contentsOf: tickURL) {
+                            if let pruned = WCMcFolder
+                                .prunedTickJSON(
+                                    data,
+                                    sanitized: sanitized) {
+                                try? pruned.write(to: tickURL)
+                            } else {
+                                conflictNotes.append(
+                                    "行为包 "
+                                    + dir.lastPathComponent
+                                    + " 的 tick.json 解析"
+                                    + "不了，未剪同名注册")
+                            }
+                        }
+                        conflictNotes.append(
+                            "已从行为包 "
+                            + dir.lastPathComponent
+                            + " 移除同名函数 "
+                            + "\(family.count) 个")
+                    }
+                }
                 // 一步注入补 level.dat 命令开关：复用
                 // 核心 patchedLevelDatData（缺失补写
                 // 模板、缺字段也写、嵌套 gamerule
@@ -583,7 +653,8 @@ final class WCMcFolderStore: ObservableObject {
                     + "（扫描 \(report.scannedNoteCount) 音，"
                     + "时长 \(report.durationTicks) tick）；"
                     + levelNote + "；"
-                    + report.warnings.joined(separator: "；")
+                    + (conflictNotes + report.warnings)
+                        .joined(separator: "；")
                 return (dest, "\(base)|\(grownKB)|\(receipt)")
             }
             await MainActor.run { [weak self] in
@@ -777,15 +848,15 @@ final class WCMcFolderStore: ObservableObject {
                 // （validateGeneratedPack），不过
                 // 不分享；旧版对压缩字节找子串 +
                 // 找已不存在的 #play 开关，恒误报。
-                let base = mcWorkshopFunctionName(
-                    outputName: name)
+                let base = report.functionName
                 var problems: [String] = []
                 var actualSoundCount = 0
                 if let packURL = urls.first(where: {
                     $0.pathExtension == "mcpack"
                 }) {
                     let verdict = Self.validateGeneratedPack(
-                        packURL: packURL, outputName: name,
+                        packURL: packURL,
+                        expectedFunction: base,
                         scannedSoundCount: scanResult
                             .playsoundCount,
                         expectedSoundCount: report
@@ -793,10 +864,6 @@ final class WCMcFolderStore: ObservableObject {
                         syntax: syntax,
                         expectedUUID: report.packUUID,
                         expectedVersion: report.packVersion)
-                    if report.functionName != base {
-                        problems.append("报告函数名与界面"
-                            + "显示的 \(base) 对不上")
-                    }
                     // 核心自检核对落盘包（实际音数/
                     // 桶/tick.json/注册/函数名）
                     do {
@@ -1094,15 +1161,14 @@ final class WCMcFolderStore: ObservableObject {
     /// 不超过识别总数——只播主序列只会更少）。
     /// 返回人话问题清单，空 = 通过；附实际音数。
     nonisolated static func validateGeneratedPack(
-        packURL: URL, outputName: String,
+        packURL: URL, expectedFunction: String,
         scannedSoundCount: Int,
         expectedSoundCount: Int? = nil,
         syntax: WCCommandSyntax = .netease,
         expectedUUID: String? = nil,
         expectedVersion: [Int]? = nil)
         -> (problems: [String], actualSoundCount: Int) {
-        let base = mcWorkshopFunctionName(
-            outputName: outputName)
+        let base = expectedFunction
         var problems: [String] = []
         let nameLegal = !base.isEmpty
             && base.unicodeScalars.allSatisfy {
@@ -1130,6 +1196,7 @@ final class WCMcFolderStore: ObservableObject {
         for needed in ["manifest.json",
                        "functions/\(base).mcfunction",
                        "functions/\(base)_tick.mcfunction",
+                       "functions/\(base)_sched.mcfunction",
                        "functions/\(base)_stop.mcfunction",
                        "functions/tick.json"]
         where !names.contains(needed) {
@@ -1533,8 +1600,13 @@ struct WCMcFolderSection: View {
     /// 显示，改名后文件名/函数名/指令实时随改；
     /// 生成后自检结果同区显示。
     private var outputNameAndCommand: some View {
-        let base = mcWorkshopFunctionName(
+        // 实际函数名=净化名+内容哈希，以生成
+        // 预览报告为准；预览未就绪先显示净化名
+        // 并在文案里明说带哈希后缀。
+        let sanitized = mcWorkshopFunctionName(
             outputName: store.outputName)
+        let base = store.generationPreview?
+            .functionName ?? sanitized
         let playCommand = "/function \(base)"
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
@@ -1622,8 +1694,8 @@ struct WCMcFolderSection: View {
                     .foregroundStyle(.white.opacity(0.65))
                 Text("将生成 \(base).mcpack 行为包"
                     + "（含函数与调度）与节拍表。"
-                    + "函数名只用小写字母/数字/"
-                    + "下划线，中文名自动换安全名。")
+                    + "函数名带内容哈希后缀防同名"
+                    + "跨包双跑，中文名自动换安全名。")
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(2)
@@ -1631,9 +1703,13 @@ struct WCMcFolderSection: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let existing = store.scanResult?
                     .existingFunctionNames,
-                   existing.contains(base) {
-                    Text("冲突：存档里已有同名函数 \(base)，"
-                        + "生成会覆盖它。换个输出名称可避开。")
+                   existing.contains(where: {
+                       WCMcFolder.isFunctionFamilyStem(
+                           $0, sanitized: sanitized)
+                   }) {
+                    Text("存档里已有同名/旧版函数，注入时"
+                        + "会自动移除旧包防双跑；只生成"
+                        + "行为包手动导入时请先停用旧包。")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.orange)
                 } else if store.scanResult != nil {

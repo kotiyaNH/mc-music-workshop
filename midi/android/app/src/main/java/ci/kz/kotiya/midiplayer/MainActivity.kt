@@ -434,9 +434,8 @@ private fun McApp(
 
     fun playTrack(track: CoreTrack) {
         ensureNotificationPermission()
-        if (state.currentTrack?.id != track.id) {
-            library.recordPlayed(track.id)
-        }
+        // 不预记最近播放（失败曲不进最近，核心
+        // 解析成功时统一记）
         CorePlayer.playFromLibrary(
             track, tracks,
             resumePosition = library.resumePosition(
@@ -1065,6 +1064,8 @@ private fun McApp(
         } ?: "MC音乐工坊",
         accent = coverPalette.accentColor,
         isPlaying = state.isPlaying,
+        isPreparing = state.currentTrack != null &&
+            (state.isPreparing || state.soundFontLoading),
         progress = if (state.duration > 0) {
             (position / state.duration).toFloat().coerceIn(0f, 1f)
         } else {

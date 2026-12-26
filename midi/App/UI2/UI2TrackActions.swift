@@ -264,6 +264,10 @@ struct UI2TrackMenuItems: View {
     var body: some View {
         Button {
             if isCurrent {
+                // 菜单播当前曲：接管菜单队列+toggle，
+                // 不整曲重载、下一首不回退旧队列
+                engine.adoptQueue(queue.isEmpty
+                                  ? library.tracks : queue)
                 engine.togglePlay()
             } else {
                 engine.playFromLibrary(
@@ -389,6 +393,7 @@ struct UI2PlaylistMenuItems: View {
         Button {
             if let first = tracks.first {
                 if firstIsCurrent {
+                    engine.adoptQueue(tracks)
                     engine.togglePlay()
                 } else {
                     engine.playFromLibrary(

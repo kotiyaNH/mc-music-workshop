@@ -410,18 +410,32 @@ enum WCEngine {
         let functionTicks = functionEnergy
             .filter { isLive($0.value) }
             .map(\.key.tick).sorted()
-        // 24/tick 摊开时长模拟（与 spreadTicks
-        // 同式，不抛错：超上限时长原样报，生成
-        // 时再明示拒绝）。
-        var perTick: [Int: Int] = [:]
-        var duration = 0
+        // 24/tick 摊开时长模拟（与
+        // spreadTicksPrioritized 同式：每 tick
+        // 头 24 音钉原位、超限顺延最早空位，
+        // 时长只由每 tick 音数决定与优先级无关；
+        // 不抛错，超上限原样报，生成时再拒绝）。
+        var occupancy: [Int: Int] = [:]
+        var overflow: [Int] = []
         for tick in functionTicks {
-            var t = max(0, tick)
-            while perTick[t, default: 0]
+            let t = max(0, tick)
+            if occupancy[t, default: 0]
+                < WCMcFolder.maxNotesPerTick {
+                occupancy[t, default: 0] += 1
+            } else {
+                overflow.append(t)
+            }
+        }
+        var duration = functionTicks.max() ?? 0
+        var pointer = 0
+        for tick in overflow {
+            var t = max(pointer, tick + 1)
+            while occupancy[t, default: 0]
                     >= WCMcFolder.maxNotesPerTick {
                 t += 1
             }
-            perTick[t, default: 0] += 1
+            occupancy[t, default: 0] += 1
+            pointer = t
             duration = max(duration, t)
         }
         return (live, functionTicks.count, duration)

@@ -494,13 +494,23 @@ final class UIState: ObservableObject {
 }
 
 
-/// 应用版本：读包内 MARKETING_VERSION，界面不再硬编码版本号
+/// 应用版本：读包内 MARKETING_VERSION + 构建号
+/// （CFBundleVersion），界面不再硬编码版本号
 /// （主线涨版只改 project.yml，关于/设置自动跟随）。
+/// 构建号必须显：同营销版多包（27.8.5 多次私发）
+/// 只显 v27.8.5 分不清装的是哪包（安卓关于页
+/// 早已显「版本 x（构建 n）」，iOS 对齐）。
 enum AppInfo {
     static var version: String {
         let v = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return v.map { "v\($0)" } ?? ""
+        let build = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleVersion") as? String
+        guard let v else { return "" }
+        guard let build, !build.isEmpty else {
+            return "v\(v)"
+        }
+        return "v\(v)（构建 \(build)）"
     }
 }
 

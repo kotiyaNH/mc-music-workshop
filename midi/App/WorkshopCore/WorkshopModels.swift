@@ -342,8 +342,9 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
         case .mcworld: return "\(base)-\(syntax.label).mcworld"
         case .functionPack:
-            // 包名=函数名（唯一口径，纯中文退
-            // playsound_<hash>，与生成/回执一致）
+            // 包文件名是净化名（纯中文退
+            // playsound_<hash>）；实际函数名再带
+            // 内容哈希，以生成回执为准。
             return WCMcFolder.functionName(outputName: base)
                 + ".mcpack"
         case .injectFunctionSave:

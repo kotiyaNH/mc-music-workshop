@@ -1350,8 +1350,9 @@ enum UI2CoverEntryTarget: Identifiable {
 
     /// E 线实际 API：CoverTarget.track(fingerprint:)/
     /// playlist(id:)/album(key:) + CoverPickerView。
-    /// 单曲 id 必须是内容指纹（入口处用
-    /// ui2CoverFingerprint(track) 解析），
+    /// 单曲 id 必须是内容指纹（入口处后台用
+    /// MidiCoverArtEngine.coverFingerprint 解析，
+    /// 整文件 SHA256 不许主线程同步算），
     /// 否则选择与 CoverArtView 显示对不上。
     var pickerTarget: CoverTarget {
         switch self {
@@ -1390,11 +1391,4 @@ extension View {
                 onChange: { _ in onSaved() })
         }
     }
-}
-
-/// 单曲封面指纹：与 MidiCoverArtEngine 同口径
-/// （fingerprintKey 解析出的内容指纹）。
-func ui2CoverFingerprint(_ track: CoreTrack) -> String {
-    let key = CoreSyncKeys.fingerprintKey(of: track)
-    return CoreSyncKeys.parseKey(key)?.fingerprint ?? key
 }

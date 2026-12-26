@@ -820,11 +820,98 @@ enum WCInjector {
             notes.append("存档命令开关原为关/未声明，"
                 + "已在副本打开（含嵌套 gamerule）")
         }
-        let packDir = root + "behavior_packs/mcw_" + base + "/"
+        let packDir = "\(root)behavior_packs/mcw_\(base)/"
         let registerNames = [
             root + "world_behavior_packs.json",
             root + "netease_world_behavior_packs.json",
         ]
+        // 同名函数跨包扫描：存档里已有同净化名
+        // 函数族的包（旧版注入/手动导入的 mcpack）
+        // 与新包同名并存时，两份 tick.json 会同名
+        // 双跑、时钟跳格漏音。工坊自己的旧包
+        // （mcw_ 前缀）整包移除并注销；外来包只
+        // 删同名函数文件 + 剪 tick.json 注册，
+        // 其余内容不动，回执明示。
+        let sanitized = WCMcFolder.sanitizedStem(
+            ofBase: base)
+        let packsPrefix = root + "behavior_packs/"
+        var packStems: [String: [String]] = [:]
+        var packUUIDs: [String: String] = [:]
+        var packTickJSON: [String: String] = [:]
+        for meta in reader.entries {
+            guard meta.name.hasPrefix(packsPrefix),
+                  !meta.name.hasSuffix("/") else { continue }
+            let relative = String(
+                meta.name.dropFirst(packsPrefix.count))
+            let parts = relative.split(separator: "/")
+            guard parts.count >= 2 else { continue }
+            let pack = String(parts[0])
+            if parts.count == 2, parts[1] == "manifest.json",
+               let data = try? reader.entryData(
+                   meta, maxBytes: 4 * 1024 * 1024),
+               let object = try? JSONSerialization
+                   .jsonObject(with: data)
+                   as? [String: Any],
+               let header = object["header"]
+                   as? [String: Any],
+               let uuid = header["uuid"] as? String {
+                packUUIDs[pack] = uuid
+            }
+            if parts.count == 3, parts[1] == "functions" {
+                let file = String(parts[2])
+                if file.hasSuffix(".mcfunction") {
+                    packStems[pack, default: []].append(
+                        String(file.dropLast(
+                            ".mcfunction".count)))
+                } else if file == "tick.json" {
+                    packTickJSON[pack] = meta.name
+                }
+            }
+        }
+        var removedPackDirs: [String] = []
+        var prunedFunctionFiles: Set<String> = []
+        var prunedTickJSON: [String: Data] = [:]
+        var staleUUIDs: Set<String> = [packUUID]
+        for (pack, stems) in packStems {
+            let dir = packsPrefix + pack + "/"
+            if dir == packDir { continue }
+            let family = stems.filter {
+                WCMcFolder.isFunctionFamilyStem(
+                    $0, sanitized: sanitized)
+            }
+            guard !family.isEmpty else { continue }
+            if pack.hasPrefix("mcw_") {
+                removedPackDirs.append(dir)
+                if let uuid = packUUIDs[pack] {
+                    staleUUIDs.insert(uuid)
+                }
+                notes.append("已移除存档里同名旧函数包 "
+                    + "\(pack)（防同名 tick 双跑）")
+            } else {
+                for stem in family {
+                    prunedFunctionFiles.insert(
+                        dir + "functions/" + stem
+                            + ".mcfunction")
+                }
+                if let tickName = packTickJSON[pack],
+                   let meta = reader.meta(named: tickName),
+                   let data = try? reader.entryData(
+                       meta, maxBytes: 4 * 1024 * 1024) {
+                    if let pruned = WCMcFolder.prunedTickJSON(
+                        data, sanitized: sanitized) {
+                        prunedTickJSON[tickName] = pruned
+                    } else {
+                        notes.append("存档行为包 \(pack) 的 "
+                            + "tick.json 解析不了，未剪"
+                            + "同名注册，进游戏若双跑请"
+                            + "手动停用该包")
+                    }
+                }
+                notes.append("已从存档行为包 \(pack) 移除"
+                    + "同名函数 \(family.count) 个"
+                    + "（其余内容保留，防同名双跑）")
+            }
+        }
         // 逐条目落临时文件再流式打包，峰值内存只与
         // 单条目相关；旧同名包条目与注册文件跳过，
         // 注册文件改写后单独加入。
@@ -850,7 +937,15 @@ enum WCInjector {
         for meta in reader.entries {
             try cancel?.check()
             if meta.name.hasPrefix(packDir)
-                || registerNames.contains(meta.name) {
+                || registerNames.contains(meta.name)
+                || removedPackDirs.contains(where: {
+                    meta.name.hasPrefix($0)
+                })
+                || prunedFunctionFiles.contains(meta.name) {
+                continue
+            }
+            if let pruned = prunedTickJSON[meta.name] {
+                try stage(meta.name, pruned)
                 continue
             }
             if meta.name.hasSuffix("/") { continue }
@@ -885,8 +980,8 @@ enum WCInjector {
         packReader.close()
         // 旧同名包 UUID（内容哈希变了 UUID 也变）：
         // 注册里一并清掉，免得新旧两份都注册、
-        // 旧包 tick 还在跑叠播。
-        var staleUUIDs: Set<String> = [packUUID]
+        // 旧包 tick 还在跑叠播。staleUUIDs 已含
+        // 上面扫描移除的旧包 UUID。
         if let oldMeta = reader.meta(
                 named: packDir + "manifest.json"),
            let oldData = try? reader.entryData(

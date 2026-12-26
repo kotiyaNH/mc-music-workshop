@@ -216,13 +216,10 @@ internal fun Ui2FeaturesPanel(
 
     fun playQueue(queue: List<CoreTrack>, start: CoreTrack) {
         if (queue.isEmpty()) return
-        if (CorePlayer.state.value.currentTrack?.id !=
-            start.id
-        ) {
-            library.recordPlayed(start.id)
-        }
-        // 统一入口：当前曲 toggle、别的曲单 load
-        // 带断点 resume（旧版歌单入口丢断点重播）。
+        // 统一入口：当前曲接管队列+toggle、别的曲
+        // 单 load 带断点 resume。不预记最近播放：
+        // 解析失败的曲不该进最近（核心解析成功
+        // 时统一记，见 CorePlayer.loadInternal）。
         CorePlayer.playFromLibrary(start, queue)
     }
 

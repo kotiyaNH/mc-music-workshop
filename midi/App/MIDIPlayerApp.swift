@@ -34,25 +34,21 @@ final class MIDIPlayerAppDelegate: NSObject,
 }
 
 extension CorePlayer {
-    /// 点播入口：队列对齐给定列表（上下首/循环走 Core
-    /// 队列），断点续播走 CoreLibrary.resumePosition。
-    /// 队列未变时跳过 setQueue，避免重复解析。
+    /// 点播入口（library 版）：只做断点取值，
+    /// 其余全委托 CorePlayer 单 load 版统一
+    /// 口径。旧版先 setQueue(autoplay:false)
+    /// 触发一次解析、紧接着 load(resume) 第二
+    /// 次解析（队列未变才跳过前者），且点当前
+    /// 曲也整曲重载；单 load 版队列就地对齐、
+    /// 当前曲只接管队列不重载。
     func playFromLibrary(_ track: CoreTrack,
                          queue tracks: [CoreTrack],
                          library: CoreLibrary,
                          autoplay: Bool = true) {
-        var list = tracks
-        if !list.contains(where: { $0.id == track.id }) {
-            list.insert(track, at: 0)
-        }
-        if queue.map(\.id) != list.map(\.id),
-           let index = list.firstIndex(where: {
-               $0.id == track.id
-           }) {
-            setQueue(list, startAt: index, autoplay: false)
-        }
-        load(track: track, autoplay: autoplay,
-             startAt: library.resumePosition(for: track))
+        playFromLibrary(
+            track, queue: tracks,
+            resumePosition: library.resumePosition(for: track),
+            autoplay: autoplay)
     }
 }
 
