@@ -1865,7 +1865,7 @@ internal fun Ui2ScorePanel(
                 }
             } else if (scoreError != null) {
                 Text(
-                    scoreError,
+                    scoreError.orEmpty(),
                     color = Color(0xFFF87171),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(24.dp),
