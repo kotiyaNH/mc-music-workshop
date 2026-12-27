@@ -1103,6 +1103,16 @@ grep -q "frameMs - lastMs < 33L" midi/android/app/src/main/java/ci/kz/kotiya/mid
 # 存档重扫内容哈希进指纹（计数全同内容变也标过期）
 grep -q "scanned.eventsHash" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "存档事件哈希指纹丢失"
 grep -q "getOrNull(11)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "节拍表指纹下标错位"
+# 三页顶栏窄宽段宽反算
+grep -q "topBarWidth" midi/App/UI2/UI2Explore.swift || bad "曲库顶栏窄宽反算丢失"
+grep -q "topBarWidth" midi/App/UI2/WorkshopUI.swift || bad "工坊顶栏窄宽反算丢失"
+grep -q "topBarWidth" midi/App/UI2/UI2SearchControl.swift || bad "搜索顶栏窄宽反算丢失"
+# 平板窗口无Dock底距 + 形态滞回
+grep -q "ui2InTabletWindow" midi/App/UI2/UI2Shell.swift || bad "平板窗口环境注入丢失"
+grep -q "tabletForm" midi/App/UI2/UI2Shell.swift || bad "平板形态滞回丢失"
+# 宽屏封顶/增列
+grep -q "adaptive(minimum: 340)" midi/App/UI2/UI2Features.swift || bad "功能页自适应列丢失"
+grep -q "maxWidth: 860" midi/App/UI2/WorkshopUI.swift || bad "工坊堆叠卡封顶丢失"
 echo "夜审第4轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
