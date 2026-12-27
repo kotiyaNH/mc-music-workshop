@@ -179,7 +179,12 @@ struct UI2SearchSoundView: View {
                         .allowsHitTesting(false)
                     sortCircle
                 }
-                .frame(height: isLandscape ? 40 : 44)
+                // 顶栏行高与内容同源（胶囊/圆钮高
+                // 56，横 ×0.85=48）；旧写 40/44 小于
+                // 内容，靠溢出容纳、与下行重叠 4~6pt
+                .frame(height: DesignTokens.scaled(
+                    DesignTokens.barHeight,
+                    landscape: isLandscape))
                 if segment == .search {
                     searchField
                         .transition(.gradientBlurPop)
@@ -319,10 +324,10 @@ struct UI2SearchSoundView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        // 内距 16；紧凑高 44（横 40），不低于最小热区
-        // （旧注释写 56 与代码 42 不符，夜审对齐）
+        // 内距 16；高 44 不低于最小热区（横屏旧 40
+        // 与注释矛盾且清除钮扩 44 溢出容器，夜审抬齐）
         .padding(.horizontal, 16)
-        .frame(minHeight: isLandscape ? 40 : 44)
+        .frame(minHeight: 44)
         .background(DesignTokens.canvas.opacity(0.65),
                     in: Capsule())
     }
@@ -518,7 +523,7 @@ struct UI2SearchSoundView: View {
     // MARK: 排序 / 筛选 / 多选栏
 
     private var batchBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             Text("已选 \(selectedIDs.count)")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(DesignTokens.ink)
@@ -526,8 +531,10 @@ struct UI2SearchSoundView: View {
             Button("全选") {
                 selectedIDs = Set(filteredRows.map(\.track.id))
             }
+            .textButtonHitTarget()
             .disabled(filteredRows.isEmpty)
             Button("收藏") { batchFavorite() }
+                .textButtonHitTarget()
                 .disabled(selectedIDs.isEmpty)
             Menu {
                 ForEach(playlistStore.playlists) { playlist in
@@ -551,17 +558,20 @@ struct UI2SearchSoundView: View {
                 }
             } label: {
                 Text("歌单")
+                    .textButtonHitTarget()
             }
             .disabled(selectedIDs.isEmpty)
             Button("分享") {
                 batchShareURLs = selectedTracks.map(\.url)
             }
+            .textButtonHitTarget()
             .disabled(selectedIDs.isEmpty)
             Spacer(minLength: 0)
             Button(role: .destructive) {
                 batchDeleteConfirm = true
             } label: {
                 Image(systemName: "trash")
+                    .textButtonHitTarget()
             }
             .disabled(selectedIDs.isEmpty)
             .accessibilityLabel("删除选中")

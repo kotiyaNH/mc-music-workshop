@@ -63,7 +63,7 @@ struct EmptySongView: View {
             Label(title, systemImage: icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(primary ? pal.onAccent : pal.text)
-                .padding(.horizontal, 16).frame(minHeight: 38)
+                .padding(.horizontal, 16).frame(minHeight: 44)
                 .background(primary ? pal.playGreen : pal.panelAlt,
                             in: Capsule())
                 .overlay(Capsule().stroke(

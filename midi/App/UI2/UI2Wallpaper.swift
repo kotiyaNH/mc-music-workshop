@@ -289,6 +289,7 @@ struct UI2WallpaperSettingsSection: View {
                     .padding(.vertical, 9)
                     .background(DesignTokens.primaryFill,
                                 in: Capsule())
+                    .textButtonHitTarget()
                 Button("恢复默认") {
                     store.reset()
                     status = "已恢复默认"
@@ -302,6 +303,7 @@ struct UI2WallpaperSettingsSection: View {
                 .overlay(Capsule().stroke(
                     DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))
+                .textButtonHitTarget()
                 .disabled(!store.hasImage
                           && store.blurPercent
                               == UI2WallpaperStore.defaultBlur

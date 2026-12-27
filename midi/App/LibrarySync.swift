@@ -2981,11 +2981,13 @@ struct LibrarySyncCorruptRecoveryView: View {
                         Button("从备份恢复") { recover() }
                             .font(.system(
                                 size: 13, weight: .semibold))
+                            .textButtonHitTarget()
                         Button("确认重置", role: .destructive) {
                             confirmingReset = true
                         }
                         .font(.system(
                             size: 13, weight: .semibold))
+                        .textButtonHitTarget()
                     }
                     if !statusText.isEmpty {
                         Text(statusText)

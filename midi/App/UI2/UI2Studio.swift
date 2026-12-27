@@ -711,7 +711,9 @@ struct UI2StudioView: View {
     private var seekGroup: some View {
         UI2SeekLeaf(seekDrag: $seekDrag,
                     accent: DesignTokens.accent)
-            .frame(height: 52)
+            // 进度命中 44 + 间距 4 + 时间行约 14，
+            // 取 4 倍数 64（旧 52 时命中只有 28）
+            .frame(height: 64)
             .layoutPriority(1)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -1337,9 +1339,10 @@ extension UI2StudioView {
         HStack(spacing: isCompactHeight ? 14 : 26) {
             plainIconButton(loopIcon,
                             label: engine.loopMode.label,
-                            active: engine.loopMode != .list) {
+                            active: engine.loopMode != .off) {
                 cycleLoopMode()
             }
+            .accessibilityHint("点按切换循环模式")
             plainIconButton("backward.end.fill", label: "上一首",
                             size: 30) {
                 stepTrack(-1)
@@ -2347,7 +2350,7 @@ let accent: Color
 @State private var seekRejected = false
 
 var body: some View {
-VStack(spacing: 6) {
+VStack(spacing: 4) {
     seekBar
     HStack {
         Text(formatTime(seekDrag ?? clock.position))
@@ -2408,7 +2411,7 @@ GeometryReader { geo in
             .offset(x: width * CGFloat(ratio)
                     - (seekDrag == nil ? 4.5 : 8.5))
     }
-    .frame(height: 28)
+    .frame(height: 44)
     .contentShape(Rectangle())
     .animation(UI2Motion.resolve(
         reduceMotion: reduceMotion,
@@ -2437,8 +2440,25 @@ GeometryReader { geo in
                 seekRejected = false
             })
 }
-.frame(height: 28)
+.frame(height: 44)
 .accessibilityLabel("播放进度")
+.accessibilityValue(
+    "\(formatTime(seekDrag ?? clock.position)) / "
+    + "\(formatTime(engine.duration))")
+.accessibilityHint("上下滑动快进或快退 10 秒")
+.accessibilityAdjustableAction { direction in
+    guard engine.duration > 0 else { return }
+    let base = seekDrag ?? clock.position
+    switch direction {
+    case .increment:
+        engine.seek(to: min(engine.duration,
+                            base + 10))
+    case .decrement:
+        engine.seek(to: max(0, base - 10))
+    @unknown default:
+        break
+    }
+}
 }
 }
 

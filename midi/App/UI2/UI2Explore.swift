@@ -1565,6 +1565,7 @@ extension UI2ExploreView {
                         WCMcFolder.recommendedBucketLineCap
                 }
                 .font(.system(size: 12, weight: .bold))
+                .textButtonHitTarget()
             }
             Text(split.warning
                  ?? "推荐最优 4000：文件尽量少，不卡不丢音。")

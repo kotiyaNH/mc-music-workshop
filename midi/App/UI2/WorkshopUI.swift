@@ -1155,6 +1155,7 @@ struct UI2WorkshopView: View {
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(onCard)
+                    .textButtonHitTarget()
                 }
             }
             HStack(spacing: 12) {
@@ -1533,6 +1534,7 @@ struct UI2WorkshopView: View {
                 }
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(onCard)
+                .textButtonHitTarget()
             }
             Text(split.warning
                  ?? "推荐最优：文件尽量少，不卡不丢音。")
@@ -2560,6 +2562,7 @@ struct UI2WorkshopView: View {
                             .font(.system(size: 12,
                                           weight: .bold))
                             .foregroundStyle(onCard)
+                            .textButtonHitTarget()
                     }
                 }
                 .padding(.horizontal, 12)
@@ -2584,6 +2587,7 @@ struct UI2WorkshopView: View {
                     }
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
+                    .textButtonHitTarget()
                     Button("反选") {
                         var ids = batchSelectedIDs
                         for track in songListTracks {
@@ -2597,6 +2601,7 @@ struct UI2WorkshopView: View {
                     }
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
+                    .textButtonHitTarget()
                     if !batchSelectedIDs.isEmpty {
                         Button("清空") {
                             setBatchSelected([])
@@ -2604,6 +2609,7 @@ struct UI2WorkshopView: View {
                         .font(.system(size: 13,
                                       weight: .bold))
                         .foregroundStyle(onCard(0.8))
+                        .textButtonHitTarget()
                     }
                 }
               }
@@ -2702,6 +2708,7 @@ struct UI2WorkshopView: View {
                 Button("重新解析") { loadEffective(force: true) }
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
+                    .textButtonHitTarget()
                     .buttonStyle(PressScaleButtonStyle())
             } else if let song = session.song {
                 Text("\(song.channels.count) 个声部 · "
@@ -3696,6 +3703,7 @@ struct UI2WorkshopView: View {
                 }
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(onCard)
+                .textButtonHitTarget()
                 .buttonStyle(PressScaleButtonStyle())
             } else {
                 HStack {
@@ -3738,6 +3746,7 @@ struct UI2WorkshopView: View {
                     }
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(onCard)
+                    .textButtonHitTarget()
                 }
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(batchSelectedTracks) { track in
@@ -4818,6 +4827,7 @@ struct UI2WorkshopView: View {
                         }
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(canvasError)
+                        .textButtonHitTarget()
                         .buttonStyle(PressScaleButtonStyle())
                     }
                 }

@@ -14,6 +14,17 @@ func formatTimeTenths(_ seconds: Double) -> String {
 /// 倍速文本唯一口径：最多两位小数去尾零、区域小数点
 /// （0.5×/1×/1.25×）。旧版 %.2g 是两位有效数字，
 /// 1.25 被显成 1.2×，与实际倍速对不上。
+extension View {
+    /// 文字钮命中面：裸 Button("文字") 命中只有字高
+    /// （12–14pt 字约 14–17pt），点字上下空白无反应
+    /// ——同安卓「外层撑高不可点」点不动一类。统一
+    /// 撑到 44×44、contentShape 锁满，视觉文字不变。
+    func textButtonHitTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}
+
 func speedText(_ rate: Float) -> String {
     let value = rate.isFinite ? Double(rate) : 1
     return value.formatted(

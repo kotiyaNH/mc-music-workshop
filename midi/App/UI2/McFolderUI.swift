@@ -1887,7 +1887,8 @@ struct WCMcFolderSection: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .expandedTouchTarget(vertical: 5)
+        // 视觉约 33 高，扩 6 到 45（旧扩 5 只有约 43）
+        .expandedTouchTarget(vertical: 6)
         .scaleEffect(copiedPlayCommand ? 1.05 : 1)
         .animation(popAnimation, value: copiedPlayCommand)
         .accessibilityLabel("一键复制播放指令")
@@ -2054,7 +2055,8 @@ struct WCMcFolderSection: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
-        .expandedTouchTarget(vertical: 6)
+        // 视觉约 31 高，扩 7 到 45（旧扩 6 只有约 43）
+        .expandedTouchTarget(vertical: 7)
         .disabled(store.isBusy || disabled)
         .opacity(disabled ? 0.45 : 1)
     }

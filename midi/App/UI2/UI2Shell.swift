@@ -783,7 +783,9 @@ struct UI2RootView: View {
         let base = windowOffsets[item]
             ?? defaultOffset(item, in: size)
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            // 红绿灯命中 44×44、中心距 44 不重叠
+            // （旧宽 28+间距 8，横向命中差 16）
+            HStack(spacing: 0) {
                 trafficButton(color: .red, label: "关闭窗口") {
                     openWindows.removeAll { $0 == item }
                     if focusedWindow == item {
@@ -861,7 +863,7 @@ struct UI2RootView: View {
         Button(action: action) {
             Circle().fill(color)
                 .frame(width: 14, height: 14)
-                .frame(width: 28, height: 44)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
