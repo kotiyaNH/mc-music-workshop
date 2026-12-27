@@ -1597,7 +1597,7 @@ struct MidiEditorView: View {
                 Circle().fill(pal.green)
                     .frame(width: 6, height: 6)
                 Text("未保存")
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .fixedSize()
             }
@@ -1648,7 +1648,7 @@ struct MidiEditorView: View {
                           ? "chevron.up" : "chevron.down")
                         .font(.system(size: 9, weight: .semibold))
                 }
-                .font(.system(size: 11))
+                .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(pal.secondary)
                 .contentShape(Rectangle())
             }
@@ -1657,7 +1657,7 @@ struct MidiEditorView: View {
                 ? "收起导出说明" : "展开导出说明")
             if showExportDetail {
                 Text(exportWarningText(document))
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity,
@@ -1667,7 +1667,7 @@ struct MidiEditorView: View {
             if let draftRestoredAt = state.draftRestoredAt {
                 HStack(spacing: 6) {
                     Text("已恢复未保存草稿（\(draftDateText(draftRestoredAt)) 自动保存）")
-                        .font(.system(size: 11))
+                        .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(pal.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1680,7 +1680,7 @@ struct MidiEditorView: View {
             }
             if exportFailed {
                 Text("导出失败：未保存改动与草稿仍保留，请重试")
-                    .font(.system(size: 11, weight: .medium))
+                    .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                     .foregroundStyle(pal.danger)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1702,7 +1702,7 @@ struct MidiEditorView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 Text("\(state.notes.count.formatted()) 音符")
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .fixedSize()
                 chip(pal, "全部通道",
@@ -1753,7 +1753,7 @@ struct MidiEditorView: View {
             visibleBars = min(16, visibleBars * 2)
         }
         Text("\(visibleBars) 小节")
-            .font(.system(size: 11, design: .monospaced))
+            .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
             .foregroundStyle(pal.secondary)
             .fixedSize()
         chip(pal, "＋", compact: isCompactHeight) {
@@ -1795,7 +1795,7 @@ struct MidiEditorView: View {
             }
         } label: {
             Text("本页有 \(outsideNotes.count) 个音符在当前音域外（上 \(outsideAbove) · 下 \(outsideBelow)），点此居中查看；也可用音域 ↑↓ 滚动")
-                .font(.system(size: 11, weight: .medium))
+                .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                 .foregroundStyle(pal.danger)
                 .multilineTextAlignment(.leading)
                 .lineLimit(2)
@@ -1898,13 +1898,13 @@ struct MidiEditorView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text("音符检查器")
-                        .font(.system(size: 13, weight: .semibold))
+                        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(pal.text)
                         .fixedSize()
                     Text(inspectorSummary(document,
                                           selected: selected,
                                           addChannel: addChannel))
-                        .font(.system(size: 12, design: .monospaced))
+                        .scaledFont(size: 12, design: .monospaced, relativeTo: .footnote)
                         .foregroundStyle(selected == nil
                                          ? pal.secondary : pal.text)
                         .lineLimit(1)
@@ -2046,8 +2046,7 @@ struct MidiEditorView: View {
         if let selected {
             HStack(spacing: 6) {
                 Text("力度 \(Int(velocityPreview ?? Double(selected.velocity)))")
-                    .font(.system(size: 12,
-                                  design: .monospaced))
+                    .scaledFont(size: 12, design: .monospaced, relativeTo: .footnote)
                     .foregroundStyle(pal.text)
                     .fixedSize()
                 chip(pal, "−10", compact: isCompactHeight) {
@@ -2099,7 +2098,7 @@ struct MidiEditorView: View {
                       ? "chevron.up" : "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
             }
-            .font(.system(size: 12, weight: .medium))
+            .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
             .foregroundStyle(pal.secondary)
             .contentShape(Rectangle())
         }
@@ -2118,7 +2117,7 @@ struct MidiEditorView: View {
         if visibleNotes.isEmpty {
             Text("当前窗口/通道暂无音符：翻页或换通道看看，"
                  + "或在卷帘长按空白、点「＋ 加音」")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(pal.secondary)
         } else {
             ScrollView {
@@ -2177,29 +2176,28 @@ struct MidiEditorView: View {
                     Spacer().frame(width: 6)
                 }
                 Text(MidiPitchNames.name(note.pitch))
-                    .font(.system(size: 13,
-                                  weight: isSelected ? .bold : .medium))
+                    .scaledFont(size: 13, weight: isSelected ? .bold : .medium, relativeTo: .subheadline)
                     .foregroundStyle(pal.text)
                     .lineLimit(1)
                     .frame(width: 44, alignment: .leading)
                 Text("通道 \(note.channel + 1)")
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
                     .fixedSize()
                 Text(barBeat(document, note.startTick))
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 4)
                 Text(duration(document, note.durationTicks))
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
                     .fixedSize()
                 Text("力度 \(note.velocity)")
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.faint)
                     .lineLimit(1)
                     .fixedSize()
@@ -2301,8 +2299,7 @@ struct MidiEditorView: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 12,
-                              weight: filled ? .semibold : .medium))
+                .scaledFont(size: 12, weight: filled ? .semibold : .medium, relativeTo: .footnote)
                 .foregroundStyle(
                     !enabled ? pal.faint
                         : filled ? pal.onAccent

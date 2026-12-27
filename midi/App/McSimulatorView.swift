@@ -138,7 +138,7 @@ struct McSimulatorModule: View {
         // 兼容调用方入场次序）。
         return VStack(alignment: .leading, spacing: 10) {
             Text("MC 模拟器")
-                .font(.system(size: 13, weight: .bold))
+                .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                 .tracking(1)
                 .foregroundStyle(pal.secondary)
             if let sim = preview {
@@ -146,12 +146,12 @@ struct McSimulatorModule: View {
                     Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
                          + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count.formatted()) 块"
                          + " · \(formatTime(Double(sim.totalTicks) / 20))")
-                        .font(.system(size: 11)).tracking(1)
+                        .scaledFont(size: 11, relativeTo: .caption).tracking(1)
                         .foregroundStyle(pal.secondary)
                     tower3D(sim)
                     HStack(spacing: 8) {
                         Text("拖动旋转 · 双指缩放 · 灰块=石按钮 · 亮块=当前触发")
-                            .font(.system(size: 11))
+                            .scaledFont(size: 11, relativeTo: .caption)
                             .foregroundStyle(pal.faint)
                         Spacer(minLength: 0)
                         pill("全屏") {
@@ -185,7 +185,7 @@ struct McSimulatorModule: View {
                     }
                     // 倍速单独一行：旧版 7 胶囊一行窄屏溢出裁切
                     HStack(spacing: 8) {
-                        Text("倍速").font(.system(size: 11))
+                        Text("倍速").scaledFont(size: 11, relativeTo: .caption)
                             .foregroundStyle(pal.faint)
                         ForEach([0.5, 1.0, 1.5, 2.0], id: \.self) { s in
                             pill(speedText(Float(s)), selected: speed == s) {
@@ -196,7 +196,7 @@ struct McSimulatorModule: View {
                     }
                     HStack(spacing: 8) {
                         Text("进度 \(Int(tickFloat).formatted()) / \(sim.totalTicks.formatted()) 步")
-                            .font(.system(size: 11, design: .monospaced))
+                            .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                             .foregroundStyle(pal.secondary)
                         Slider(
                             value: Binding(
@@ -223,7 +223,7 @@ struct McSimulatorModule: View {
             } else {
                 Text("选曲解析后，这里模拟命令方块塔一步步播放与 3D 结构，"
                      + "导出前先验有没有声、结构对不对。")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(pal.secondary)
             }
         }
@@ -311,7 +311,7 @@ struct McSimulatorModule: View {
             } else {
                 VStack(spacing: 14) {
                     Text("模拟塔已失效（换曲或清曲）")
-                        .font(.system(size: 15, weight: .medium))
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                         .foregroundStyle(pal.secondary)
                     pill("退出全屏") { showFull = false }
                 }
@@ -407,9 +407,7 @@ struct McSimulatorModule: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 12,
-                              weight: primary || selected
-                                  ? .bold : .regular))
+                .scaledFont(size: 12, weight: primary || selected ? .bold : .regular, relativeTo: .footnote)
                 .foregroundStyle(primary ? pal.onAccent : pal.text)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(
@@ -428,10 +426,10 @@ struct McSimulatorModule: View {
                 "当前命令 #\($0.index + 1) · 第 \($0.tick) 步"
                     + " · (\($0.x), \($0.y), \($0.z))"
             } ?? "当前命令：按按钮开始模拟")
-                .font(.system(size: 11)).tracking(1)
+                .scaledFont(size: 11, relativeTo: .caption).tracking(1)
                 .foregroundStyle(pal.secondary)
             Text(active?.command ?? "—")
-                .font(.system(size: 12, design: .monospaced))
+                .scaledFont(size: 12, design: .monospaced, relativeTo: .footnote)
                 .foregroundStyle(pal.text)
                 .lineLimit(3)
         }

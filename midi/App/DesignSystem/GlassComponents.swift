@@ -574,7 +574,7 @@ struct WhiteCapsuleButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 17, weight: .bold))
+                .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
                 .foregroundStyle(DesignTokens.primaryInk)
                 .frame(maxWidth: .infinity,
                        minHeight: DesignTokens
@@ -655,7 +655,7 @@ struct GlassSegmented<T: Hashable>: View {
                     // 标签单行不换行：被挤时整段固定宽，
                     // 让外层标题截断，不竖排两字
                     Text(option.title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(
                             selection == option.value
                             ? DesignTokens.barSelectedInk

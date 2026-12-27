@@ -32,10 +32,10 @@ struct EmptySongView: View {
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(pal.text)
                 Text("未打开曲目")
-                    .font(.system(size: 26, weight: .heavy))
+                    .scaledFont(size: 26, weight: .heavy, relativeTo: .title)
                     .foregroundStyle(pal.text)
                 Text("从曲库选一首，或导入 MIDI 开始")
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, relativeTo: .subheadline)
                     .foregroundStyle(pal.secondary)
                 HStack(spacing: 8) {
                     actionButton(title: "打开曲库", icon: "folder",
@@ -61,7 +61,7 @@ struct EmptySongView: View {
         -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                 .foregroundStyle(primary ? pal.onAccent : pal.text)
                 .padding(.horizontal, 16).frame(minHeight: 44)
                 .background(primary ? pal.playGreen : pal.panelAlt,
@@ -118,7 +118,7 @@ struct TrackPicker: View {
                 }
                 Label(current.map { "\($0.channel + 1). \(coreInstrumentName($0))" } ?? "轨道",
                       systemImage: "chevron.up.chevron.down")
-                    .font(.system(size: 11, weight: .medium))
+                    .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                     .keyText(minScale: 0.8)
             }
         }
@@ -181,7 +181,7 @@ private struct ProjectChipButtonStyle: ButtonStyle {
     var horizontalPadding: CGFloat = 10
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
             .foregroundStyle(pal.text)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
@@ -279,7 +279,7 @@ struct ProjectView: View {
                     Divider()
                     if channels.isEmpty {
                         Text("这首曲目没有音符通道，换一首播放。")
-                            .font(.system(size: 13))
+                            .scaledFont(size: 13, relativeTo: .subheadline)
                             .foregroundStyle(pal.secondary)
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
@@ -673,7 +673,7 @@ struct ProjectView: View {
                 ModuleHeader(number: "01", title: "音轨", pal: pal)
                     .fixedSize()
                 Text(title)
-                    .font(.system(size: 17, weight: .bold))
+                    .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
                     .foregroundStyle(pal.text)
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
@@ -681,7 +681,7 @@ struct ProjectView: View {
                     .layoutPriority(1)
                 Spacer(minLength: 4)
                 Text("\(parsed.channels.count) 轨 · \(CoreTimeFormat.string(engine.duration))")
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -695,13 +695,13 @@ struct ProjectView: View {
                     .fixedSize()
                     .moduleEntrance(0)
                 Text(title)
-                    .font(.system(size: 26, weight: .bold))
+                    .scaledFont(size: 26, weight: .bold, relativeTo: .title)
                     .foregroundStyle(pal.text)
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
                     .allowsTightening(true)
                 Text("\(parsed.channels.count) 轨 · \(parsed.notes.count.formatted()) 音符 · \(CoreTimeFormat.string(engine.duration))")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(pal.secondary)
                     .keyText()
             }
@@ -786,8 +786,7 @@ struct ProjectView: View {
                         Text(full
                              ? "\(parsed.channels.count) 轨 · \(parsed.notes.count.formatted()) 音符"
                              : "\(parsed.channels.count) 轨")
-                            .font(.system(size: 11,
-                                          weight: .medium))
+                            .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                             .foregroundStyle(pal.secondary)
                             .lineLimit(1)
                             .fixedSize()
@@ -1007,11 +1006,11 @@ struct TrackContextSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 2))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("音轨 \(info.channel + 1) · \(coreInstrumentName(info))")
-                        .font(.system(size: 17, weight: .semibold))
+                        .scaledFont(size: 17, weight: .semibold, relativeTo: .headline)
                         .foregroundStyle(pal.text)
                         .lineLimit(2).minimumScaleFactor(0.8)
                     Text("点按跳转进度 · 滑动预览 · 双指捏合缩放 · 长按拖动移轨")
-                        .font(.system(size: 11)).foregroundStyle(pal.faint)
+                        .scaledFont(size: 11, relativeTo: .caption).foregroundStyle(pal.faint)
                 }
                 Spacer()
                 Button { dismiss() } label: {
@@ -1031,7 +1030,7 @@ struct TrackContextSheet: View {
                       : "speaker.wave.2")
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
-                Text("音量").font(.system(size: 14)).foregroundStyle(pal.text)
+                Text("音量").scaledFont(size: 14, relativeTo: .body).foregroundStyle(pal.text)
                 Slider(value: Binding(
                     get: { Double(volume) },
                     set: { previewVolume = Float($0) }),
@@ -1045,8 +1044,7 @@ struct TrackContextSheet: View {
                 .tint(pal.controlTint)
                 .accessibilityLabel("音轨音量")
                 Text("\(Int((volume * 100).rounded()))%")
-                    .font(.system(size: 13, weight: .semibold,
-                                  design: .monospaced))
+                    .scaledFont(size: 13, weight: .semibold, design: .monospaced, relativeTo: .subheadline)
                     .foregroundStyle(pal.accent)
                     .frame(width: 48, alignment: .trailing)
             }
@@ -1076,13 +1074,13 @@ struct TrackContextSheet: View {
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
                 Text("移调（全局，鼓不移）")
-                    .font(.system(size: 14)).foregroundStyle(pal.text)
+                    .scaledFont(size: 14, relativeTo: .body).foregroundStyle(pal.text)
                 Spacer()
                 Stepper(value: Binding(
                     get: { engine.transpose },
                     set: { engine.setTranspose($0) }), in: -12...12) {
                     Text("\(engine.transpose > 0 ? "+" : "")\(engine.transpose) 半音")
-                        .font(.system(size: 13, design: .monospaced))
+                        .scaledFont(size: 13, design: .monospaced, relativeTo: .subheadline)
                         .foregroundStyle(pal.secondary)
                 }
                 .fixedSize()
@@ -1261,7 +1259,7 @@ struct TrackHeaderRow: View, Equatable {
                 }
                 if width >= 150 {
                     Text(dbText(volume))
-                        .font(.system(size: 9, design: .monospaced))
+                        .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                         .foregroundStyle(pal.faint)
                         .frame(width: 44, alignment: .leading)
                         .lineLimit(1)
@@ -1278,7 +1276,7 @@ struct TrackHeaderRow: View, Equatable {
     /// 编号固定宽单行：旧版被乐器名挤成 0/1 竖排换行
     private var channelNumber: some View {
         Text(String(format: "%02d", info.channel + 1))
-            .font(.system(size: 9, design: .monospaced))
+            .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
             .foregroundStyle(selected ? pal.green : pal.faint)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
@@ -1287,8 +1285,7 @@ struct TrackHeaderRow: View, Equatable {
     /// 乐器名单行尾截断/缩字，不挤压两侧固定件
     private var instrumentName: some View {
         Text(coreInstrumentName(info))
-            .font(.system(size: 13,
-                          weight: selected ? .semibold : .medium))
+            .scaledFont(size: 13, weight: selected ? .semibold : .medium, relativeTo: .subheadline)
             .foregroundStyle(dimmed ? pal.faint : pal.text)
             .keyText(minScale: 0.75)
     }

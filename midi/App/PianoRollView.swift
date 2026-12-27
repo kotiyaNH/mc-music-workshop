@@ -44,7 +44,7 @@ struct PianoRollView: View {
                         showVelocity: showVelocity)
                 if parsed.channels.isEmpty {
                     Text("这首曲目没有音符通道，换一首播放。")
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(pal.secondary)
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
@@ -94,7 +94,7 @@ struct PianoRollView: View {
                                           height: rollHeight, pal: pal)
                             if showVelocityBar {
                                 Text("力度")
-                                    .font(.system(size: 9))
+                                    .scaledFont(size: 9, relativeTo: .caption)
                                     .foregroundStyle(pal.faint)
                                     .padding(.leading, 4)
                                     .frame(width: keysWidth,

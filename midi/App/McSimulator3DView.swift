@@ -47,7 +47,7 @@ struct McSimulator3DModule: View {
         // 小标题 + 内容直接铺。
         VStack(alignment: .leading, spacing: 10) {
             Text("工坊 3D 漫游")
-                .font(.system(size: 13, weight: .bold))
+                .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                 .tracking(1)
                 .foregroundStyle(pal.secondary)
             if let sim = preview {
@@ -60,7 +60,7 @@ struct McSimulator3DModule: View {
             } else {
                 Text("选曲解析后，这里第一人称走进命令方块塔，"
                      + "点选任意方块看它的命令。")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(pal.secondary)
             }
         }
@@ -105,10 +105,10 @@ struct McSimulator3DModule: View {
             } else {
                 VStack(spacing: 14) {
                     Text("模拟塔已失效（换曲或清曲）")
-                        .font(.system(size: 15, weight: .medium))
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                         .foregroundStyle(pal.secondary)
                     Button("退出全屏") { showFull = false }
-                        .font(.system(size: 12, weight: .bold))
+                        .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                         .foregroundStyle(pal.text)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -189,7 +189,7 @@ private struct McHoldPill: View {
 
     var body: some View {
         Text(label)
-            .font(.system(size: 12, weight: .bold))
+            .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
             .foregroundStyle(pal.text)
             .padding(.horizontal, 14).padding(.vertical, 9)
             .liquidGlass(in: Capsule(), base: pal.barGlass,
@@ -421,7 +421,7 @@ private struct McSimulator3DContent: View {
                     .frame(width: 6, height: 6)
                 Text("\(sim.syntax.label) · 占地 \(sim.sizeX)×\(sim.sizeZ)"
                      + " · 高 \(sim.sizeY) 层 · \(sim.blocks.count.formatted()) 块")
-                    .font(.system(size: 11)).tracking(1)
+                    .scaledFont(size: 11, relativeTo: .caption).tracking(1)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1)
                 Spacer()
@@ -447,13 +447,13 @@ private struct McSimulator3DContent: View {
                     tickPlaying.toggle()
                 }
                 Text("进度 \(Int(tickFloat)) / \(sim.totalTicks) 步")
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                 Spacer(minLength: 0)
             }
             Text("左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降"
                  + " · 点选方块看命令 · 灰块=石按钮")
-                .font(.system(size: 11))
+                .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(pal.faint)
             selectedInfo
         }
@@ -756,7 +756,7 @@ private struct McSimulator3DContent: View {
             .truncatingRemainder(dividingBy: 360)
         return Text(String(format: "X %.1f · Y %.1f · Z %.1f · %d°",
                            eyeX, eyeY, eyeZ, Int(deg.rounded())))
-            .font(.system(size: 11, design: .monospaced))
+            .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
             .foregroundStyle(pal.text)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .liquidGlass(in: Capsule(), base: pal.barGlass)
@@ -818,7 +818,7 @@ private struct McSimulator3DContent: View {
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 12, weight: .bold))
+                .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .foregroundStyle(pal.text)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .liquidGlass(in: Capsule(), base: pal.barGlass,
@@ -843,7 +843,7 @@ private struct McSimulator3DContent: View {
                 ? "按钮 · (\(sim.buttonX), \(sim.buttonY), "
                     + "\(sim.buttonZ))"
                 : "未选中方块"))
-                .font(.system(size: 11)).tracking(1)
+                .scaledFont(size: 11, relativeTo: .caption).tracking(1)
                 .foregroundStyle(pal.secondary)
                 .lineLimit(1)
             Text(block?.command
@@ -851,7 +851,7 @@ private struct McSimulator3DContent: View {
                      ? "按此按钮触发整条命令链（回 05 模拟器"
                          + "按「按按钮」试听）。"
                      : "点选画面中任意命令方块，这里显示它的命令。"))
-                .font(.system(size: 12, design: .monospaced))
+                .scaledFont(size: 12, design: .monospaced, relativeTo: .footnote)
                 .foregroundStyle(pal.text)
                 .lineLimit(6)
                 .textSelection(.enabled)

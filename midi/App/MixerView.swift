@@ -144,7 +144,7 @@ struct MixerView: View {
                 HStack(spacing: 8) {
                     if embedded {
                         Text("\(parsed.channels.count) 通道")
-                            .font(.system(size: 11, weight: .medium))
+                            .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                             .foregroundStyle(pal.secondary)
                             .lineLimit(1)
                             .fixedSize()
@@ -152,7 +152,7 @@ struct MixerView: View {
                         ModuleHeader(number: "01", title: "混音台",
                                      pal: pal) {
                             Text("\(parsed.channels.count) 通道")
-                                .font(.system(size: 10, design: .monospaced))
+                                .scaledFont(size: 10, design: .monospaced, relativeTo: .caption)
                                 .foregroundStyle(pal.faint)
                         }
                         .fixedSize()
@@ -170,7 +170,7 @@ struct MixerView: View {
                 .frame(minHeight: embedded ? 30 : 36)
                 if parsed.channels.isEmpty {
                     Text("这首曲目没有音符通道，换一首播放。")
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(pal.secondary)
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
@@ -455,14 +455,14 @@ struct MixerView: View {
             // 34 极窄条只显「主」，三字必截断
             Text(metrics.stripWidth < 40 ? "主"
                  : metrics.narrow ? "主输出" : "Master")
-                .font(.system(size: 11, weight: .semibold))
+                .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                 .foregroundStyle(pal.text).keyText()
                 .frame(maxWidth: .infinity,
                        minHeight: metrics.nameH,
                        maxHeight: metrics.nameH)
             if metrics.showSub {
                 Text("主输出")
-                    .font(.system(size: 9))
+                    .scaledFont(size: 9, relativeTo: .caption)
                     .foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity,
@@ -479,7 +479,7 @@ struct MixerView: View {
                     .frame(height: metrics.panSliderH)
                 if metrics.showPanLabel {
                     Text("声像 —")
-                        .font(.system(size: 9, design: .monospaced))
+                        .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                         .foregroundStyle(pal.faint)
                         .lineLimit(1)
                         .frame(height: metrics.panLabelH)
@@ -489,7 +489,7 @@ struct MixerView: View {
                    height: metrics.panH)
             placeholderSlot(pal: pal, height: metrics.msH)
             Text(dbText(previewMaster ?? engine.masterVolume))
-                .font(.system(size: 9, design: .monospaced))
+                .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                 .foregroundStyle(pal.secondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity,
@@ -525,7 +525,7 @@ struct MixerView: View {
                    height: metrics.faderH)
             if metrics.showStereo {
                 Text("立体声")
-                    .font(.system(size: 9))
+                    .scaledFont(size: 9, relativeTo: .caption)
                     .foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity,
@@ -550,7 +550,7 @@ struct MixerView: View {
     private func placeholderSlot(pal: Palette,
                                  height: CGFloat) -> some View {
         Text("—")
-            .font(.system(size: 9))
+            .scaledFont(size: 9, relativeTo: .caption)
             .foregroundStyle(pal.faint)
             .frame(maxWidth: .infinity,
                    minHeight: height, maxHeight: height)
@@ -605,7 +605,7 @@ struct ChannelStrip: View, Equatable {
             Text(metrics.narrow
                  ? "\(info.channel + 1)"
                  : coreInstrumentName(info))
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .scaledFont(size: 11, weight: selected ? .semibold : .regular, relativeTo: .caption)
                 .foregroundStyle(dimmed ? pal.faint : pal.text)
                 .keyText(minScale: 0.75)
                 .frame(maxWidth: .infinity,
@@ -613,7 +613,7 @@ struct ChannelStrip: View, Equatable {
                        maxHeight: metrics.nameH)
             if metrics.showSub {
                 Text("#\(info.channel + 1) · \(info.noteCount.formatted()) 音")
-                    .font(.system(size: 9)).foregroundStyle(pal.faint)
+                    .scaledFont(size: 9, relativeTo: .caption).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity,
@@ -635,7 +635,7 @@ struct ChannelStrip: View, Equatable {
                            height: metrics.panSliderH)
                 if metrics.showPanLabel {
                     Text(panLabel)
-                        .font(.system(size: 9, design: .monospaced))
+                        .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                         .foregroundStyle(pal.secondary)
                         .lineLimit(1).truncationMode(.tail)
                         .frame(height: metrics.panLabelH)
@@ -665,7 +665,7 @@ struct ChannelStrip: View, Equatable {
                    minHeight: metrics.msH,
                    maxHeight: metrics.msH)
             Text(dbText(volume))
-                .font(.system(size: 9, design: .monospaced))
+                .scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                 .foregroundStyle(pal.secondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity,
@@ -683,7 +683,7 @@ struct ChannelStrip: View, Equatable {
                    height: metrics.faderH)
             if metrics.showStereo {
                 Text("立体声")
-                    .font(.system(size: 9)).foregroundStyle(pal.faint)
+                    .scaledFont(size: 9, relativeTo: .caption).foregroundStyle(pal.faint)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity,
                            minHeight: metrics.stereoH,
@@ -719,7 +719,7 @@ struct ChannelStrip: View, Equatable {
         -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 10, weight: .bold))
+                .scaledFont(size: 10, weight: .bold, relativeTo: .caption)
                 .foregroundStyle(active
                     ? (label == "M" ? Color.white : pal.text)
                     : pal.secondary)
@@ -881,7 +881,7 @@ struct VerticalFader: View {
                 if geo.size.width >= 32 {
                     // 0dB 刻度（value=1 顶）与 -∞ 底标
                     VStack {
-                        Text("0").font(.system(size: 9, design: .monospaced))
+                        Text("0").scaledFont(size: 9, design: .monospaced, relativeTo: .caption)
                         Spacer()
                         // 音量图标标签：竖滑杆不再悬空无说明（截图问题 4）
                         Image(systemName: "speaker.wave.2")
