@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
 import android.content.Context
@@ -114,6 +113,7 @@ import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
@@ -716,7 +716,7 @@ private fun TrackRow(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Slider(
+                    MochiSlider(
                         value = bucketLineCap.toFloat(),
                         onValueChange = {
                             bucketLineCap =
@@ -731,7 +731,6 @@ private fun TrackRow(
                                 ).apply()
                         },
                         valueRange = 500f..8000f,
-                        steps = 14,
                         modifier = Modifier.weight(1f)
                             .semantics {
                                 contentDescription =

@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
 /// 持有并下传，旋转换布局树后可恢复焦点
 /// （见 UI2WorkshopView.focusedField）。
 enum UI2WorkshopField: Hashable {
-    // heroTitle 是顶部面板曲名框焦点（曲名只此一处）
+    // heroTitle 是 06 步曲名框焦点（曲名只此一处）
     case title, heroTitle, structureName, outputName, commandName
 }
 
@@ -177,7 +177,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .voices: return "声部"
         case .layout: return "布局占地"
         case .simulator: return "模拟器"
-        case .export: return "其它导出"
+        case .export: return "注入 / 导出"
         case .batch: return "批量注入"
         }
     }
@@ -301,7 +301,7 @@ struct UI2WorkshopView: View {
     private var exportSourceManualTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
     /// 每首歌折叠管理展开态（默认展开当前歌）
-    @State private var songManageExpanded = true
+    @State private var songManageExpanded = false
     /// 01 多选勾选（供 07 批量注入）：与单选当前歌
     /// 分开，勾选不切歌；持久化逗号分隔 id。
     @AppStorage("ui2WorkshopBatchIDs")
@@ -841,7 +841,7 @@ struct UI2WorkshopView: View {
                 store.generateAndShare()
             } else {
                 store.setStatus(
-                    "还没识别存档里的音乐：先在顶部面板"
+                    "还没识别存档里的音乐：先在 06 步"
                         + "选存档压缩包进来识别，或切回"
                         + "「工坊所选歌」来源分享所选歌。",
                     error: true)
@@ -859,7 +859,7 @@ struct UI2WorkshopView: View {
         if exportDisabled(.functionPack) {
             session.setStatus(
                 "还不能分享：等估算完成，或检查声部"
-                    + "静音是否把声音全关了（见顶部面板"
+                    + "静音是否把声音全关了（见 06 步"
                     + "提示）。",
                 .warning)
             return
@@ -911,27 +911,11 @@ struct UI2WorkshopView: View {
         return session.song?.title ?? ""
     }
 
-    private var exportInjectPanel: some View {
+    /// 06 步内的注入/导出主体（不再置顶成巨卡）：
+    /// 来源→预览→加密→曲名指令→主按钮→完成卡，
+    /// 按直觉顺序排在 06 卡里，进工坊先看堆叠卡组。
+    private var exportInjectBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "archivebox.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(Color.white.opacity(0.16),
-                                in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("导出 / 注入")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
-                    Text("选来源 → 曲名指令已填好可改 → "
-                         + "点主按钮生成 → 完成卡在下方")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 0)
-            }
             exportSourceSelector
             realtimePreviewModule
             saveEncryptionSelector
@@ -945,33 +929,7 @@ struct UI2WorkshopView: View {
             statusLine
             doneCardArea
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
-                             style: .continuous)
-                .fill(LinearGradient(
-                    colors: cardColors(.export),
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
-                .overlay(RoundedRectangle(
-                    cornerRadius: DesignTokens.cardRadius,
-                    style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [.black.opacity(0.38),
-                                 .black.opacity(0.24)],
-                        startPoint: .top, endPoint: .bottom)))
-                .overlay(RoundedRectangle(
-                    cornerRadius: DesignTokens.cardRadius,
-                    style: .continuous)
-                    .stroke(Color.white.opacity(0.22),
-                            lineWidth: DesignTokens.glassStrokeWidth))
-                .shadow(color: .black.opacity(
-                            colorScheme == .dark ? 0.32 : 0.20),
-                        radius: 26, y: 14)
-        }
     }
-
 
     /// 实时预览：听到的就是将注入游戏的同一批
     /// 音（移调/静音/音色/叠加/来源全跟随，
@@ -1253,30 +1211,22 @@ struct UI2WorkshopView: View {
         } ?? ""
         switch injectPanelState {
         case .loading:
-            return "正在加载曲库…选好后曲名和指令"
-                + "自动填好，不用先填。"
+            return "正在加载曲库…"
         case .noTrack:
-            return "还没选曲：先选一首，曲名和 "
-                + "/function 指令会自动填好，不用先填。"
+            return "先在 01 选一首歌。"
         case .parseFailed:
-            return "\(name)解析失败，换一首；选好后"
-                + "曲名指令自动填好，不用先填。"
+            return "\(name)解析失败，换一首。"
         case .parsing:
-            return "\(name)解析中，解析完曲名指令"
-                + "自动填好，不用先填。"
+            return "\(name)解析中…"
         case .exporting:
             return "正在生成…完成后下方出完成卡"
                 + "并弹分享面板。"
         case .estimating:
-            return "\(name)估算中，曲名指令已填好"
-                + "可改，等估算完点主按钮。"
+            return "\(name)估算中…"
         case .noNotes:
-            return "\(name)没有可注入的音，先检查 "
-                + "03 声部静音；曲名指令已填好。"
+            return "\(name)没有可注入的音，检查 03 声部静音。"
         case .ready:
-            return "\(name)曲名指令已自动填好，"
-                + "不用先填；想改在点主按钮前改，"
-                + "改完立刻生效。"
+            return "\(name)已就绪，点主按钮生成。"
         }
     }
 
@@ -1307,8 +1257,7 @@ struct UI2WorkshopView: View {
                 stepRaw = UI2WorkshopStep.song.rawValue
             }
             session.setStatus(
-                "先在 01 选一首歌，曲名指令会自动填好，"
-                    + "再回顶部点「注入所选歌」。",
+                "先在 01 选一首歌，再回 06 点「注入所选歌」。",
                 .warning)
         case .parsing:
             session.setStatus("所选歌解析中，等解析完再注入。",
@@ -1409,8 +1358,7 @@ struct UI2WorkshopView: View {
                     label: "曲名（活动栏显示）",
                     placeholder: library.displayTitle(for: track),
                     text: $session.title,
-                    hint: "已自动填好，不用先填；想改现在改，"
-                        + "留空用原曲名",
+                    hint: "留空用原曲名",
                     focus: .heroTitle)
                     .disabled(session.isExporting)
                     .opacity(session.isExporting ? 0.5 : 1)
@@ -1428,7 +1376,7 @@ struct UI2WorkshopView: View {
                                 + "，文件名 "
                                 + session.commandName
                                 + ".mcpack"
-                            : "已自动填好；不改则带内容哈希防同名，改了原样用你的名字"),
+                            : "不改带内容哈希防同名"),
                     isError: session.commandNameError != nil,
                     focus: .commandName)
                     .disabled(session.isExporting)
@@ -1711,21 +1659,21 @@ struct UI2WorkshopView: View {
 
     private var pipeline: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            // 统一导出/注入面板恒置顶（见 exportInjectPanel）：
-            // 来源→字段→主按钮→完成卡全在这一张卡，
-            // 不埋 06 步、不与非当前来源混排。
-            VStack(spacing: DesignTokens.gap) {
-                exportInjectPanel
-                // 回归原来的 Wallet 堆叠样式：负间距
-                // 叠卡、展开卡置顶层。展开卡底部多留
-                // 堆叠量内边距，内容不被下一张卡压；
-                // Dock 避让靠下方 safeAreaInset。
-                // 正间距紧凑排布：无负间距层叠/缩放/
-                // 偏移，切换展开不跳位、不压内容。
-                VStack(spacing: 10) {
-                    ForEach(UI2WorkshopStep.allCases) {
-                        step in
+            // 进来先看堆叠卡组（Wallet 层叠回归）：
+            // 负间距叠卡露出每张边缘/编号/标题，
+            // 点哪张展开哪张、可全部折叠；注入/导出
+            // 在 06 步内，不置顶、不默认展开成巨卡。
+            VStack(spacing: 0) {
+                VStack(spacing: -22) {
+                    ForEach(Array(UI2WorkshopStep.allCases
+                        .enumerated()), id: \.element.id) {
+                        index, step in
                         stepCard(step)
+                            .scaleEffect(step == expanded
+                                ? 1 : 0.985, anchor: .top)
+                            .offset(y: step == expanded ? 0 : 4)
+                            .zIndex(step == expanded
+                                ? 100 : Double(index))
                     }
                 }
                 // 堆叠卡切换统一柔和弹簧：展开顶层上浮、
@@ -1786,8 +1734,6 @@ struct UI2WorkshopView: View {
                 .scrollDismissesKeyboard(.interactively)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 14) {
-                        // 横屏同样置顶：右栏首行就是统一面板
-                        exportInjectPanel
                         if let expanded {
                             stepCard(expanded)
                                 .transition(.opacity)
@@ -1910,7 +1856,7 @@ struct UI2WorkshopView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.white.opacity(0.16),
+                                .background(DesignTokens.duetOrange.opacity(0.85),
                                             in: Capsule())
                             Text(step.title)
                                 .font(DesignTokens.headingFont(17))
@@ -1961,7 +1907,9 @@ struct UI2WorkshopView: View {
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 16)
+                // 堆叠重叠 22：展开内容底部多留，
+                // 不被下一张卡压住；圆角连续无直角切
+                .padding(.bottom, 38)
                 .transition(.opacity.combined(
                     with: .move(edge: .top)))
             }
@@ -2063,9 +2011,7 @@ struct UI2WorkshopView: View {
             if session.isExporting {
                 return "导出中 \(Int(session.exportProgress * 100))%"
             }
-            return exportSource == .saveMusic
-                ? "当前来源是存档音乐，这里不混排"
-                : "所选歌的世界包/结构/塔注入"
+            return "选来源、预览、注入存档或导出文件"
         case .batch:
             return batchSelectedTracks.isEmpty
                 ? "01 勾选多首歌后一次注入同一存档"
@@ -3728,29 +3674,15 @@ struct UI2WorkshopView: View {
         }
     }
 
-    // MARK: 06 其它导出（主注入/行为包在顶部面板）
+    // MARK: 06 注入 / 导出（主体+其它格式同卡）
 
     private var exportContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if exportSource != .selectedSong {
-                Text("当前来源是存档里已有的音乐，注入和"
-                     + "导出行为包都在页面顶部面板；这里"
-                     + "不显示所选歌的其它格式，避免混排。")
-                    .font(.system(size: 13))
+        VStack(alignment: .leading, spacing: 12) {
+            exportInjectBody
+            if exportSource == .selectedSong {
+                Text("其它格式（01 勾选 2 首以上时结构自动批量打包）")
+                    .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.leading)
-            } else {
-                Text("所选歌的其它格式，曲名用顶部面板"
-                     + "填的「\(effectiveExportTitle)」；"
-                     + "注入所选歌和导出行为包在顶部面板；"
-                     + "第 07 种批量注入在 07 步，不在这里混排；"
-                     + "01 勾选 2 首以上时，结构文件自动"
-                     + "批量导出（每首独立 .mcstructure "
-                     + "打包，共勾选首数个文件）。"
-                     + "存出成功才记记录。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .multilineTextAlignment(.leading)
                 ForEach(visibleExportKinds) { kind in
                     exportButton(kind)
                 }
@@ -3874,7 +3806,7 @@ struct UI2WorkshopView: View {
     }
 
     /// 其它导出格式（注入所选歌/导出行为包
-    /// 已在顶部面板主按钮，不在这里重复列）；
+    /// 已在 06 步主按钮，不在这里重复列）；
     /// 世界包按语法排第一。
     private var visibleExportKinds: [WCExportKind] {
         let world: WCExportKind =
@@ -4420,9 +4352,6 @@ struct UI2WorkshopView: View {
     private var recordsList: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
-                // 页签常驻：上次停在记录页，进工坊
-                // 第一眼也得有统一面板，不靠切页找
-                exportInjectPanel
                 HStack {
                     Text("最近 20 条，分享保存成功才记录")
                         .font(.system(size: 12))
@@ -4448,7 +4377,7 @@ struct UI2WorkshopView: View {
                         Button {
                             tab = 0
                         } label: {
-                            Text("去顶部面板导出")
+                            Text("去 06 步导出")
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(DesignTokens.primaryInk)
                                 .padding(.horizontal, 20)

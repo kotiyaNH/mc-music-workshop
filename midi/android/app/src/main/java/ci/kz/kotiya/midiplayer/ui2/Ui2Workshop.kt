@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -135,6 +134,7 @@ import ui.feice.mochi.basic.MochiSelectionCheck
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiTextFieldDefaults
+import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
@@ -3841,7 +3841,7 @@ internal fun Ui2WorkshopPanel(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            Slider(
+                            MochiSlider(
                                 value = bucketLineCap.toFloat(),
                                 onValueChange = {
                                     setBucketLineCap(
@@ -3849,7 +3849,6 @@ internal fun Ui2WorkshopPanel(
                                     )
                                 },
                                 valueRange = 500f..8000f,
-                                steps = 14,
                                 modifier = Modifier.weight(1f)
                                     .semantics {
                                         contentDescription =
@@ -4111,6 +4110,631 @@ internal fun Ui2WorkshopPanel(
                         fontSize = if (wide) 14.sp else 13.sp,
                         fontWeight = FontWeight.Bold,
                     )
+            // 单一来源选择器：全屏只认这一个当前来源，
+            // 01 选什么、06 自定义名/预览/主按钮/回执
+            // 全跟它走；切来源清上一来源的状态文案，
+            // 回执按来源键隐藏不混排。
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for ((kind, label, desc) in listOf(
+                    Triple(
+                        Ui2SourceKind.SONG,
+                        "所选歌",
+                        "曲库选歌注入存档",
+                    ),
+                    Triple(
+                        Ui2SourceKind.ARCHIVE,
+                        "存档里已有的歌",
+                        "扫描存档转换生成",
+                    ),
+                )) {
+                    val sel = sourceKind == kind
+                    MochiSurface(
+                        modifier = Modifier.weight(1f)
+                            // 选中指示环保留（未选零描边，非装饰边）
+                            .border(
+                                if (sel) 1.5.dp else 0.dp,
+                                if (sel) {
+                                    Win.TextMain
+                                } else {
+                                    Color.Transparent
+                                },
+                                Ui2InnerShape,
+                            ),
+                        enabled = !exporting && !archiveBusy,
+                        shape = Ui2InnerShape,
+                        color = if (sel) {
+                            Color(0xFF1E6B4A)
+                        } else {
+                            Ui2.CardFill
+                        },
+                        contentColor = if (sel) {
+                            Color.White
+                        } else {
+                            Win.TextMain
+                        },
+                        onClick = {
+                            if (!sel) {
+                                sourceKindName = kind.name
+                                status = null
+                                statusError = false
+                                copiedPlayCommand = null
+                                pendingInject = null
+                                injectRetry = null
+                            }
+                        },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(
+                                    horizontal = 14.dp,
+                                    vertical = 8.dp,
+                                ),
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    label,
+                                    color = if (sel) {
+                                        Color.White
+                                    } else {
+                                        Win.TextMain
+                                    },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    desc,
+                                    color = if (sel) {
+                                        Color.White
+                                            .copy(alpha = 0.8f)
+                                    } else {
+                                        Win.TextDim
+                                    },
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (sel) {
+                                Spacer(Modifier.width(6.dp))
+                                MochiSelectionCheck(true)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 实时预览：与注入同一批 effectiveNotes
+            // （移调/静音/音色/叠加/来源跟随），pitch
+            // 直算不折叠、居中，发声用真实音色包采样
+            // （不可用才合成回退并明示）。播放/暂停/
+            // 拖动；改参数自动停清会话，防旧参数冒充。
+            run {
+                val previewPlaying by CorePlayer
+                    .gamePreviewPlaying.collectAsState()
+                val previewPaused by CorePlayer
+                    .gamePreviewPaused.collectAsState()
+                val previewPreparing by CorePlayer
+                    .gamePreviewPreparing.collectAsState()
+                val previewProgress by CorePlayer
+                    .gamePreviewProgress.collectAsState()
+                val previewTimbre by CorePlayer
+                    .gamePreviewTimbreLabel.collectAsState()
+                val previewActive = previewPlaying ||
+                    previewPaused || previewPreparing
+                var previewScrub by remember {
+                    mutableStateOf<Float?>(null)
+                }
+                // 参数指纹补全：旧版漏混音台静音/独奏/
+                // 通道音量/当前播放曲（mixerApplies 随
+                // 它变）与扫描结果身份，改这些旧预览
+                // 照播冒充新效果。
+                val previewKey = listOf(
+                    sourceKindName, song?.id,
+                    System.identityHashCode(parsed),
+                    soundOverrides, mutedVoices,
+                    layerEnabled, layerSound, mixerApplies,
+                    if (mixerApplies) mutedChannels
+                    else emptySet(),
+                    if (mixerApplies) soloChannels
+                    else emptySet(),
+                    if (mixerApplies) channelUserVolumes
+                    else emptyMap(),
+                    if (mixerApplies) transpose else 0,
+                    if (mixerApplies) currentSong?.id
+                    else null,
+                    selectedArchivePath,
+                    System.identityHashCode(
+                        selectedArchiveScan,
+                    ),
+                )
+                LaunchedEffect(previewKey) {
+                    if (CorePlayer.gamePreviewActive) {
+                        CorePlayer.stopGamePreview()
+                    }
+                    previewScrub = null
+                }
+                DisposableEffect(Unit) {
+                    onDispose { CorePlayer.stopGamePreview() }
+                }
+                // 游戏音色 → GM 真实采样：MC harp 本体
+                // 钢琴类、bell 钟琴类、bass 原声贝斯；
+                // 旧版 flute→41 小提琴、bell→8 钢片琴、
+                // bass→33 电贝斯全偏。与 iOS 逐项一致。
+                fun programFor(sound: Sound): Int =
+                    when (sound) {
+                        Sound.HARP -> 0
+                        Sound.BASS -> 32
+                        Sound.GUITAR -> 24
+                        Sound.FLUTE -> 73
+                        Sound.BELL -> 9
+                        Sound.DRUMS -> 0
+                    }
+                // 存档鼓件 bd/snare/hat+pitch → GM 鼓
+                // 音高（drumMap 逆查最近档；旧版不在
+                // Sound 里全落 harp 高音）。
+                fun drumMidiFor(
+                    name: String, pitch: Double,
+                ): Int? {
+                    val table = mapOf(
+                        "bd" to listOf(
+                            0.8 to 41, 0.9 to 43, 1.0 to 36,
+                            1.1 to 47, 1.2 to 48, 1.3 to 50,
+                        ),
+                        "snare" to listOf(
+                            0.8 to 39, 1.0 to 38,
+                        ),
+                        "hat" to listOf(
+                            0.6 to 49, 0.65 to 57, 0.7 to 37,
+                            0.8 to 46, 0.85 to 51, 0.9 to 44,
+                            1.0 to 42, 1.2 to 54,
+                        ),
+                    )
+                    return table[name]?.minByOrNull {
+                        kotlin.math.abs(it.first - pitch)
+                    }?.second
+                }
+                val previewTitle = if (
+                    sourceKind == Ui2SourceKind.SONG
+                ) {
+                    currentSourceName()
+                } else {
+                    selectedArchiveScan?.title
+                        ?: "选存档识别后可预览"
+                }
+                val previewRange = if (
+                    sourceKind == Ui2SourceKind.SONG
+                ) {
+                    val midis = parsed?.notes
+                        ?.filter { it.sound != Sound.DRUMS }
+                        ?.map { it.midi }.orEmpty()
+                    val shift = if (mixerApplies) {
+                        transpose
+                    } else {
+                        0
+                    }
+                    if (midis.isEmpty()) {
+                        "先选一首歌"
+                    } else {
+                        "音域 MIDI " +
+                            "${(midis.min() + shift).coerceIn(0, 127)}" +
+                            "–${(midis.max() + shift).coerceIn(0, 127)}" +
+                            " · pitch 直算不折叠 · 移调 $shift"
+                    }
+                } else {
+                    "来源：存档已有音乐 · " +
+                        "${selectedArchiveScan?.playsoundCount ?: 0} 音"
+                }
+                MochiSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = Ui2InnerShape,
+                    color = Ui2.CardFill,
+                    contentColor = Win.TextMain,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "实时预览",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                if (previewPreparing) {
+                                    "音色包准备中…"
+                                } else {
+                                    previewTimbre
+                                },
+                                fontSize = 11.sp,
+                                color = Win.TextDim,
+                                maxLines = 1,
+                                overflow =
+                                    TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (previewActive) {
+                                // 热区扩到 44 高（原 padding 4 只有
+                                // 约 25dp），按压形变走库默认值
+                                Text(
+                                    "停止",
+                                    fontSize = 12.sp,
+                                    fontWeight =
+                                        FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .mochiPressDeform()
+                                        .clickable(role = Role.Button) {
+                                            CorePlayer
+                                                .stopGamePreview()
+                                        }
+                                        .padding(
+                                            horizontal = 8.dp,
+                                            vertical = 12.dp,
+                                        ),
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(12.dp),
+                        ) {
+                            MochiIconButton(
+                                onClick = {
+                                    when {
+                                        previewPlaying ->
+                                            CorePlayer
+                                                .pauseGamePreview()
+                                        previewPaused ||
+                                            previewPreparing -> {
+                                            if (!CorePlayer
+                                                    .resumeGamePreview()
+                                            ) {
+                                                status =
+                                                    "主播放进行中，先暂停再实时预览"
+                                                statusError = true
+                                            }
+                                        }
+                                        else -> {
+                                            val notes = if (
+                                                sourceKind ==
+                                                    Ui2SourceKind.SONG
+                                            ) {
+                                                val current = parsed
+                                                if (current == null) {
+                                                    emptyList()
+                                                } else {
+                                                    // 力度按游戏
+                                                    // volume 直算：
+                                                    // 旧逆公式丢
+                                                    // 通道音量/叠加
+                                                    MusicExporter
+                                                        .effectiveNotes(
+                                                            current,
+                                                            optionsFor(16),
+                                                        ).map { note ->
+                                                            CorePlayer
+                                                                .GamePreviewNote(
+                                                                    tick = note.gameTick,
+                                                                    program = programFor(note.sound),
+                                                                    midi = note.midi,
+                                                                    velocity = (note.volume.coerceIn(0.0, 1.0) * 127)
+                                                                        .roundToInt()
+                                                                        .coerceIn(1, 127),
+                                                                    isDrums = note.sound == Sound.DRUMS,
+                                                                )
+                                                        }
+                                                }
+                                            } else {
+                                                selectedArchiveScan
+                                                    ?.events
+                                                    ?.mapNotNull { event ->
+                                                        val pitch =
+                                                            event.pitch
+                                                                ?: return@mapNotNull null
+                                                        if (pitch <= 0 ||
+                                                            !pitch.isFinite()
+                                                        ) {
+                                                            return@mapNotNull null
+                                                        }
+                                                        val velocity =
+                                                            ((event.volume ?: 1.0)
+                                                                .coerceIn(0.0, 1.0) * 127)
+                                                                .roundToInt()
+                                                                .coerceIn(1, 127)
+                                                        val name = event.sound
+                                                            .removePrefix("note.")
+                                                        val drum = drumMidiFor(
+                                                            name, pitch,
+                                                        )
+                                                        if (drum != null) {
+                                                            return@mapNotNull CorePlayer
+                                                                .GamePreviewNote(
+                                                                    tick = event.tick.coerceAtLeast(0),
+                                                                    program = 0,
+                                                                    midi = drum,
+                                                                    velocity = velocity,
+                                                                    isDrums = true,
+                                                                )
+                                                        }
+                                                        val sound = Sound
+                                                            .fromId(name)
+                                                        val midi = (
+                                                            sound.base +
+                                                                12 * kotlin.math.log2(pitch)
+                                                            ).roundToInt()
+                                                            .coerceIn(0, 127)
+                                                        CorePlayer
+                                                            .GamePreviewNote(
+                                                                tick = event.tick.coerceAtLeast(0),
+                                                                program = programFor(sound),
+                                                                midi = midi,
+                                                                velocity = velocity,
+                                                                isDrums = false,
+                                                            )
+                                                    }.orEmpty()
+                                            }
+                                            if (notes.isEmpty()) {
+                                                status = "还没有可预览的音，先选歌或识别存档"
+                                                statusError = true
+                                            } else if (
+                                                !CorePlayer
+                                                    .toggleGamePreview(notes)
+                                            ) {
+                                                status = "主播放进行中，先暂停再实时预览"
+                                                statusError = true
+                                            }
+                                        }
+                                    }
+                                },
+                                size = 48.dp,
+                            ) {
+                                Text(
+                                    if (previewPlaying) {
+                                        "❚❚"
+                                    } else {
+                                        "▶"
+                                    },
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    previewTitle,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow =
+                                        TextOverflow.Ellipsis,
+                                )
+                                MochiSlider(
+                                    value = previewScrub
+                                        ?: previewProgress
+                                            .coerceIn(0f, 1f),
+                                    onValueChange = {
+                                        previewScrub = it
+                                    },
+                                    onValueChangeFinished = {
+                                        previewScrub?.let {
+                                            CorePlayer
+                                                .seekGamePreview(it)
+                                        }
+                                        previewScrub = null
+                                    },
+                                    valueRange = 0f..1f,
+                                    enabled = previewActive,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics {
+                                            contentDescription =
+                                                "实时预览进度"
+                                        },
+                                )
+                                Text(
+                                    previewRange,
+                                    fontSize = 11.sp,
+                                    color = Win.TextDim,
+                                    maxLines = 1,
+                                    overflow =
+                                        TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 主按钮跟当前来源：所选歌=选存档注入副本；
+            // 存档来源=注入函数并导出该存档副本（未就绪
+            // 回 01 导入/扫描）。名字默认填好，06 可改。
+            val heroIsSong =
+                sourceKind == Ui2SourceKind.SONG
+            val heroBusy = exporting || archiveBusy
+            val heroReady = if (heroIsSong) {
+                song != null && parsed != null && !heroBusy
+            } else {
+                selectedArchiveEntry != null &&
+                    selectedArchiveScan != null &&
+                    (selectedArchiveScan?.playsoundCount ?: 0) > 0 &&
+                    !heroBusy
+            }
+            val heroEnabled = !heroBusy
+            val heroTitle = when {
+                heroBusy -> "正在处理，请稍等"
+                heroIsSong && song == null ->
+                    "先选一首歌，再注入存档"
+                heroIsSong && parseError != null ->
+                    "这首歌解析失败，暂不能注入"
+                heroIsSong && parsed == null ->
+                    "正在解析「${songExportTitle()}」…"
+                heroIsSong ->
+                    "选存档注入「${currentSourceName()}」"
+                selectedArchiveEntry == null ->
+                    "导入存档，扫描已有的歌"
+                selectedArchiveScan == null ->
+                    "扫描「${selectedArchiveEntry?.name}」"
+                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
+                    "这个存档里没扫到歌"
+                else ->
+                    "注入「${currentSourceName()}」并导出副本"
+            }
+            val heroSub = when {
+                heroBusy -> stage.ifBlank {
+                    "导出/注入进行中"
+                }
+                heroIsSong && song == null ->
+                    "曲库为空，点这里看选曲（01）"
+                heroIsSong && parseError != null ->
+                    "点这里回 01 选曲查看原因"
+                heroIsSong && parsed == null ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "解析完成点此选存档注入副本"
+                heroIsSong && parseWarning != null ->
+                    "⚠ 部分解析 · 歌曲名已自动填好，06 " +
+                        "可改；点此选存档，确认后注入生成" +
+                        "副本（原存档不动）"
+                heroIsSong ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "点此选存档，确认后注入生成副本" +
+                        "（原存档不动）"
+                selectedArchiveEntry == null ->
+                    "点这里去 01 导入存档压缩包"
+                selectedArchiveScan == null ->
+                    "点这里去 01 扫描，曲名自动填好"
+                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
+                    "点这里回 01 换一个存档扫描"
+                else ->
+                    "歌曲名已自动填好不用先填，06 可改；" +
+                        "点此注入函数并导出存档副本" +
+                        "（原存档不动）"
+            }
+            val heroGuard = remember { Ui2ClickGuard(500L) }
+            MochiSurface(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = if (wide) 76.dp else 72.dp)
+                    // 选中指示环保留（未选零描边，非装饰边）
+                    .border(
+                        if (heroReady) 1.5.dp else 0.dp,
+                        if (heroReady) {
+                            Color.White.copy(alpha = 0.85f)
+                        } else {
+                            Color.Transparent
+                        },
+                        Ui2CardShape,
+                    )
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "$heroTitle。$heroSub"
+                    },
+                enabled = heroEnabled,
+                shape = Ui2CardShape,
+                color = if (heroReady) {
+                    Color(0xFF1E6B4A)
+                } else {
+                    Ui2.CardFill
+                },
+                contentColor = if (heroReady) {
+                    Color.White
+                } else {
+                    Win.TextMain
+                },
+                onClick = if (heroEnabled) {
+                    {
+                        if (heroGuard.tryAcquire()) {
+                            when {
+                                heroReady && heroIsSong -> {
+                                    pendingInjectKind =
+                                        Ui2ExportKind
+                                            .INJECT_FUNCTION
+                                    onPickSave()
+                                }
+                                heroReady && !heroIsSong -> {
+                                    selectedArchiveEntry?.let {
+                                        injectAndExportArchive(it)
+                                    }
+                                }
+                                else -> {
+                                    tab = 0
+                                    expanded = 0
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(
+                            horizontal = 18.dp,
+                            vertical = 12.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            heroTitle,
+                            color = if (heroReady) {
+                                Color.White
+                            } else {
+                                Win.TextMain
+                            },
+                            fontSize = if (wide) 19.sp else 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            heroSub,
+                            color = if (heroReady) {
+                                Color.White.copy(alpha = 0.85f)
+                            } else {
+                                Win.TextDim
+                            },
+                            fontSize = 12.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (heroEnabled) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "›",
+                            color = if (heroReady) {
+                                Color.White
+                            } else {
+                                Win.TextDim
+                            },
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+                    Spacer(Modifier.height(12.dp))
                     Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.fillMaxWidth().clickable {
@@ -4139,7 +4763,7 @@ internal fun Ui2WorkshopPanel(
                     if (songManageExpanded) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "曲名（活动栏显示，已自动填好可改）",
+                        "曲名（活动栏显示）",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -4250,7 +4874,7 @@ internal fun Ui2WorkshopPanel(
                                     currentCommandName() +
                                     ".mcpack"
                             } else {
-                                "已自动填好；不改则带内容哈希防同名，改了原样用你的名字"
+                                "不改带内容哈希防同名"
                             },
                         color = if (
                             currentCommandError() != null
@@ -4331,7 +4955,7 @@ internal fun Ui2WorkshopPanel(
                                     fontWeight =
                                         FontWeight.SemiBold,
                                 )
-                                Slider(
+                                MochiSlider(
                                     value = bucketLineCap
                                         .toFloat(),
                                     onValueChange = {
@@ -4341,7 +4965,6 @@ internal fun Ui2WorkshopPanel(
                                         )
                                     },
                                     valueRange = 500f..8000f,
-                                    steps = 14,
                                     modifier = Modifier
                                         .weight(1f)
                                         .semantics {
@@ -5166,630 +5789,6 @@ internal fun Ui2WorkshopPanel(
                 }
             }
 
-            // 单一来源选择器：全屏只认这一个当前来源，
-            // 01 选什么、06 自定义名/预览/主按钮/回执
-            // 全跟它走；切来源清上一来源的状态文案，
-            // 回执按来源键隐藏不混排。
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for ((kind, label, desc) in listOf(
-                    Triple(
-                        Ui2SourceKind.SONG,
-                        "所选歌",
-                        "曲库选歌注入存档",
-                    ),
-                    Triple(
-                        Ui2SourceKind.ARCHIVE,
-                        "存档里已有的歌",
-                        "扫描存档转换生成",
-                    ),
-                )) {
-                    val sel = sourceKind == kind
-                    MochiSurface(
-                        modifier = Modifier.weight(1f)
-                            // 选中指示环保留（未选零描边，非装饰边）
-                            .border(
-                                if (sel) 1.5.dp else 0.dp,
-                                if (sel) {
-                                    Win.TextMain
-                                } else {
-                                    Color.Transparent
-                                },
-                                Ui2InnerShape,
-                            ),
-                        enabled = !exporting && !archiveBusy,
-                        shape = Ui2InnerShape,
-                        color = if (sel) {
-                            Color(0xFF1E6B4A)
-                        } else {
-                            Ui2.CardFill
-                        },
-                        contentColor = if (sel) {
-                            Color.White
-                        } else {
-                            Win.TextMain
-                        },
-                        onClick = {
-                            if (!sel) {
-                                sourceKindName = kind.name
-                                status = null
-                                statusError = false
-                                copiedPlayCommand = null
-                                pendingInject = null
-                                injectRetry = null
-                            }
-                        },
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(
-                                    horizontal = 14.dp,
-                                    vertical = 8.dp,
-                                ),
-                            verticalAlignment =
-                                Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    label,
-                                    color = if (sel) {
-                                        Color.White
-                                    } else {
-                                        Win.TextMain
-                                    },
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    desc,
-                                    color = if (sel) {
-                                        Color.White
-                                            .copy(alpha = 0.8f)
-                                    } else {
-                                        Win.TextDim
-                                    },
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (sel) {
-                                Spacer(Modifier.width(6.dp))
-                                MochiSelectionCheck(true)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            // 实时预览：与注入同一批 effectiveNotes
-            // （移调/静音/音色/叠加/来源跟随），pitch
-            // 直算不折叠、居中，发声用真实音色包采样
-            // （不可用才合成回退并明示）。播放/暂停/
-            // 拖动；改参数自动停清会话，防旧参数冒充。
-            run {
-                val previewPlaying by CorePlayer
-                    .gamePreviewPlaying.collectAsState()
-                val previewPaused by CorePlayer
-                    .gamePreviewPaused.collectAsState()
-                val previewPreparing by CorePlayer
-                    .gamePreviewPreparing.collectAsState()
-                val previewProgress by CorePlayer
-                    .gamePreviewProgress.collectAsState()
-                val previewTimbre by CorePlayer
-                    .gamePreviewTimbreLabel.collectAsState()
-                val previewActive = previewPlaying ||
-                    previewPaused || previewPreparing
-                var previewScrub by remember {
-                    mutableStateOf<Float?>(null)
-                }
-                // 参数指纹补全：旧版漏混音台静音/独奏/
-                // 通道音量/当前播放曲（mixerApplies 随
-                // 它变）与扫描结果身份，改这些旧预览
-                // 照播冒充新效果。
-                val previewKey = listOf(
-                    sourceKindName, song?.id,
-                    System.identityHashCode(parsed),
-                    soundOverrides, mutedVoices,
-                    layerEnabled, layerSound, mixerApplies,
-                    if (mixerApplies) mutedChannels
-                    else emptySet(),
-                    if (mixerApplies) soloChannels
-                    else emptySet(),
-                    if (mixerApplies) channelUserVolumes
-                    else emptyMap(),
-                    if (mixerApplies) transpose else 0,
-                    if (mixerApplies) currentSong?.id
-                    else null,
-                    selectedArchivePath,
-                    System.identityHashCode(
-                        selectedArchiveScan,
-                    ),
-                )
-                LaunchedEffect(previewKey) {
-                    if (CorePlayer.gamePreviewActive) {
-                        CorePlayer.stopGamePreview()
-                    }
-                    previewScrub = null
-                }
-                DisposableEffect(Unit) {
-                    onDispose { CorePlayer.stopGamePreview() }
-                }
-                // 游戏音色 → GM 真实采样：MC harp 本体
-                // 钢琴类、bell 钟琴类、bass 原声贝斯；
-                // 旧版 flute→41 小提琴、bell→8 钢片琴、
-                // bass→33 电贝斯全偏。与 iOS 逐项一致。
-                fun programFor(sound: Sound): Int =
-                    when (sound) {
-                        Sound.HARP -> 0
-                        Sound.BASS -> 32
-                        Sound.GUITAR -> 24
-                        Sound.FLUTE -> 73
-                        Sound.BELL -> 9
-                        Sound.DRUMS -> 0
-                    }
-                // 存档鼓件 bd/snare/hat+pitch → GM 鼓
-                // 音高（drumMap 逆查最近档；旧版不在
-                // Sound 里全落 harp 高音）。
-                fun drumMidiFor(
-                    name: String, pitch: Double,
-                ): Int? {
-                    val table = mapOf(
-                        "bd" to listOf(
-                            0.8 to 41, 0.9 to 43, 1.0 to 36,
-                            1.1 to 47, 1.2 to 48, 1.3 to 50,
-                        ),
-                        "snare" to listOf(
-                            0.8 to 39, 1.0 to 38,
-                        ),
-                        "hat" to listOf(
-                            0.6 to 49, 0.65 to 57, 0.7 to 37,
-                            0.8 to 46, 0.85 to 51, 0.9 to 44,
-                            1.0 to 42, 1.2 to 54,
-                        ),
-                    )
-                    return table[name]?.minByOrNull {
-                        kotlin.math.abs(it.first - pitch)
-                    }?.second
-                }
-                val previewTitle = if (
-                    sourceKind == Ui2SourceKind.SONG
-                ) {
-                    currentSourceName()
-                } else {
-                    selectedArchiveScan?.title
-                        ?: "选存档识别后可预览"
-                }
-                val previewRange = if (
-                    sourceKind == Ui2SourceKind.SONG
-                ) {
-                    val midis = parsed?.notes
-                        ?.filter { it.sound != Sound.DRUMS }
-                        ?.map { it.midi }.orEmpty()
-                    val shift = if (mixerApplies) {
-                        transpose
-                    } else {
-                        0
-                    }
-                    if (midis.isEmpty()) {
-                        "先选一首歌"
-                    } else {
-                        "音域 MIDI " +
-                            "${(midis.min() + shift).coerceIn(0, 127)}" +
-                            "–${(midis.max() + shift).coerceIn(0, 127)}" +
-                            " · pitch 直算不折叠 · 移调 $shift"
-                    }
-                } else {
-                    "来源：存档已有音乐 · " +
-                        "${selectedArchiveScan?.playsoundCount ?: 0} 音"
-                }
-                MochiSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = Ui2InnerShape,
-                    color = Ui2.CardFill,
-                    contentColor = Win.TextMain,
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement =
-                            Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            verticalAlignment =
-                                Alignment.CenterVertically,
-                            horizontalArrangement =
-                                Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "实时预览",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                if (previewPreparing) {
-                                    "音色包准备中…"
-                                } else {
-                                    previewTimbre
-                                },
-                                fontSize = 11.sp,
-                                color = Win.TextDim,
-                                maxLines = 1,
-                                overflow =
-                                    TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (previewActive) {
-                                // 热区扩到 44 高（原 padding 4 只有
-                                // 约 25dp），按压形变走库默认值
-                                Text(
-                                    "停止",
-                                    fontSize = 12.sp,
-                                    fontWeight =
-                                        FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .mochiPressDeform()
-                                        .clickable(role = Role.Button) {
-                                            CorePlayer
-                                                .stopGamePreview()
-                                        }
-                                        .padding(
-                                            horizontal = 8.dp,
-                                            vertical = 12.dp,
-                                        ),
-                                )
-                            }
-                        }
-                        Row(
-                            verticalAlignment =
-                                Alignment.CenterVertically,
-                            horizontalArrangement =
-                                Arrangement.spacedBy(12.dp),
-                        ) {
-                            MochiIconButton(
-                                onClick = {
-                                    when {
-                                        previewPlaying ->
-                                            CorePlayer
-                                                .pauseGamePreview()
-                                        previewPaused ||
-                                            previewPreparing -> {
-                                            if (!CorePlayer
-                                                    .resumeGamePreview()
-                                            ) {
-                                                status =
-                                                    "主播放进行中，先暂停再实时预览"
-                                                statusError = true
-                                            }
-                                        }
-                                        else -> {
-                                            val notes = if (
-                                                sourceKind ==
-                                                    Ui2SourceKind.SONG
-                                            ) {
-                                                val current = parsed
-                                                if (current == null) {
-                                                    emptyList()
-                                                } else {
-                                                    // 力度按游戏
-                                                    // volume 直算：
-                                                    // 旧逆公式丢
-                                                    // 通道音量/叠加
-                                                    MusicExporter
-                                                        .effectiveNotes(
-                                                            current,
-                                                            optionsFor(16),
-                                                        ).map { note ->
-                                                            CorePlayer
-                                                                .GamePreviewNote(
-                                                                    tick = note.gameTick,
-                                                                    program = programFor(note.sound),
-                                                                    midi = note.midi,
-                                                                    velocity = (note.volume.coerceIn(0.0, 1.0) * 127)
-                                                                        .roundToInt()
-                                                                        .coerceIn(1, 127),
-                                                                    isDrums = note.sound == Sound.DRUMS,
-                                                                )
-                                                        }
-                                                }
-                                            } else {
-                                                selectedArchiveScan
-                                                    ?.events
-                                                    ?.mapNotNull { event ->
-                                                        val pitch =
-                                                            event.pitch
-                                                                ?: return@mapNotNull null
-                                                        if (pitch <= 0 ||
-                                                            !pitch.isFinite()
-                                                        ) {
-                                                            return@mapNotNull null
-                                                        }
-                                                        val velocity =
-                                                            ((event.volume ?: 1.0)
-                                                                .coerceIn(0.0, 1.0) * 127)
-                                                                .roundToInt()
-                                                                .coerceIn(1, 127)
-                                                        val name = event.sound
-                                                            .removePrefix("note.")
-                                                        val drum = drumMidiFor(
-                                                            name, pitch,
-                                                        )
-                                                        if (drum != null) {
-                                                            return@mapNotNull CorePlayer
-                                                                .GamePreviewNote(
-                                                                    tick = event.tick.coerceAtLeast(0),
-                                                                    program = 0,
-                                                                    midi = drum,
-                                                                    velocity = velocity,
-                                                                    isDrums = true,
-                                                                )
-                                                        }
-                                                        val sound = Sound
-                                                            .fromId(name)
-                                                        val midi = (
-                                                            sound.base +
-                                                                12 * kotlin.math.log2(pitch)
-                                                            ).roundToInt()
-                                                            .coerceIn(0, 127)
-                                                        CorePlayer
-                                                            .GamePreviewNote(
-                                                                tick = event.tick.coerceAtLeast(0),
-                                                                program = programFor(sound),
-                                                                midi = midi,
-                                                                velocity = velocity,
-                                                                isDrums = false,
-                                                            )
-                                                    }.orEmpty()
-                                            }
-                                            if (notes.isEmpty()) {
-                                                status = "还没有可预览的音，先选歌或识别存档"
-                                                statusError = true
-                                            } else if (
-                                                !CorePlayer
-                                                    .toggleGamePreview(notes)
-                                            ) {
-                                                status = "主播放进行中，先暂停再实时预览"
-                                                statusError = true
-                                            }
-                                        }
-                                    }
-                                },
-                                size = 48.dp,
-                            ) {
-                                Text(
-                                    if (previewPlaying) {
-                                        "❚❚"
-                                    } else {
-                                        "▶"
-                                    },
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Column(
-                                Modifier.weight(1f),
-                                verticalArrangement =
-                                    Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    previewTitle,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow =
-                                        TextOverflow.Ellipsis,
-                                )
-                                Slider(
-                                    value = previewScrub
-                                        ?: previewProgress
-                                            .coerceIn(0f, 1f),
-                                    onValueChange = {
-                                        previewScrub = it
-                                    },
-                                    onValueChangeFinished = {
-                                        previewScrub?.let {
-                                            CorePlayer
-                                                .seekGamePreview(it)
-                                        }
-                                        previewScrub = null
-                                    },
-                                    valueRange = 0f..1f,
-                                    enabled = previewActive,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .semantics {
-                                            contentDescription =
-                                                "实时预览进度"
-                                        },
-                                )
-                                Text(
-                                    previewRange,
-                                    fontSize = 11.sp,
-                                    color = Win.TextDim,
-                                    maxLines = 1,
-                                    overflow =
-                                        TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            // 主按钮跟当前来源：所选歌=选存档注入副本；
-            // 存档来源=注入函数并导出该存档副本（未就绪
-            // 回 01 导入/扫描）。名字默认填好，06 可改。
-            val heroIsSong =
-                sourceKind == Ui2SourceKind.SONG
-            val heroBusy = exporting || archiveBusy
-            val heroReady = if (heroIsSong) {
-                song != null && parsed != null && !heroBusy
-            } else {
-                selectedArchiveEntry != null &&
-                    selectedArchiveScan != null &&
-                    (selectedArchiveScan?.playsoundCount ?: 0) > 0 &&
-                    !heroBusy
-            }
-            val heroEnabled = !heroBusy
-            val heroTitle = when {
-                heroBusy -> "正在处理，请稍等"
-                heroIsSong && song == null ->
-                    "先选一首歌，再注入存档"
-                heroIsSong && parseError != null ->
-                    "这首歌解析失败，暂不能注入"
-                heroIsSong && parsed == null ->
-                    "正在解析「${songExportTitle()}」…"
-                heroIsSong ->
-                    "选存档注入「${currentSourceName()}」"
-                selectedArchiveEntry == null ->
-                    "导入存档，扫描已有的歌"
-                selectedArchiveScan == null ->
-                    "扫描「${selectedArchiveEntry?.name}」"
-                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
-                    "这个存档里没扫到歌"
-                else ->
-                    "注入「${currentSourceName()}」并导出副本"
-            }
-            val heroSub = when {
-                heroBusy -> stage.ifBlank {
-                    "导出/注入进行中"
-                }
-                heroIsSong && song == null ->
-                    "曲库为空，点这里看选曲（01）"
-                heroIsSong && parseError != null ->
-                    "点这里回 01 选曲查看原因"
-                heroIsSong && parsed == null ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
-                        "解析完成点此选存档注入副本"
-                heroIsSong && parseWarning != null ->
-                    "⚠ 部分解析 · 歌曲名已自动填好，06 " +
-                        "可改；点此选存档，确认后注入生成" +
-                        "副本（原存档不动）"
-                heroIsSong ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
-                        "点此选存档，确认后注入生成副本" +
-                        "（原存档不动）"
-                selectedArchiveEntry == null ->
-                    "点这里去 01 导入存档压缩包"
-                selectedArchiveScan == null ->
-                    "点这里去 01 扫描，曲名自动填好"
-                (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
-                    "点这里回 01 换一个存档扫描"
-                else ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
-                        "点此注入函数并导出存档副本" +
-                        "（原存档不动）"
-            }
-            val heroGuard = remember { Ui2ClickGuard(500L) }
-            MochiSurface(
-                modifier = Modifier.fillMaxWidth()
-                    .heightIn(min = if (wide) 76.dp else 72.dp)
-                    // 选中指示环保留（未选零描边，非装饰边）
-                    .border(
-                        if (heroReady) 1.5.dp else 0.dp,
-                        if (heroReady) {
-                            Color.White.copy(alpha = 0.85f)
-                        } else {
-                            Color.Transparent
-                        },
-                        Ui2CardShape,
-                    )
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "$heroTitle。$heroSub"
-                    },
-                enabled = heroEnabled,
-                shape = Ui2CardShape,
-                color = if (heroReady) {
-                    Color(0xFF1E6B4A)
-                } else {
-                    Ui2.CardFill
-                },
-                contentColor = if (heroReady) {
-                    Color.White
-                } else {
-                    Win.TextMain
-                },
-                onClick = if (heroEnabled) {
-                    {
-                        if (heroGuard.tryAcquire()) {
-                            when {
-                                heroReady && heroIsSong -> {
-                                    pendingInjectKind =
-                                        Ui2ExportKind
-                                            .INJECT_FUNCTION
-                                    onPickSave()
-                                }
-                                heroReady && !heroIsSong -> {
-                                    selectedArchiveEntry?.let {
-                                        injectAndExportArchive(it)
-                                    }
-                                }
-                                else -> {
-                                    tab = 0
-                                    expanded = 0
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    null
-                },
-            ) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .padding(
-                            horizontal = 18.dp,
-                            vertical = 12.dp,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            heroTitle,
-                            color = if (heroReady) {
-                                Color.White
-                            } else {
-                                Win.TextMain
-                            },
-                            fontSize = if (wide) 19.sp else 17.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            heroSub,
-                            color = if (heroReady) {
-                                Color.White.copy(alpha = 0.85f)
-                            } else {
-                                Win.TextDim
-                            },
-                            fontSize = 12.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (heroEnabled) {
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "›",
-                            color = if (heroReady) {
-                                Color.White
-                            } else {
-                                Win.TextDim
-                            },
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
             // 页签按左右位置横滑：记录在右、流水线在左
             AnimatedContent(
                 targetState = tab,
@@ -5905,10 +5904,14 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
             } else {
+                // 堆叠卡组：负间距层叠露出边缘/编号/标题，
+                // 点哪张展开哪张、可全部折叠（回归 Wallet）
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(bottom = ShellTokens.PageMargin),
+                    verticalArrangement =
+                        Arrangement.spacedBy((-22).dp),
                 ) {
                     Ui2Steps.forEachIndexed { index, step ->
                         val isOpen = expanded == index
@@ -5921,10 +5924,6 @@ internal fun Ui2WorkshopPanel(
                                 expanded = if (isOpen) -1 else index
                             },
                         ) { stepContent(index) }
-                        // 统一紧凑间距：切换不跳位
-                        if (index < Ui2Steps.lastIndex) {
-                            Spacer(Modifier.height(10.dp))
-                        }
                     }
                     status?.let {
                         Ui2StatusLine(it, statusError)
@@ -6015,7 +6014,7 @@ private fun Ui2StepCard(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(step.number, color = Color.White.copy(alpha = 0.75f),
+                Text(step.number, color = Color(0xFFD97757),
                     fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
                 Text(step.title, color = Color.White,
@@ -6050,6 +6049,9 @@ private fun Ui2StepCard(
                 Ui2Expand(expanded) {
                     Spacer(Modifier.height(8.dp))
                     content()
+                    // 堆叠重叠 22dp：展开内容底部多留，
+                    // 不被下一张卡压住，无直角断崖
+                    Spacer(Modifier.height(22.dp))
                 }
             }
         }

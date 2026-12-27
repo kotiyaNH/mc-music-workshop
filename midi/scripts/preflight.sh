@@ -695,8 +695,8 @@ done
 grep -q "private var expanded: UI2WorkshopStep?" midi/App/UI2/WorkshopUI.swift || bad "iOS展开步不可空(强制展开回归)"
 grep -q 'stepRaw = expanded == step' midi/App/UI2/WorkshopUI.swift || bad "iOS折叠按钮无效"
 grep -q "expanded = -1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓不可全折叠"
-# 切换不跳位：禁负间距层叠/缩放偏移
-if grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift; then bad "iOS负间距层叠跳位回归"; fi
+# 堆叠卡组回归（27.8.28 kotiya要求恢复堆叠）：负间距叠卡必须存在，展开底部多留防压
+ grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失"
 if grep -q "scaleX = lift" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; then bad "安卓卡片缩放跳位回归"; fi
 echo "07批量/多选/全折叠门通过"
 
@@ -757,6 +757,21 @@ for platform in ("iOS", "Android"):
 print("二次启动模拟断言通过：首次显示一次，之后不自动弹")
 PYEOF
 echo "开屏引导门通过"
+
+
+say "6q. 工坊堆叠/去置顶/旧组件/形态分档门 (27.8.28)"
+# 禁导出/注入置顶巨卡：iOS 无 exportInjectPanel，安卓来源/预览在06步内
+! grep -q "exportInjectPanel" midi/App/UI2/WorkshopUI.swift || bad "iOS导出/注入仍置顶巨卡"
+grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失"
+grep -q "spacedBy((-22).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡组丢失"
+! grep -rq "androidx.compose.material3.Slider" midi/android/app/src/main/java || bad "安卓旧Material Slider残留"
+! grep -rq "import androidx.compose.foundation.shape.RoundedCornerShape" midi/android/app/src/main/java || bad "安卓RoundedCornerShape残留(须G2连续圆角)"
+grep -q "手机单窗铺满" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓手机单窗分档丢失"
+grep -q "TabletMinWidthDp = 600f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellTokens.kt || bad "安卓平板断点丢失"
+! grep -q "不用先填" midi/App/UI2/WorkshopUI.swift || bad "iOS重复文案不用先填残留"
+grep -q "duetOrange" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊缺橙线Duet点缀"
+grep -q "0xFFD97757" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺橙线Duet点缀"
+echo "堆叠/去置顶/旧组件/形态分档门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
