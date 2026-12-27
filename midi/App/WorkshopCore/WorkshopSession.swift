@@ -211,6 +211,26 @@ final class WCWorkshopSession: ObservableObject {
     @Published private(set) var exportProgress: Double = 0
     @Published private(set) var exportStage: String = ""
     @Published private(set) var lastReceipt: WCReceipt?
+    /// 生成时参数指纹（单首/批量共用）：完成卡
+    /// 只在真正影响产物的参数变化时标过期。
+    @Published private(set) var lastReceiptFingerprint: String?
+
+    /// 完成卡参数是否已过期。批量由 UI 按当前勾选
+    /// 用同一 builder 重算后传入；单首在这里按
+    /// 当前 options 重算。
+    func receiptParamsStale(
+        kind: WCExportKind,
+        currentBatchFingerprint: String? = nil
+    ) -> Bool {
+        guard let stored = lastReceiptFingerprint else {
+            return false
+        }
+        if let currentBatchFingerprint {
+            return currentBatchFingerprint != stored
+        }
+        return options(for: kind).receiptFingerprint(
+            kind: kind, songID: song?.id ?? "") != stored
+    }
     @Published private(set) var exportRecords: [WCExportRecord] =
         WCExportRecordStore.load()
 
@@ -245,6 +265,7 @@ final class WCWorkshopSession: ObservableObject {
         transpose = 0
         preMixerSnapshot = nil
         lastReceipt = nil
+        lastReceiptFingerprint = nil
         confirmedWarningKey = nil
         title = newSong?.title ?? ""
         if let newSong,
@@ -437,7 +458,9 @@ final class WCWorkshopSession: ObservableObject {
                 base: WCEngine.sanitizeFileBase(
                     opt.title, fallback: "音乐"),
                 syntax: opt.syntax)
-        runExport { token, progress in
+        runExport(fingerprint: opt.receiptFingerprint(
+            kind: kind, songID: song.id)) {
+            token, progress in
             try WCExporter.exportToFile(
                 kind: kind, song: song, opt: opt,
                 destination: destination, fileName: fileName,
@@ -491,9 +514,12 @@ final class WCWorkshopSession: ObservableObject {
         // 文件名语法以回执实际语法为准，这里先按建议口径，
         // 注入完成后 UI 用 receipt.fileName 展示。
         let style = commandStyle
-        runExport(onSuccess: { [weak self] in
-            self?.saveEncryptionUserEdited = false
-        }) { token, progress in
+        runExport(
+            fingerprint: opt.receiptFingerprint(
+                kind: kind, songID: song.id),
+            onSuccess: { [weak self] in
+                self?.saveEncryptionUserEdited = false
+            }) { token, progress in
             let receipt = kind == .injectFunctionSave
                 ? try WCInjector.injectFunction(
                     saveURL: saveURL, outputURL: destination,
@@ -542,9 +568,18 @@ final class WCWorkshopSession: ObservableObject {
             saveURL.deletingPathExtension().lastPathComponent,
             fallback: "存档")
         let style = commandStyle
-        runExport(onSuccess: { [weak self] in
-            self?.saveEncryptionUserEdited = false
-        }) { token, progress in
+        let fingerprint = WCOptions.batchReceiptFingerprint(
+            kind: .batchInjectFunctionSave,
+            entries: items.map {
+                "\($0.song.id)\u{1e}\($0.opt.title)"
+                    + "\u{1e}\($0.opt.commandName)"
+            },
+            shared: items[0].opt)
+        runExport(
+            fingerprint: fingerprint,
+            onSuccess: { [weak self] in
+                self?.saveEncryptionUserEdited = false
+            }) { token, progress in
             let receipt = try WCInjector.injectFunctionBatch(
                 saveURL: saveURL, outputURL: destination,
                 items: items, commandStyle: style,
@@ -573,7 +608,14 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         if interceptSyntaxWarning(kind: .structure) { return }
-        runExport { token, progress in
+        let fingerprint = WCOptions.batchReceiptFingerprint(
+            kind: .structure,
+            entries: items.map {
+                "\($0.song.id)\u{1e}\($0.opt.title)\u{1e}"
+            },
+            shared: items[0].opt)
+        runExport(fingerprint: fingerprint) {
+            token, progress in
             try WCExporter.exportBatchStructureToFile(
                 items: items, destination: destination,
                 fileName: fileName, onProgress: progress,
@@ -582,6 +624,7 @@ final class WCWorkshopSession: ObservableObject {
     }
 
     private func runExport(
+        fingerprint: String? = nil,
         onSuccess: @escaping @MainActor () -> Void = {},
         _ work: @escaping @Sendable (
             WCCancelToken, @escaping WCProgress
@@ -616,6 +659,7 @@ final class WCWorkshopSession: ObservableObject {
                         onSuccess()
                         session.exportProgress = 1
                         session.lastReceipt = receipt
+                        session.lastReceiptFingerprint = fingerprint
                         if let warning = receipt.warning {
                             // 已成功生成：警告只是附带说明
                             // （如状态/WAL 提醒），不显示

@@ -645,6 +645,80 @@ struct WCOptions: Equatable, Sendable {
                     : "spawn"]
             .joined(separator: "|")
     }
+
+    /// 完成卡参数指纹：只含真正影响该 kind 产物的
+    /// 字段。函数包改布局/塔坐标、结构改桶行数/
+    /// 指令名都不误报过期；未启用叠加/预置、非
+    /// 自定义塔坐标、自动边长附属值不进指纹。
+    func receiptFingerprint(
+        kind: WCExportKind, songID: String
+    ) -> String {
+        let muted = mutedChannels.sorted().map(String.init)
+            .joined(separator: ",")
+        let volumes = channelVolumes.keys.sorted()
+            .map { "\($0)=\(channelVolumes[$0] ?? 1)" }
+            .joined(separator: ",")
+        let overrides = soundOverrides.keys.sorted()
+            .map {
+                "\($0)=\(soundOverrides[$0]?.rawValue ?? "")"
+            }
+            .joined(separator: ",")
+        let preset = inventoryPreset.enabled
+            ? inventoryPreset.items
+                .sorted {
+                    ($0.slot, $0.blockId) < ($1.slot, $1.blockId)
+                }
+                .map { "\($0.blockId)|\($0.slot)|\($0.count)" }
+                .joined(separator: ";")
+                + "|\(inventoryPreset.structureName)"
+            : "-"
+        var parts = [
+            kind.rawValue, songID, title, syntax.rawValue,
+            muted, overrides, volumes, String(transpose),
+            layerEnabled ? layerSound.rawValue : "-",
+        ]
+        switch kind {
+        case .functionPack:
+            parts += [commandName, String(bucketLineCap)]
+        case .injectFunctionSave, .batchInjectFunctionSave:
+            parts += [commandName, String(bucketLineCap),
+                      saveEncryption.rawValue]
+        case .structure:
+            parts += [structureName, layout.rawValue,
+                      autoSide ? "auto" : String(side)]
+        case .flatWorld, .mcworld, .injectSave:
+            parts += [
+                layout.rawValue,
+                autoSide ? "auto" : String(side),
+                towerOriginCustom
+                    ? "\(towerX),\(towerY),\(towerZ)"
+                    : "spawn",
+                preset, saveEncryption.rawValue,
+            ]
+        }
+        return parts.joined(separator: "\u{1f}")
+    }
+
+    /// 批量完成卡指纹：勾选顺序 + 每首 id/曲名/
+    /// 自定义指令名 + 共享参数。生成时与当前值
+    /// 必须共用本 builder，防口径漂移假过期。
+    static func batchReceiptFingerprint(
+        kind: WCExportKind, entries: [String],
+        shared: WCOptions
+    ) -> String {
+        var parts = [kind.rawValue, shared.syntax.rawValue]
+        if kind == .batchInjectFunctionSave {
+            parts += [String(shared.bucketLineCap),
+                      shared.saveEncryption.rawValue]
+        } else {
+            parts += [shared.structureName,
+                      shared.layout.rawValue,
+                      shared.autoSide
+                          ? "auto" : String(shared.side)]
+        }
+        parts += entries
+        return parts.joined(separator: "\u{1f}")
+    }
 }
 
 /// 估算结果。limitError 非 nil 即超限（150k 块/体积/塔高），

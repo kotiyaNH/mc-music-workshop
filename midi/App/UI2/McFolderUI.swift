@@ -80,12 +80,26 @@ final class WCMcFolderStore: ObservableObject {
     private var doneCardOutputName: String?
     private var doneCardDisplayName: String?
     private var doneCardSyntax: WCCommandSyntax?
+    private var doneCardSaveID: String?
+    private var doneCardCustomCommand: String?
+    private var doneCardEncryptionState:
+        WCMcSaveEncryptionState?
+    private var doneCardIsInject = false
     var receiptFieldsStale: Bool {
         guard doneCard != nil else { return false }
+        let currentEncryption = scanResult?.encryptionState
+            ?? selectedSave?.encryptionState
         return doneCardOutputName != outputName
             || doneCardDisplayName
                 != activityBarTitle(outputName: outputName)
             || doneCardSyntax != currentSyntax
+            || doneCardSaveID != selectedSaveID
+            || doneCardCustomCommand != customCommandName
+            // 行为包不含存档数据库，加解密不影响包；
+            // 注入副本才比加密状态，防误报过期。
+            || (doneCardIsInject
+                && doneCardEncryptionState
+                    != currentEncryption)
     }
     func reshareDoneCard() {
         guard !doneCardShareURLs.isEmpty,
@@ -725,6 +739,11 @@ final class WCMcFolderStore: ObservableObject {
                     self.doneCardOutputName = name
                     self.doneCardDisplayName = disp
                     self.doneCardSyntax = syntax
+                    self.doneCardSaveID = save.id
+                    self.doneCardCustomCommand = custom
+                    self.doneCardEncryptionState =
+                        save.encryptionState
+                    self.doneCardIsInject = true
                     self.doneCardShareURLs = [pair.0]
                     self.doneCard = WCExportDoneCard(
                         headline: "注入完成，已导出存档副本",
@@ -1055,6 +1074,11 @@ final class WCMcFolderStore: ObservableObject {
                         self.doneCardOutputName = name
                         self.doneCardDisplayName = disp
                         self.doneCardSyntax = syntax
+                        self.doneCardSaveID =
+                            self.selectedSaveID
+                        self.doneCardCustomCommand = custom
+                        self.doneCardEncryptionState = nil
+                        self.doneCardIsInject = false
                         self.doneCardShareURLs = triple.0
                         let packURL = triple.0.first {
                             $0.pathExtension == "mcpack"

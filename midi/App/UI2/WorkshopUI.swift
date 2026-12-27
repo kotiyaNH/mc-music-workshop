@@ -1732,11 +1732,15 @@ struct UI2WorkshopView: View {
                     && receipt.fileName.hasSuffix(".zip"))
             doneCardView(
                 card,
-                stale: !isBatchCard
-                    && (effectiveExportTitle != card.title
-                    || (session.commandNameEdited
-                        && session.commandName
-                            != card.functionName))
+                // 参数指纹：只比真正影响该产物形式
+                // 的参数；批量比勾选/曲名/指令名/
+                // 共享参数，不再整卡豁免。
+                stale: session.receiptParamsStale(
+                    kind: receipt.kind,
+                    currentBatchFingerprint: isBatchCard
+                        ? currentBatchFingerprint(
+                            kind: receipt.kind)
+                        : nil)
                     || (card.functionName != nil
                         && session.commandStyle != .follow
                         && session.commandStyle.resolve(
@@ -1753,6 +1757,30 @@ struct UI2WorkshopView: View {
                 mcStore.reshareDoneCard()
             }
         }
+    }
+
+    /// 当前批量指纹：与 session 生成时共用
+    /// WCOptions.batchReceiptFingerprint builder。
+    private func currentBatchFingerprint(
+        kind: WCExportKind
+    ) -> String {
+        if kind == .batchInjectFunctionSave {
+            return WCOptions.batchReceiptFingerprint(
+                kind: kind,
+                entries: batchSelectedTracks.map { track in
+                    "\(track.id)\u{1e}\(batchTitle(track))"
+                        + "\u{1e}"
+                        + (batchIsCustomCommand(track)
+                            ? batchCommand(track) : "")
+                },
+                shared: session.options(for: kind))
+        }
+        return WCOptions.batchReceiptFingerprint(
+            kind: .structure,
+            entries: batchSelectedTracks.map { track in
+                "\(track.id)\u{1e}\(batchTitle(track))\u{1e}"
+            },
+            shared: session.options(for: .structure))
     }
 
     private func formatBytes(_ bytes: Int?) -> String {
@@ -1835,7 +1863,7 @@ struct UI2WorkshopView: View {
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if stale {
-                    Text("字段已改 · 需重新生成")
+                    Text("参数已改 · 需重新生成")
                         .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                         .foregroundStyle(DesignTokens.primaryInk)
                         .padding(.horizontal, 8)
@@ -1880,8 +1908,8 @@ struct UI2WorkshopView: View {
             }
             doneCardRow("进游戏", card.inGameText)
             if stale {
-                Text("曲名/指令已改，上面是生成时实况；"
-                     + "重新点主按钮才按新字段生成。")
+                Text("参数已改，上面是生成时实况；"
+                     + "重新点主按钮才按新参数生成。")
                     .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(
                         canvasWarning)
@@ -4788,7 +4816,17 @@ struct UI2WorkshopView: View {
         }
         let locationText: String
         switch receipt.kind {
-        case .injectSave, .flatWorld, .mcworld, .structure:
+        case .structure:
+            // 结构文件没有世界坐标，靠结构方块加载
+            // 定位；尺寸取回执生成时实况，不拿当前
+            // 预览/塔字段冒充。
+            locationText = "无固定世界坐标：结构方块"
+                + "加载定位，"
+                + (receipt.fileName.hasSuffix(".zip")
+                    ? "最大占地 " : "占地 ")
+                + "\(receipt.sizeX)×\(receipt.sizeY)"
+                + "×\(receipt.sizeZ)"
+        case .injectSave, .flatWorld, .mcworld:
             locationText = towerOriginPreviewText
         case .injectFunctionSave, .batchInjectFunctionSave:
             locationText = "无塔坐标：函数注入存档副本"
