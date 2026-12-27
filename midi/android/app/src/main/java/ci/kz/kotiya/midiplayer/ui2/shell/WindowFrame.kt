@@ -47,7 +47,9 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -378,7 +380,33 @@ fun Win2Frame(
                                             )
                                         }
                                     },
-                                    onEnd = { released ->
+                                    onStep = { dir ->
+                            // 读屏替代：放大/缩小各 40dp，
+                            // 同拖动钳制口径并落盘
+                            if (desktopWidthDp > 0f &&
+                                desktopHeightDp > 0f
+                            ) {
+                                val cur = displayRectNow.clamped(
+                                    minWFrac, minHFrac,
+                                    bottomLimit, keepXFrac,
+                                    keepYFrac, minYFrac,
+                                )
+                                gestureRect = cur.copy(
+                                    w = cur.w + dir * 40f /
+                                        desktopWidthDp,
+                                    h = cur.h + dir * 40f /
+                                        desktopHeightDp,
+                                ).clamped(
+                                    minWFrac, minHFrac,
+                                    bottomLimit, keepXFrac,
+                                    keepYFrac, minYFrac,
+                                )
+                                manager.focus(kind)
+                                manager.move(kind, gestureRect)
+                                manager.commitLayout()
+                            }
+                        },
+                        onEnd = { released ->
                                         dragging = false
                                         if (released) {
                                             manager.snapWindow(kind)
@@ -728,6 +756,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     onStart: () -> Unit,
     onDrag: (Float, Float) -> Unit,
     onEnd: (Boolean) -> Unit,
+    onStep: (Int) -> Unit = {},
 ) {
     val baseModifier = when (edge) {
         // 手柄宽 22dp，其中 14dp 在玻璃外的抓取环、仅 8dp 压窗边；
@@ -780,7 +809,16 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         modifier
             .semantics {
                 contentDescription = "缩放窗口，$edgeName"
-                stateDescription = "拖动缩放"
+                stateDescription = "拖动缩放，或用放大/缩小动作"
+                // 读屏用户拖不了 22dp 手柄：给步进动作
+                customActions = listOf(
+                    CustomAccessibilityAction("放大窗口") {
+                        onStep(1); true
+                    },
+                    CustomAccessibilityAction("缩小窗口") {
+                        onStep(-1); true
+                    },
+                )
             }
             .windowDragGesture(
                 onStart = onStart,
