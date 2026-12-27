@@ -806,6 +806,53 @@ grep -q "0xFFFAF9F5" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/
 grep -q "FontFamily.Serif" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺衬线标题"
 echo "多线条/旧组件清零/形态门通过"
 
+say "6s. Toast作用域门 (27.8.28安卓#113 align翻车)"
+# MochiToastHost 的 Modifier.align 只在 BoxScope 合法；曾被塞进
+# pickerMode?.let（非BoxScope）致 Unresolved reference 'align'，
+# 且没开选文件时提示永远不显示。断言 Toast 在 picker let 之前、
+# 即根 Box 内。
+python3 - <<'PYEOF' || bad "MochiToastHost不在根BoxScope(align非法/提示不显示)"
+import sys
+src=open("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt").read()
+toast=src.find("MochiToastHost(")
+picker=src.find("\n    pickerMode?.let { mode ->")
+rootbox=src.find("Box(\n        Modifier.fillMaxSize().background(Win.DisplayBg)")
+sys.exit(0 if 0 <= rootbox < toast < picker else 1)
+PYEOF
+echo "Toast作用域门通过"
+
+say "6t. 多线条完全动态/口号首位/不规则字/图标门 (27.8.28)"
+# 不准有光点：双端线条文件无线头圆/光晕绘制
+! grep -q "ellipseIn" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条仍有光点"
+! grep -q "drawCircle" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓多线条仍有光点"
+# 速度×2 + 粗线 + 全屏横穿（对齐网站.347）
+grep -q "at \* 0.84" midi/App/DesignSystem/DuetLines.swift || bad "iOS线速未×2"
+grep -q "at \* 0.84" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓线速未×2"
+grep -q "baseWidth: 6.4" midi/App/DesignSystem/DuetLines.swift || bad "iOS主线未加粗"
+grep -q "6.4f, 84" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓主线未加粗"
+grep -q "\-0.18" midi/App/DesignSystem/DuetLines.swift || bad "iOS线未全屏横穿"
+grep -q "\-0.18" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓线未全屏横穿"
+# 口号第一页 + 不规则排字双端
+python3 - <<'PYEOF' || bad "口号不在第一页/缺不规则排字"
+import sys
+ios=open("midi/App/UI2/SettingsUI.swift").read()
+and_=open("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt").read()
+ios_pages = ios[ios.find("private let pages"):]
+and_pages = and_[and_.find("private val onboardingPages"):]
+ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_pages.find("导入 MIDI")
+      and and_pages.find("为解决问题的人打造的移动端应用") < and_pages.find("导入 MIDI")
+      and "irregularTitle" in ios and "irregularTitle" in and_)
+sys.exit(0 if ok else 1)
+PYEOF
+head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
+head -1 docs/release-27.8.28.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+# 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
+grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
+grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
+grep -q 'strokeWidth="7.5"' midi/android/app/src/main/res/drawable/ic_launcher_foreground.xml || bad "安卓图标线未加粗"
+grep -q "无光点" midi/scripts/make_icon.py || bad "iOS图标脚本未声明无光点"
+echo "多线条完全动态/口号首位/不规则字/图标门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

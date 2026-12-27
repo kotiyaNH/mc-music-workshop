@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,7 +55,8 @@ import ui.feice.mochi.shape.MochiCapsule
 /**
  * 开屏引导欢迎页（27.8.28 Duet 风格，双端同步）：
  * 全屏三线交织不规律游荡、串起五页，
- * 尾迹渐隐、线头光点；浅奶油纸+暖墨、深暖黑+暖白，
+ * 无光点粗线速度×2（对齐网站 .347）；口号放第一页，
+ * 标题不规则排字（字号错落基线微扰衬线混排）；浅奶油纸+暖墨、深暖黑+暖白，
  * 大标题衬线、大留白。只首次一遍：MainActivity 以
  * duet_onboarding_seen_v1 标记控制自动显示，看完/
  * 跳过落盘永久不再自动弹（升级老用户新标记未看过
@@ -77,12 +79,40 @@ internal object DuetTokens {
 private data class OnboardingPage(val title: String, val body: String)
 
 private val onboardingPages = listOf(
-    OnboardingPage("MC音乐工坊", "把 MIDI 带进 Minecraft。"),
+    OnboardingPage(
+        "为解决问题的人打造的移动端应用",
+        "MC音乐工坊，把 MIDI 带进 Minecraft。",
+    ),
     OnboardingPage("导入 MIDI", "多选导入，重复的自动跳过。"),
     OnboardingPage("先听，再导出", "实时预览就是注入后的声音。"),
     OnboardingPage("注入或导出", "批量注入存档，或导出函数与结构。"),
-    OnboardingPage("为解决问题的人打造的移动端应用", ""),
 )
+
+/** 不规则排字：字号错落、基线微扰、衬线混排，有骨架的混乱不乱码。 */
+private fun irregularTitle(title: String) =
+    androidx.compose.ui.text.buildAnnotatedString {
+        val scales = listOf(1f, 0.82f, 1.12f, 0.9f, 1.05f,
+            0.86f, 1.08f, 0.94f, 1f, 0.84f)
+        val shifts = listOf(0f, 0.08f, -0.05f, 0.05f, -0.08f,
+            0.03f, -0.03f, 0.08f, 0f, -0.05f)
+        title.forEachIndexed { i, ch ->
+            withStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    fontSize = (40f * scales[i % scales.size]).sp,
+                    fontWeight = if (i % 3 == 0) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.SemiBold
+                    },
+                    fontFamily = FontFamily.Serif,
+                    baselineShift =
+                        androidx.compose.ui.text.style.BaselineShift(
+                            shifts[i % shifts.size],
+                        ),
+                ),
+            ) { append(ch.toString()) }
+        }
+    }
 
 @Composable
 internal fun Ui2Onboarding(onFinish: () -> Unit) {
@@ -150,12 +180,9 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
             ) { current ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        onboardingPages[current].title,
+                        irregularTitle(onboardingPages[current].title),
                         color = ink,
-                        fontSize = 40.sp,
-                        lineHeight = 52.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Serif,
+                        lineHeight = 56.sp,
                     )
                     if (onboardingPages[current].body.isNotEmpty()) {
                         Text(

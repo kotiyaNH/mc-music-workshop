@@ -1576,9 +1576,9 @@ struct UI2SettingsSheet: View {
 }
 
 // MARK: - 开屏引导欢迎页（27.8.28 Duet 风格）
-// 全屏一根陶土橙线随机游荡：伪随机平滑路径（正弦叠加，
-// 每页种子不同）打圈绕标题、串起五页，尾迹渐隐、线头
-// 光点。只首次一遍：根容器以 duetOnboardingSeenV1
+// 多线条全屏游荡打圈横穿（对齐网站 .347，无光点、
+// 粗线、速度×2），串起五页。口号放第一页，标题
+// 不规则排字（字号错落基线微扰衬线混排）。只首次一遍：根容器以 duetOnboardingSeenV1
 // 标记控制自动显示，看完/跳过落盘永久不再自动弹
 // （升级老用户新标记未看过也只自动看这一遍）；
 // 设置「重新观看开屏引导」手动重播，关闭回设置。
@@ -1605,17 +1605,36 @@ struct UI2OnboardingView: View {
     }
 
     private let pages: [Page] = [
-        Page(title: "MC音乐工坊",
-             body: "把 MIDI 带进 Minecraft。"),
+        Page(title: "为解决问题的人打造的移动端应用",
+             body: "MC音乐工坊，把 MIDI 带进 Minecraft。"),
         Page(title: "导入 MIDI",
              body: "多选导入，重复的自动跳过。"),
         Page(title: "先听，再导出",
              body: "实时预览就是注入后的声音。"),
         Page(title: "注入或导出",
              body: "批量注入存档，或导出函数与结构。"),
-        Page(title: "为解决问题的人打造的移动端应用",
-             body: ""),
     ]
+
+    /// 不规则排字：字号错落、基线微扰、衬线混排，
+    /// 有骨架的混乱不乱码；正文保持规整可读。
+    private static func irregularTitle(
+        _ title: String, base: CGFloat
+    ) -> AttributedString {
+        let scales: [CGFloat] = [1, 0.82, 1.12, 0.9, 1.05,
+                                 0.86, 1.08, 0.94, 1, 0.84]
+        let shifts: [CGFloat] = [0, 3, -2, 2, -3, 1, -1, 3, 0, -2]
+        var out = AttributedString()
+        for (i, ch) in title.enumerated() {
+            var run = AttributedString(String(ch))
+            run.font = .system(
+                size: base * scales[i % scales.count],
+                weight: i % 3 == 0 ? .bold : .semibold,
+                design: .serif)
+            run.baselineOffset = shifts[i % shifts.count]
+            out += run
+        }
+        return out
+    }
 
     var body: some View {
         ZStack {
@@ -1644,9 +1663,9 @@ struct UI2OnboardingView: View {
                     ForEach(pages.indices, id: \.self) { i in
                         VStack(alignment: .leading,
                                spacing: DesignTokens.titleGap) {
-                            Text(pages[i].title)
-                                .font(DesignTokens.serifTitleFont(
-                                    isLandscape ? 30 : 40))
+                            Text(Self.irregularTitle(
+                                pages[i].title,
+                                base: isLandscape ? 30 : 40))
                                 .foregroundStyle(
                                     DesignTokens.duetInk)
                                 .fixedSize(horizontal: false,

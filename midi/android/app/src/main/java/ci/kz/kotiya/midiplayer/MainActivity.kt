@@ -1465,6 +1465,13 @@ private fun McApp(
                 ),
             )
         }
+        // Toast 浮层必须在根 BoxScope 内（align 才合法），
+        // 且不能塞进 pickerMode?.let——否则没开选文件时提示永远不显示。
+        MochiToastHost(
+            state = toast,
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 96.dp),
+        )
     }
 
     pickerMode?.let { mode ->
@@ -1533,11 +1540,6 @@ private fun McApp(
                     }
                 }
             },
-        )
-        MochiToastHost(
-            state = toast,
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = 96.dp),
         )
     }
 

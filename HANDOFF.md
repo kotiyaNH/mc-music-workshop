@@ -3,6 +3,16 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.28 多线条完全动态+图标重做+口号首位（本地未推送）
+- kotiya 真机反馈连批：不准有光点、线速快两倍、线太细加粗、跟网页一样（对齐网站 .347 完全动态：全屏随机游荡左甩右甩打圈横穿竖穿方向随时反转一直动）、口号放第一个地方、使用不规则的字、最新语言重制作图标。双端 DuetLines 删线头光点/光晕，只留线；速度系数 0.42→0.84（安卓周期 360s→180s）、正弦调制方向反转、幅度加大钳制放宽到 -0.18~1.18 横穿出屏、新增淡橙第四线，主线 3.2→6.4 伴线 3.2/2.6/3.6、呼吸下限抬高，可中断减动效静态不变。
+- 开屏口号「为解决问题的人打造的移动端应用」放第一页（后续导入/预览/注入导出），标题不规则排字（字号错落基线微扰衬线混排）双端，正文规整；首次只看一遍设置重播不变。README/Release 描述口号置首行。
+- 图标多线条重做：iOS make_icon.py 奶油纸/暖黑/Tinted 三版粗线交织无光点+不规则 MC 字标（CI 生成全尺寸）；安卓自适应前景粗线矢量+单色版，底色奶油纸 #FAF9F5/暖黑 #1A1613。预览 mc-2828-icon-preview.png 自读（浅/深/Tinted+小尺寸），Release 头图与 README banner 同步新图标+口号首位不规则字。注意 iOS #196 成功包是旧图标，本批改 midi/App 外脚本+安卓资源，iOS 构建 paths 含 midi/scripts/** 会触发 iOS 重建（新图标），安卓同触发，双端都要重建。
+- preflight 新增 6t 门禁光点/速度/粗线/口号首位/图标。版本不变 27.8.28/build126/vc92。
+
+## 2026-12-27 · v27.8.28 安卓#113 align构建失败修复（本地未推送）
+- 安卓 #113 失败（记录已删）：MainActivity.kt:1539 Unresolved reference 'align'。根因 MochiToastHost 被塞进 pickerMode?.let（非 BoxScope，Modifier.align 非法），且没开选文件时提示永远不显示。移回根 Box 内（picker let 之前），版本不变 27.8.28/build126/vc92（安卓未成功构建不涨号），iOS #196 已成功、iOS 代码未动。
+- 全仓 align/weight 扫：本批新增 align 其余在 Box/BoxWithConstraints 作用域内（Onboarding/ShellRoot），无同类。preflight 新增 6s Toast作用域门防回归。
+
 ## 2026-12-27 · v27.8.28 多线条Duet+旧组件清零+形态自适应（本地未推送）
 - kotiya 追加：安卓最新组件全部改、不准直角断崖/不协调、全面橙线语言、按钮导航液态玻璃、平板无导航栏、手机无窗口、自适应、苹果同步；橙线改多线条（至少双线）交织不规律游荡、粗细呼吸、错峰生长、线到哪内容亮哪，开屏/工坊串联/展开/滚动/主题切换全有，可中断、减动效静线、不卡不挡触摸，预览关键帧体现轨迹。
 - 安卓旧组件：Dock DropdownMenu→MochiContextMenu（长按保留）、裸 clickable 文本钮→MochiButton/MochiCheckbox（热区≥44dp，红绿灯 22dp 中心距一处保留并注明）、CircularProgressIndicator→Canvas 自绘环/转圈、Snackbar→MochiToastHost、Scaffold→Box+Toast 浮层（insets 口径不变）、Icons→mochi-icons 0.7.0 Lucide（feice11 官方仓、Apache-2.0，图标 Lucide ISC 非 SF Symbols 几何，许可页署名，material-icons-extended 依赖删除）。大面板 Dialog（封面选择/功能/文件选择/模拟器）为全屏内容面板非确认框，MochiDialog 尺寸装不下，内层已 MochiSurface，保留并注明。Text/MaterialTheme 硬残留：Mochi 无 MochiText（仅窄 API ui.feice.mochi.basic.Text，无 fontSize/fontWeight/AnnotatedString），439 处 Text 多带字号字重，强换丢排版，故保留 MaterialTheme 供 Text 默认值，证据见 Mochi 0.7.0 API。硬编码颜色：UI chrome 收 Duet/Shell/Win token，音色/方块/封面/红绿灯等语义数据色保留。
