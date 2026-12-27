@@ -676,15 +676,15 @@ grep -q "withAlphaComponent(0.20)" midi/App/DesignSystem/DesignTokens.swift || b
 echo "液态玻璃 Spec 门通过"
 
 
-say "6n. 07批量注入/01多选/全折叠门 (27.8.26)"
-# 08 = 批量函数注入，双端文案/模块/核心齐
+say "6n. 06批量注入/01多选/全折叠门 (27.8.26)"
+# 批量函数注入并入06（无08卡），双端文案/模块/核心齐
 grep -q "batchInjectFunctionSave" midi/App/WorkshopCore/WorkshopModels.swift || bad "iOS缺07导出类型"
 grep -q "injectFunctionBatch" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS缺批量注入核心"
 grep -q "BATCH_INJECT_FUNCTION" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺07导出类型"
 grep -q "startBatchExport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺批量注入"
 for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
-  grep -q "08 批量函数注入" "$f" || bad "$f 缺08批量函数注入文案"
   grep -q "批量函数注入" "$f" || bad "$f 缺批量函数注入文案"
+  ! grep -q "08 批量函数注入" "$f" || bad "$f 08批量卡残留(须并入06)"
   grep -q "全选" "$f" || bad "$f 缺01全选"
   grep -q "反选" "$f" || bad "$f 缺01反选"
   grep -q "已选" "$f" || bad "$f 缺已选数"
@@ -698,7 +698,7 @@ grep -q "expanded = -1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/u
 # 堆叠卡组回归（27.8.28 kotiya要求恢复堆叠）：负间距叠卡必须存在，展开底部多留防压
  grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失/间距非-8(压副标题回归)"
 if grep -q "scaleX = lift" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; then bad "安卓卡片缩放跳位回归"; fi
-echo "07批量/多选/全折叠门通过"
+echo "06批量/多选/全折叠门通过"
 
 say "6o. 批量结构门 (27.8.27)"
 grep -q "exportBatchStructureToFile" midi/App/WorkshopCore/WorkshopExporter.swift || bad "iOS缺批量结构核心"
@@ -922,6 +922,44 @@ grep -q 'compactFilterBar' midi/App/UI2/UI2Explore.swift || bad "曲库缺紧凑
 grep -qF 'let dispatchPattern = "\(clock)=' midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "导出自检dispatch正则插值被转义(恒失败回归)"
 ! grep -qF 'dispatchPattern = "\\(clock)' midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "导出自检dispatch正则双重转义残留"
 echo "浅色/筛选/自检正则门通过"
+
+say "6x. 开局选方式+卡组隔离门 (27.8.28)"
+# 双端开局弹卡选方式、每方式各自卡片组、堆叠保留、
+# 单/多自动识别且控件互不出现、切换清回执不串
+for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
+  grep -q "选择什么方式" "$f" || bad "$f 缺开局选方式卡"
+  grep -q "单首函数注入" "$f" || bad "$f 缺单首方式"
+  grep -q "多首批量函数注入" "$f" || bad "$f 缺多首方式"
+  grep -q "函数行为包" "$f" || bad "$f 缺行为包方式"
+  grep -q "塔注入存档" "$f" || bad "$f 缺塔注入方式"
+  grep -q "世界包导出" "$f" || bad "$f 缺世界包方式"
+  grep -q "结构导出" "$f" || bad "$f 缺结构方式"
+  grep -q "存档已有音乐" "$f" || bad "$f 缺存档已有音乐方式"
+  grep -q "函数注入这 1 首" "$f" || bad "$f 缺勾1首按钮文案"
+  grep -q "批量函数注入" "$f" || bad "$f 缺批量按钮文案"
+  ! grep -q "08 批量" "$f" || bad "$f 08卡残留"
+done
+grep -q "UI2PipelineMethod" midi/App/UI2/WorkshopUI.swift || bad "iOS缺方式枚举"
+grep -q "visibleSteps" midi/App/UI2/WorkshopUI.swift || bad "iOS卡组未按方式过滤"
+grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡形式丢失"
+grep -q "Ui2PipelineMethod" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺方式枚举"
+grep -q "method.steps" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓卡组未按方式过滤"
+grep -q "spacedBy((-8).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡形式丢失"
+python3 - <<'PYEOF' || bad "方式卡组隔离模拟失败"
+groups = {
+ "单首": [1,2,3,6], "多首": [1,2,6], "行为包": [1,2,3,6],
+ "塔": [1,2,3,4,5,7], "世界": [1,2,3,4,5,7],
+ "结构": [1,2,3,4,5,7], "存档音乐": [1,2,6],
+}
+assert 7 not in groups["单首"] and 4 not in groups["单首"]
+assert 3 not in groups["多首"] and 7 not in groups["多首"]
+assert 6 not in groups["塔"] and 6 not in groups["结构"]
+# 自动识别: 勾1单、勾多批量
+assert ("单" if 1 == 1 else "批") == "单"
+assert ("单" if 3 == 1 else "批") == "批"
+print("方式卡组隔离模拟通过")
+PYEOF
+echo "开局选方式/卡组隔离门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

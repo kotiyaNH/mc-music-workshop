@@ -183,7 +183,7 @@ struct WCExportDoneCard: Equatable {
 }
 
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
-    case song, syntax, voices, layout, simulator, functionInject, export, batch
+    case song, syntax, voices, layout, simulator, functionInject, export
     var id: String { rawValue }
     var number: String {
         switch self {
@@ -194,7 +194,6 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .simulator: return "05"
         case .functionInject: return "06"
         case .export: return "07"
-        case .batch: return "08"
         }
     }
     var title: String {
@@ -206,7 +205,6 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .simulator: return "模拟器"
         case .functionInject: return "函数注入"
         case .export: return "导出其它格式"
-        case .batch: return "批量函数注入"
         }
     }
     var icon: String {
@@ -218,7 +216,6 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .simulator: return "cube.transparent"
         case .functionInject: return "function"
         case .export: return "square.and.arrow.up"
-        case .batch: return "archivebox.fill"
         }
     }
     /// Wallet 彩色卡：每步一色（低饱和唱片色，非随机）；
@@ -246,9 +243,6 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .export:
             return [DesignTokens.themed(hex: 0x46362B),
                         DesignTokens.themed(hex: 0x221A14)]
-        case .batch:
-            return [DesignTokens.themed(hex: 0x3E3428),
-                        DesignTokens.themed(hex: 0x201913)]
         }
     }
     var help: String {
@@ -273,18 +267,82 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
                 + "模拟器会一步步点亮发声，3D 里可以走进去，"
                 + "点方块看它的命令。"
         case .functionInject:
-            return "把所选歌做成函数注入存档副本，"
+            return "06 函数注入：勾 1 首单注入、"
+                + "勾多首批量注入，自动识别；单选只显"
+                + "单选控件、多选只显多选控件。"
                 + "进游戏输入 /function 指令名播放，"
                 + "/function 指令名_stop 停止。"
         case .export:
-            return "世界包/结构/塔注入等其它格式，"
-                + "与 06 函数注入分开。真正保存成功"
+            return "07 导出：只显开局所选方式"
+                + "（塔注入/世界包/结构）的按钮，"
+                + "不混其它格式。真正保存成功"
                 + "才记导出记录。"
-        case .batch:
-            return "第 08 步：在 01 勾选多首歌，"
-                + "这里逐首改曲名和指令名、看各自文件拆分"
-                + "与总文件数，再选一个存档一次批量注入"
-                + "同一份副本。批量函数注入只归 08，不置顶。"
+        }
+    }
+}
+
+
+/// 开局方式：流水线开局先弹卡选方式，选后只显
+/// 该方式的卡片组（堆叠形式保留），状态隔离、
+/// 切换不串。每种方式对应各自卡片组，无关步
+/// 与无关按钮一律不出现。
+enum UI2PipelineMethod: String, CaseIterable, Identifiable {
+    case functionSingle, functionMulti, functionPack
+    case towerInject, world, structure, archiveMusic
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .functionSingle: return "单首函数注入"
+        case .functionMulti: return "多首批量函数注入"
+        case .functionPack: return "函数行为包"
+        case .towerInject: return "塔注入存档"
+        case .world: return "世界包导出"
+        case .structure: return "结构导出"
+        case .archiveMusic: return "存档已有音乐"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .functionSingle:
+            return "勾 1 首或选一首，注入存档副本，/function 播放"
+        case .functionMulti:
+            return "01 勾多首，一次批量注入同一存档副本"
+        case .functionPack:
+            return "只导出 .mcpack 文件，不注入存档"
+        case .towerInject:
+            return "命令方块塔注入已有存档副本"
+        case .world:
+            return "新建世界 zip / .mcworld，塔已预生成"
+        case .structure:
+            return ".mcstructure，勾多首自动批量打包"
+        case .archiveMusic:
+            return "识别存档里已有的歌，转换注入副本"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .functionSingle: return "function"
+        case .functionMulti: return "archivebox.fill"
+        case .functionPack: return "shippingbox"
+        case .towerInject: return "cube.transparent"
+        case .world: return "map"
+        case .structure: return "cube.box"
+        case .archiveMusic: return "music.note.list"
+        }
+    }
+    /// 该方式的卡片组（严格隔离，无关步不显）。
+    var steps: [UI2WorkshopStep] {
+        switch self {
+        case .functionSingle, .functionPack:
+            return [.song, .syntax, .voices,
+                    .functionInject]
+        case .functionMulti:
+            return [.song, .syntax, .functionInject]
+        case .towerInject, .world, .structure:
+            return [.song, .syntax, .voices,
+                    .layout, .simulator, .export]
+        case .archiveMusic:
+            return [.song, .syntax, .functionInject]
         }
     }
 }
@@ -350,9 +408,46 @@ struct UI2WorkshopView: View {
     @AppStorage("ui2WorkshopExportSourceManualTrackID")
     private var exportSourceManualTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
+    /// 开局方式（持久化上次选择作弹窗预选；
+    /// 每次进流水线先弹卡确认，选后只显该组）
+    @AppStorage("ui2PipelineMethod")
+    private var methodRaw =
+        UI2PipelineMethod.functionSingle.rawValue
+    @State private var showMethodPicker = false
+    private var method: UI2PipelineMethod {
+        UI2PipelineMethod(rawValue: methodRaw)
+            ?? .functionSingle
+    }
+    private var visibleSteps: [UI2WorkshopStep] {
+        method.steps
+    }
+    /// 选方式：状态隔离——清完成卡/复制态/警告
+    /// 确认，来源按方式定，展开步落到 01，
+    /// 其它方式的控件与回执不串进来。
+    private func chooseMethod(_ next: UI2PipelineMethod) {
+        methodRaw = next.rawValue
+        showMethodPicker = false
+        receiptCard = nil
+        copiedCommand = nil
+        mixerConfirmedKey = nil
+        tab = 0
+        stepRaw = UI2WorkshopStep.song.rawValue
+        if next == .archiveMusic {
+            chooseExportSource(.saveMusic)
+        } else {
+            chooseExportSource(.selectedSong)
+        }
+        if next == .functionMulti,
+           batchSelectedTracks.count < 2 {
+            session.setStatus(
+                "多首批量：在 01 勾选 2 首以上，"
+                    + "06 自动切批量控件。",
+                .info)
+        }
+    }
     /// 每首歌折叠管理展开态（默认展开当前歌）
     @State private var songManageExpanded = false
-    /// 01 多选勾选（供 08 批量函数注入）：与单选当前歌
+    /// 01 多选勾选（供 06 批量函数注入）：与单选当前歌
     /// 分开，勾选不切歌；持久化逗号分隔 id。
     @AppStorage("ui2WorkshopBatchIDs")
     private var batchIDsRaw = ""
@@ -399,8 +494,13 @@ struct UI2WorkshopView: View {
     /// 展开步可为空：全部折叠合法，点已展开卡
     /// 标题/折叠按钮收起，不再强制展开一个。
     private var expanded: UI2WorkshopStep? {
-        stepRaw.isEmpty
-            ? nil : UI2WorkshopStep(rawValue: stepRaw)
+        if stepRaw.isEmpty { return nil }
+        // 旧批量步已并入 06，落盘旧值迁移
+        if stepRaw == "batch" { return .functionInject }
+        guard let step = UI2WorkshopStep(rawValue: stepRaw),
+              visibleSteps.contains(step)
+        else { return nil }
+        return step
     }
     private func toggleStep(_ step: UI2WorkshopStep) {
         withAnimation(UI2Motion.resolve(
@@ -605,6 +705,10 @@ struct UI2WorkshopView: View {
             }
             loadEffective()
             syncAutoExportSource()
+            // 流水线开局先弹卡选方式（先置位，
+            // 防自动识别在选前把多首方式切走）
+            if tab == 0 { showMethodPicker = true }
+            syncCheckedSingle()
             // 离开期间混音台改动不触发本页 onChange，
             // 回工坊时按常驻开关重同步，防导出带旧混音；
             // 播放已切走则恢复手动声部，防混音残留进导出。
@@ -689,6 +793,13 @@ struct UI2WorkshopView: View {
                 }
             }
             .id(item.id)
+        }
+        .sheet(isPresented: $showMethodPicker) {
+            methodPickerCard
+                .gradientBlurAppear()
+        }
+        .onChange(of: batchIDsRaw) { _, _ in
+            syncCheckedSingle()
         }
         .sheet(item: $helpStep) { step in
             helpSheet(step)
@@ -971,9 +1082,12 @@ struct UI2WorkshopView: View {
     /// 按直觉顺序排在 06 卡里，进工坊先看堆叠卡组。
     private var exportInjectBody: some View {
         VStack(alignment: .leading, spacing: 12) {
-            exportSourceSelector
+            // 来源由开局方式定死，不显来源选择器
+            // 与其它方式控件（严格隔离）。
             realtimePreviewModule
-            saveEncryptionSelector
+            if method != .functionPack {
+                saveEncryptionSelector
+            }
             if exportSource == .selectedSong {
                 selectedSongPanelBody
             } else {
@@ -1305,7 +1419,9 @@ struct UI2WorkshopView: View {
             return "生成中 \(Int(session.exportProgress * 100))%…"
         case .estimating: return "估算中…"
         case .noNotes: return "去检查声部"
-        case .ready: return "函数注入所选歌"
+        case .ready:
+            return batchSelectedTracks.count == 1
+                ? "函数注入这 1 首" : "函数注入所选歌"
         }
     }
 
@@ -1322,7 +1438,7 @@ struct UI2WorkshopView: View {
                 stepRaw = UI2WorkshopStep.song.rawValue
             }
             session.setStatus(
-                "先在 01 选一首歌，再回 06 点「函数注入所选歌」。",
+                "先在 01 选一首歌，再回 06 函数注入。",
                 .warning)
         case .parsing:
             session.setStatus("所选歌解析中，等解析完再注入。",
@@ -1481,6 +1597,7 @@ struct UI2WorkshopView: View {
                 }
             }
             HStack(spacing: 10) {
+              if method == .functionSingle {
                 Button {
                     if injectPanelState == .ready {
                         startExport(.injectFunctionSave)
@@ -1504,6 +1621,8 @@ struct UI2WorkshopView: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityLabel(panelPrimaryLabel)
+              }
+              if method == .functionPack {
                 Button {
                     if injectPanelState == .ready {
                         startExport(.functionPack)
@@ -1511,24 +1630,27 @@ struct UI2WorkshopView: View {
                         panelGuidanceAction()
                     }
                 } label: {
-                    Text("导出行为包")
-                        .font(.system(size: 15, weight: .bold))
+                    Text("导出函数行为包 .mcpack")
+                        .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
-                        .foregroundStyle(onCard)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
-                        .background(onCardFill(0.16),
+                        .background(DesignTokens.primaryFill,
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
                                         style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+              }
             }
-            Text("点「函数注入所选歌」选存档文件 → 选完自动"
-                 + "注入生成存档副本，原存档不动。"
-                 + "点「导出行为包」不选存档、不注入，"
-                 + "直接生成 .mcpack。")
+            Text(method == .functionPack
+                 ? "只生成 .mcpack 文件，不选存档、"
+                    + "不注入。进游戏启用行为包后"
+                    + "输入 /function 指令名播放。"
+                 : "点主按钮选存档文件 → 选完自动"
+                    + "注入生成存档副本，原存档不动。")
                 .font(.system(size: 12))
                 .foregroundStyle(onCard(0.75))
                 .multilineTextAlignment(.leading)
@@ -1557,7 +1679,8 @@ struct UI2WorkshopView: View {
                             != receipt.syntax)) {
                 reshare(receipt)
             }
-        } else if exportSource == .saveMusic,
+        } else if method == .archiveMusic,
+                  exportSource == .saveMusic,
                   let card = mcStore.doneCard {
             doneCardView(
                 card, stale: mcStore.receiptFieldsStale) {
@@ -1723,6 +1846,126 @@ struct UI2WorkshopView: View {
                     lineWidth: DesignTokens.glassStrokeWidth))
     }
 
+
+    /// 勾 1 首 = 单注入那首：单选同步到勾选曲，
+    /// 06 单选控件（曲名/指令/预览/按钮）全绑它；
+    /// 勾多首不改单选，06 只显多选控件。
+    private func syncCheckedSingle() {
+        let checked = batchSelectedTracks
+        if checked.count == 1,
+           selectedTrackID != checked[0].id {
+            selectedTrackID = checked[0].id
+        }
+        // 自动识别单选/多选：函数方式内勾多首
+        // 自动切多首批量、勾回 1 首切单首，
+        // 界面始终只显当前方式控件不混排。
+        if checked.count >= 2,
+           method == .functionSingle
+            || method == .functionPack {
+            methodRaw =
+                UI2PipelineMethod.functionMulti.rawValue
+            receiptCard = nil
+        } else if checked.count <= 1,
+                  !showMethodPicker,
+                  method == .functionMulti {
+            methodRaw =
+                UI2PipelineMethod.functionSingle.rawValue
+            receiptCard = nil
+        }
+    }
+
+    /// 开局选方式卡：每种实际方式一张可选行，
+    /// 选后只显该方式卡片组。
+    private var methodPickerCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("选择什么方式？")
+                .font(DesignTokens.serifTitleFont(24))
+                .foregroundStyle(DesignTokens.ink)
+            Text("选后流水线只显示该方式的卡片，"
+                 + "其它方式不出现。")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            ForEach(UI2PipelineMethod.allCases) { item in
+                Button {
+                    chooseMethod(item)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 19,
+                                          weight: .semibold))
+                            .frame(width: 30)
+                        VStack(alignment: .leading,
+                               spacing: 2) {
+                            Text(item.title)
+                                .font(.system(size: 16,
+                                              weight: .bold))
+                            Text(item.detail)
+                                .font(.system(size: 12))
+                                .opacity(0.72)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer()
+                        if item == method {
+                            Image(systemName:
+                                "checkmark.circle.fill")
+                        }
+                    }
+                    .foregroundStyle(item == method
+                        ? DesignTokens.primaryInk
+                        : DesignTokens.ink)
+                    .padding(14)
+                    .frame(maxWidth: .infinity,
+                           alignment: .leading)
+                    .background(item == method
+                        ? DesignTokens.primaryFill
+                        : DesignTokens.card,
+                        in: RoundedRectangle(
+                            cornerRadius:
+                                DesignTokens.smallCardRadius,
+                            style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(
+                    item == method ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .background(DesignTokens.canvas)
+        .presentationDetents([.large])
+    }
+
+    /// 当前方式条：流水线顶部常驻，点开重选方式。
+    private var methodBar: some View {
+        Button {
+            showMethodPicker = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: method.icon)
+                    .font(.system(size: 15, weight: .bold))
+                Text("方式 · \(method.title)")
+                    .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                Spacer()
+                Text("换方式")
+                    .font(.system(size: 12, weight: .bold))
+                    .opacity(0.75)
+            }
+            .foregroundStyle(DesignTokens.primaryInk)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .background(DesignTokens.primaryFill,
+                        in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("当前方式\(method.title)，换方式")
+    }
+
     // MARK: 流水线步骤卡
 
     private var pipeline: some View {
@@ -1735,9 +1978,10 @@ struct UI2WorkshopView: View {
             // 展开成巨卡。展开卡额外底距 16（净距
             // +8）不压下一卡，zIndex 展开恒顶层；
             // 末卡 07 底距呼吸 16 完整可滚可见。
-            VStack(spacing: 0) {
+            VStack(spacing: 12) {
+                methodBar
                 VStack(spacing: -8) {
-                    ForEach(Array(UI2WorkshopStep.allCases
+                    ForEach(Array(visibleSteps
                         .enumerated()), id: \.element.id) {
                         index, step in
                         stepCard(step)
@@ -1788,8 +2032,8 @@ struct UI2WorkshopView: View {
             HStack(alignment: .top, spacing: 16) {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 8) {
-                        ForEach(UI2WorkshopStep.allCases) {
-                            step in
+                        methodBar
+                        ForEach(visibleSteps) { step in
                             stepRailRow(step)
                         }
                     }
@@ -2069,14 +2313,23 @@ struct UI2WorkshopView: View {
             if session.isExporting {
                 return "函数注入中 \(Int(session.exportProgress * 100))%"
             }
-            return "注入存档副本 · /function 播放"
+            switch method {
+            case .functionMulti:
+                return batchSelectedTracks.count >= 2
+                    ? "已勾选 \(batchSelectedTracks.count) 首 · 批量 · 约 "
+                        + "\(batchTotalFiles) 个文件"
+                    : "01 勾选 2 首以上自动批量"
+            case .functionPack:
+                return "只导出 .mcpack · 不注入"
+            case .archiveMusic:
+                return "存档已有音乐 · 转换注入副本"
+            default:
+                return batchSelectedTracks.count == 1
+                    ? "已勾选 1 首 · 单首注入"
+                    : "注入存档副本 · /function 播放"
+            }
         case .export:
-            return "世界包 / 结构 / 塔注入"
-        case .batch:
-            return batchSelectedTracks.isEmpty
-                ? "01 勾选多首歌后一次注入同一存档"
-                : "已选 \(batchSelectedTracks.count) 首 · 约 "
-                    + "\(batchTotalFiles) 个文件"
+            return method.title
         }
     }
 
@@ -2090,7 +2343,6 @@ struct UI2WorkshopView: View {
         case .simulator: simulatorContent
         case .functionInject: functionInjectContent
         case .export: exportContent
-        case .batch: batchContent
         }
     }
 
@@ -2220,9 +2472,24 @@ struct UI2WorkshopView: View {
         return list
     }
 
+    /// 01 勾选控件只在函数/结构方式出现；
+    /// 塔/世界单选不显勾选，存档方式不显选曲。
+    private var showCheckControls: Bool {
+        method == .functionSingle
+            || method == .functionMulti
+            || method == .functionPack
+            || method == .structure
+    }
+
     private var songContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if library.tracks.isEmpty {
+            if method == .archiveMusic {
+                Text("存档已有音乐：去 06 选存档文件，"
+                     + "识别里面的歌后转换注入副本。"
+                     + "这里不选曲、不勾选。")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(onCard)
+            } else if library.tracks.isEmpty {
                 Text(library.isLoading
                      ? "正在加载曲库…"
                      : "曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
@@ -2251,7 +2518,8 @@ struct UI2WorkshopView: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 // 01 多选：搜索过滤 + 全选/反选 + 已选数，
-                // 勾选供 08 批量函数注入，不切当前歌。
+                // 只在函数/结构方式出现。
+              if showCheckControls {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(onCard(0.7))
@@ -2273,7 +2541,9 @@ struct UI2WorkshopView: View {
                                 style: .continuous))
                 HStack(spacing: 10) {
                     Text("已选 \(batchSelectedIDs.count) 首"
-                         + "（08 批量函数注入 / 07 批量结构）")
+                         + (method == .structure
+                            ? "（勾多首结构自动批量）"
+                            : "（勾1首单注入 · 勾多首批量）"))
                         .font(.system(size: 13,
                                       weight: .bold))
                         .foregroundStyle(onCard)
@@ -2307,6 +2577,7 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(onCard(0.8))
                     }
                 }
+              }
                 if songListTracks.isEmpty {
                     Text("没有匹配「\(batchSearch)」的歌")
                         .font(.system(size: 12))
@@ -2317,6 +2588,7 @@ struct UI2WorkshopView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(songListTracks) { track in
                     HStack(spacing: 10) {
+                    if showCheckControls {
                     Button {
                         var ids = batchSelectedIDs
                         if ids.contains(track.id) {
@@ -2342,6 +2614,7 @@ struct UI2WorkshopView: View {
                     .accessibilityAddTraits(
                         batchSelectedIDs.contains(track.id)
                         ? .isSelected : [])
+                    }
                     Button {
                         selectedTrackID = track.id
                     } label: {
@@ -3367,20 +3640,22 @@ struct UI2WorkshopView: View {
     }
 
 
-    // MARK: 07 批量注入（第 08 步，不置顶）
+    // MARK: 06 多选批量（与单选严格隔离）
 
     private var batchContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("第 08 步：01 勾选多首歌，"
+            Text("多首批量函数注入：已勾选 "
+                 + "\(batchSelectedTracks.count) 首，"
                  + "一次注入同一份存档副本。每首各自"
                  + "曲名、指令名和文件拆分；声部/移调"
                  + "按原曲，不带当前混音。")
                 .font(.system(size: 12))
                 .foregroundStyle(onCard(0.8))
             if batchSelectedTracks.count < 2 {
-                Text("已选 \(batchSelectedTracks.count) 首，"
-                     + "至少勾选 2 首。去 01 勾选，"
-                     + "可搜索、全选、反选。")
+                Text("已勾选 \(batchSelectedTracks.count) 首，"
+                     + "批量至少勾选 2 首。去 01 勾选，"
+                     + "可搜索、全选、反选；勾回 1 首"
+                     + "自动切单首注入。")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(onCard)
                 Button("去 01 勾选") {
@@ -3456,7 +3731,7 @@ struct UI2WorkshopView: View {
                     Label(
                         batchPreparing
                         ? "解析中…"
-                        : "08 批量函数注入 \(batchSelectedTracks.count) 首到存档",
+                        : "批量函数注入 \(batchSelectedTracks.count) 首到存档",
                         systemImage: "archivebox.fill")
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
@@ -3571,13 +3846,13 @@ struct UI2WorkshopView: View {
                         style: .continuous))
     }
 
-    /// 08 批量函数注入：先解析全部勾选曲，再选存档，
+    /// 06 批量函数注入：先解析全部勾选曲，再选存档，
     /// probe 加密状态后 session.injectBatch 一次注入。
     private func startBatchInject() {
         let tracks = batchSelectedTracks
         guard tracks.count >= 2 else {
             session.setStatus(
-                "08 批量函数注入至少勾选 2 首歌", .warning)
+                "批量函数注入至少勾选 2 首歌", .warning)
             return
         }
         if let batchWarning,
@@ -3740,30 +4015,51 @@ struct UI2WorkshopView: View {
 
     // MARK: 06 注入 / 导出（主体+其它格式同卡）
 
-    /// 06 函数注入独立模块：标题/按钮/说明一眼
-    /// 知道是函数，/function 播放写明。
+    /// 06 按方式严格隔离：多选只显多选控件，
+    /// 单选/行为包/存档来源只显各自单选控件，
+    /// 互不出现对方的东西。
+    @ViewBuilder
     private var functionInjectContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("函数注入：把歌做成函数注入存档副本，"
-                 + "进游戏输入 /function 指令名播放，"
-                 + "/function 指令名_stop 停止。")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(onCard)
-            exportInjectBody
+        if method == .functionMulti {
+            batchContent
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(method == .functionPack
+                     ? "函数行为包：只导出 .mcpack，"
+                        + "不注入存档。进游戏启用后输入 "
+                        + "/function 指令名播放。"
+                     : method == .archiveMusic
+                     ? "存档已有音乐：识别存档里的歌，"
+                        + "转换注入存档副本。"
+                     : batchSelectedTracks.count == 1
+                     ? "单首函数注入：已勾选 1 首，"
+                        + "注入存档副本，/function 播放。"
+                     : "单首函数注入：把所选歌注入"
+                        + "存档副本，/function 播放，"
+                        + "/function 指令名_stop 停止。")
+                    .font(.system(size: 13,
+                                  weight: .semibold))
+                    .foregroundStyle(onCard)
+                exportInjectBody
+            }
         }
     }
 
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if exportSource == .selectedSong {
-                Text("其它格式（01 勾选 2 首以上时结构自动批量打包）")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(onCard(0.8))
-                ForEach(visibleExportKinds) { kind in
-                    exportButton(kind)
-                }
-                exportHint
+            Text(method.title
+                 + (method == .structure
+                    && batchSelectedTracks.count >= 2
+                    ? " · 已勾选 \(batchSelectedTracks.count) 首自动批量"
+                    : ""))
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(onCard(0.8))
+            ForEach(visibleExportKinds) { kind in
+                exportButton(kind)
             }
+            exportHint
+            statusLine
+            doneCardArea
         }
     }
 
@@ -3884,14 +4180,15 @@ struct UI2WorkshopView: View {
     /// 其它导出格式（注入所选歌/导出行为包
     /// 已在 06 步主按钮，不在这里重复列）；
     /// 世界包按语法排第一。
+    /// 07 只显开局所选方式的那一种格式。
     private var visibleExportKinds: [WCExportKind] {
-        let world: WCExportKind =
-            session.commandStyle == .international
-            ? .mcworld : .flatWorld
-        return [world] + WCExportKind.allCases.filter {
-            $0 != world && $0 != primaryExportKind
-                && $0 != .functionPack
-                && $0 != .batchInjectFunctionSave
+        switch method {
+        case .towerInject: return [.injectSave]
+        case .world:
+            return [session.commandStyle == .international
+                    ? .mcworld : .flatWorld]
+        case .structure: return [.structure]
+        default: return []
         }
     }
 
@@ -4313,8 +4610,8 @@ struct UI2WorkshopView: View {
                 + "指令，活动栏显示「\(title)」和进度，"
                 + "音乐在世界里播放；不用再启用行为包。"
         case .batchInjectFunctionSave:
-            headline = "08 批量函数注入完成，已导出存档副本"
-            method = "08 批量函数注入多首歌到同一存档副本"
+            headline = "批量函数注入完成，已导出存档副本"
+            method = "批量函数注入多首歌到同一存档副本"
             inGame = "把副本导入游戏，进世界分别输入"
                 + "每首的 /function 指令名播放，"
                 + "活动栏显示各自曲名和进度；"
