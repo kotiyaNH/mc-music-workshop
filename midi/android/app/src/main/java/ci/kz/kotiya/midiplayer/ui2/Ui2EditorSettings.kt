@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -171,7 +172,11 @@ internal fun Ui2EditorPanel(
                 Text(
                     if (dirty) "● 未保存，草稿已自动保存" else "已保存",
                     color = if (dirty) {
-                        Color(0xFFE3B341)
+                        if (Win.isDark) {
+                            Color(0xFFE3B341)
+                        } else {
+                            Color(0xFF8A6D1F)
+                        }
                     } else {
                         Win.TextDim
                     },
@@ -684,10 +689,10 @@ private fun Ui2SettingsDetail(
                 -1
             }
             (fadeIn(tween(200)) + slideInHorizontally(
-                tween(260, easing = FastOutSlowInEasing),
+                spring(dampingRatio = 0.9f, stiffness = 380f),
             ) { dir * it / 16 }) togetherWith
                 (fadeOut(tween(150)) + slideOutHorizontally(
-                    tween(200, easing = FastOutSlowInEasing),
+                    spring(dampingRatio = 0.95f, stiffness = 520f),
                 ) { -dir * it / 16 })
         },
         label = "settingsCategory",
@@ -1400,7 +1405,8 @@ private fun Ui2SetPickCard(
                 text = "✓",
                 modifier = Modifier.align(Alignment.TopEnd)
                     .padding(4.dp),
-                color = Ui2.Accent,
+                // 橙底白勾双态可读（Ui2.Accent 深色为白，白勾会糊）
+                color = Win.Accent,
                 contentColor = Color.White,
             )
         }
@@ -1415,8 +1421,8 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
         val h = size.height
         val radius = CornerRadius(14f, 14f)
         fun window(x0: Float, x1: Float, dark: Boolean) {
-            val bg = if (dark) Color(0xFF262626) else Color(0xFFF2F6FB)
-            val bar = if (dark) Color(0xFFC7D6E6) else Color(0xFF334155)
+            val bg = if (dark) Color(0xFF241D18) else Color(0xFFFAF9F5)
+            val bar = if (dark) Color(0xFFF5F0E9) else Color(0xFF2D2520)
             drawRect(bg, Offset(x0, 0f), Size(x1 - x0, h))
             // 标题栏圆点
             listOf(
@@ -1425,7 +1431,7 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
                 val cx = x0 + 14f + i * 16f
                 if (cx < x1 - 8f) drawCircle(c, 5f, Offset(cx, 16f))
             }
-            // 内容线 + 强调胶囊（莫奈蓝）
+            // 内容线 + 强调胶囊（陶土橙）
             val lineW = (x1 - x0 - 28f).coerceAtLeast(10f)
             drawRoundRect(bar.copy(alpha = 0.75f),
                 Offset(x0 + 14f, h * 0.42f), Size(lineW * 0.8f, 8f),
@@ -1433,7 +1439,7 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
             drawRoundRect(bar.copy(alpha = 0.4f),
                 Offset(x0 + 14f, h * 0.60f), Size(lineW * 0.55f, 8f),
                 CornerRadius(4f, 4f))
-            drawRoundRect(Color(0xFF5B8DB8),
+            drawRoundRect(Color(0xFFD97757),
                 Offset(x0 + 14f, h * 0.78f),
                 Size((lineW * 0.42f).coerceAtLeast(16f), 12f),
                 CornerRadius(6f, 6f))
@@ -1444,7 +1450,7 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
             ThemeMode.SYSTEM -> {
                 window(0f, w / 2, dark = false)
                 window(w / 2, w, dark = true)
-                drawLine(Color.White.copy(alpha = 0.7f),
+                drawLine(Color(0xFF8A7A6A).copy(alpha = 0.7f),
                     Offset(w / 2, 0f), Offset(w / 2, h), 2f)
             }
         }
@@ -1512,7 +1518,7 @@ private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
             )
         }
         // 磨砂罩
-        val frost = if (Win.isDark) Color(0xFF1A1A1A) else Color.White
+        val frost = if (Win.isDark) Color(0xFF1A1613) else Color(0xFFFAF9F5)
         drawRect(frost.copy(alpha = 0.06f + t * 0.62f))
         drawRoundRect(Color.Black.copy(alpha = 0.15f), Offset.Zero, size,
             CornerRadius(14f, 14f), style = Stroke(2f))
@@ -1786,7 +1792,8 @@ private fun Ui2SetModuleIcon(kind: Win2Kind, hidden: Boolean) {
                     lineTo(c.x - r, c.y - r * 0.5f)
                     close()
                 }
-                drawPath(cube, accent)
+                // 方块橙底白缝双态可读（accent 深色白底白缝会糊）
+                drawPath(cube, if (hidden) accent else Win.Accent)
                 line(c, Offset(c.x, c.y + r), Color.White)
                 line(c, Offset(c.x - r, c.y - r * 0.5f), Color.White)
                 line(c, Offset(c.x + r, c.y - r * 0.5f), Color.White)

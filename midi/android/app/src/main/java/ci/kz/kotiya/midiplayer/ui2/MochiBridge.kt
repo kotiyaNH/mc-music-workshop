@@ -94,7 +94,7 @@ internal fun MochiBridgeButton(
         AnimatedContent(
             targetState = text,
             transitionSpec = {
-                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                fadeIn(tween(140)) togetherWith fadeOut(tween(100))
             },
             label = "bridgeButtonText",
         ) { label ->
@@ -173,10 +173,11 @@ internal fun MochiFilterSegmented(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
-    val guard = remember { Ui2ClickGuard(250L) }
+    // 不加防连点守卫：筛选选中是幂等状态切换，守卫会
+    // 吞掉快速改选、果冻滑块动画不可打断显迟钝
     MochiSegmentedControl(
         selectedIndex = selectedIndex,
-        onSelect = { if (guard.tryAcquire()) onSelect(it) },
+        onSelect = onSelect,
         items = persistentListOf(*labels.toTypedArray()),
         behavior = MochiSegmentedDefaults.behavior(
             height = 48.dp,

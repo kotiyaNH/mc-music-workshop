@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeOut
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -202,6 +204,40 @@ private fun panelMetricsByWidth(width: Dp): PanelMetrics = when {
 }
 
 private val NarrowMetrics: PanelMetrics get() = panelMetrics(0.dp)
+
+/**
+ * 横滑条全出血：抵消父级页边距铺到窗边，内容靠
+ * LazyRow contentPadding 留首尾边距，滚动时卡片从
+ * 窗边进出、不贴边裁切（配合边缘渐隐罩）。
+ */
+private fun Modifier.fullBleed(pad: Dp): Modifier = layout {
+    measurable, constraints ->
+    val padPx = pad.roundToPx()
+    val placeable = measurable.measure(
+        constraints.copy(
+            maxWidth = constraints.maxWidth + padPx * 2,
+        ),
+    )
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.place(-padPx, 0)
+    }
+}
+
+/** 横滑边缘渐隐罩：底色随深浅（DisplayBg），无指针不挡滑。 */
+@Composable
+private fun EdgeFade(modifier: Modifier, fromStart: Boolean) {
+    Box(
+        modifier.background(
+            Brush.horizontalGradient(
+                if (fromStart) {
+                    listOf(Win.DisplayBg, Color.Transparent)
+                } else {
+                    listOf(Color.Transparent, Win.DisplayBg)
+                },
+            ),
+        ),
+    )
+}
 
 /** 分区标题平板版：同 Ui2SectionHeader 样式，字号随宽档放大。 */
 @Composable
@@ -467,8 +503,10 @@ private fun TrackRow(
         )
     }
     val fill = when {
-        isCurrent && Win.isDark -> Color(0xFF2A2A2A).copy(alpha = 0.96f)
-        isCurrent -> Color(0xFFD8EEF5).copy(alpha = 0.96f)
+        // 当前曲：浅暖实卡（深一档 F3EDE3 系）/ 深色暖黑，
+        // 不再蓝灰底
+        isCurrent && Win.isDark -> Color(0xFF33291F).copy(alpha = 0.96f)
+        isCurrent -> Color(0xFFEDE2D3).copy(alpha = 0.96f)
         else -> Ui2.CardFill
     }
     // 曲目行整卡：MochiSurface 按压高光+焦点环（原 Ui2Card
@@ -481,6 +519,8 @@ private fun TrackRow(
         contentColor = Win.TextMain,
         onClick = onPlay,
     ) {
+        // 顶部高光渐变只深色，浅色实卡不洗灰
+        if (Win.isDark) {
         Box(
             Modifier.fillMaxWidth().height(46.dp)
                 .background(
@@ -492,6 +532,7 @@ private fun TrackRow(
                     ),
                 ),
         )
+        }
         Column(Modifier.padding(ShellTokens.CardPadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 长按封面直接换封面（菜单里也有入口）
@@ -681,7 +722,7 @@ private fun TrackRow(
                     color = if (commandError == null) {
                         Win.TextDim
                     } else {
-                        Color(0xFFFF9D94)
+                        Win.Danger
                     },
                     fontSize = 12.sp,
                 )
@@ -829,29 +870,18 @@ internal fun Ui2LibraryPanel(
         Modifier.fillMaxSize().padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (isLoading) "正在扫描…" else "${tracks.size} 首",
-                color = Win.TextDim, fontSize = m.subSp,
-                modifier = Modifier.weight(1f),
-            )
-            if (panelWidth >= 560.dp) {
-                headerActions()
-                Spacer(Modifier.width(8.dp))
-            }
-            MochiGhostButton("走带") { onOpenWindow(Win2Kind.TRANSPORT) }
-            Spacer(Modifier.width(8.dp))
-            MochiPrimaryButton("导入 MIDI") { onImportMidi() }
-        }
+        // 紧凑头：旧三层（计数行/搜索/筛选）合并——
+        // 窄窗两行（搜索+导入 / 筛选胶囊横滑），宽窗
+        // 一行全并，回收高度给列表。计数并入筛选行尾。
         val filterChips: @Composable () -> Unit = {
-            // 窄窗横滑不裁：入口+三 chip+回收站超宽时可滑到
+            // 窄窗横滑不裁：筛选+回收站+入口+走带超宽时可滑到
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (panelWidth < 560.dp) headerActions()
-                // 27.8.8 Mochi 分段：高 48 与旧 large chip 同档，
-                // 果冻滑块/拖尾/滑选触感；回收站是动作钮不进分段
+                // Mochi 分段：高 48，果冻滑块/拖尾/滑选触感；
+                // 回收站是动作钮不进分段
                 MochiFilterSegmented(
                     labels = listOf(
                         "全部 ${tracks.size}",
@@ -876,21 +906,45 @@ internal fun Ui2LibraryPanel(
                         onOpenWindow(Win2Kind.SETTINGS)
                     }
                 }
+                headerActions()
+                MochiGhostButton("走带") {
+                    onOpenWindow(Win2Kind.TRANSPORT)
+                }
+                Text(
+                    if (isLoading) "正在扫描…" else "${tracks.size} 首",
+                    color = Win.TextDim, fontSize = m.subSp,
+                    maxLines = 1,
+                )
             }
         }
-        if (m.isTablet) {
+        if (panelWidth >= 1040.dp) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(m.gap),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f)) {
-                    SearchField(query, "搜索曲名…", metrics = m) { query = it }
+                    SearchField(query, "搜索曲名…", metrics = m) {
+                        query = it
+                    }
+                }
+                filterChips()
+                MochiPrimaryButton("导入 MIDI") { onImportMidi() }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        SearchField(query, "搜索曲名…", metrics = m) {
+                            query = it
+                        }
+                    }
+                    MochiPrimaryButton("导入 MIDI") { onImportMidi() }
                 }
                 filterChips()
             }
-        } else {
-            SearchField(query, "搜索曲名…", metrics = m) { query = it }
-            filterChips()
         }
         playerState.errorMessage?.let { error ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -974,9 +1028,15 @@ internal fun Ui2LibraryPanel(
                             key = "featured",
                             span = { GridItemSpan(maxLineSpan) },
                         ) {
+                            // 精选横滑：首尾边距+边缘渐隐，
+                            // 卡片不贴边裁切
+                            Box(Modifier.fillMaxWidth()) {
                             LazyRow(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(m.gap),
+                                contentPadding = PaddingValues(
+                                    horizontal = 4.dp,
+                                ),
                             ) {
                                 items(featured, key = { "feat-${it.id}" }) { track ->
                                     val title = displayTitles[track.id] ?: track.title
@@ -1053,6 +1113,17 @@ internal fun Ui2LibraryPanel(
                                     }
                                     }
                                 }
+                            }
+                            EdgeFade(
+                                Modifier.align(Alignment.CenterStart)
+                                    .width(24.dp).fillMaxHeight(),
+                                fromStart = true,
+                            )
+                            EdgeFade(
+                                Modifier.align(Alignment.CenterEnd)
+                                    .width(24.dp).fillMaxHeight(),
+                                fromStart = false,
+                            )
                             }
                         }
                     }
@@ -1278,7 +1349,7 @@ private fun SoundFontList(
                     modifier = Modifier.fillMaxWidth().semantics {
                         contentDescription = "正在导入「$name」"
                     },
-                    color = Color(0xFF22A8C7),
+                    color = Win.Accent,
                     trackColor = Win.ButtonBg,
                 )
             }
@@ -1305,9 +1376,9 @@ private fun SoundFontList(
                 Modifier.fillMaxWidth(),
                 fill = if (inUse) {
                     if (Win.isDark) {
-                        Color(0xFF2A2A2A).copy(alpha = 0.96f)
+                        Color(0xFF33291F).copy(alpha = 0.96f)
                     } else {
-                        Color(0xFFD8EEF5).copy(alpha = 0.96f)
+                        Color(0xFFEDE2D3).copy(alpha = 0.96f)
                     }
                 } else {
                     Ui2.CardFill
@@ -1395,7 +1466,7 @@ private fun SoundFontList(
                                 .semantics {
                                     contentDescription = "下载中"
                                 },
-                            color = Color(0xFF22A8C7),
+                            color = Win.Accent,
                             trackColor = Win.ButtonBg,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -1478,7 +1549,7 @@ private fun ExtraLoadingState(title: String, message: String? = null) {
             modifier = Modifier.fillMaxWidth(0.6f).semantics {
                 contentDescription = title
             },
-            color = Color(0xFF22A8C7),
+            color = Win.Accent,
             trackColor = Win.ButtonBg,
         )
     }
@@ -1494,7 +1565,7 @@ private fun ProgressBar(fraction: Float) {
                 contentDescription =
                     "进度 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
             },
-        color = Color(0xFF22A8C7),
+        color = Win.Accent,
         trackColor = Win.ButtonBg,
     )
 }
@@ -1539,34 +1610,51 @@ internal fun Ui2SearchPanel(
     val m = panelMetrics(panelMaxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize().padding(m.pad),
-        verticalArrangement = Arrangement.spacedBy(m.gap),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // 紧凑头：分段胶囊+搜索框+导入合并——宽窗一行，
+        // 窄窗搜索落第二行（行距 8），列表吃满剩余高。
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 二选一分段：Mochi 果冻滑块（高 48 与旧 chip 触控档同）
+            // 二选一分段：Mochi 果冻滑块（高 48）
             MochiFilterSegmented(
                 labels = listOf("搜索曲目", "音色库"),
                 selectedIndex = segment,
                 onSelect = { segment = it },
             )
-            Spacer(Modifier.weight(1f))
-            if (segment == 0) {
-                // 窄窗（320dp 最小窗宽）先让位：计数隐藏，
-                // 按钮文字不被挤成省略号
-                if (panelMaxWidth >= 430.dp) {
-                    Text(
-                        "${results.size} 首", color = Win.TextDim,
-                        fontSize = m.subSp,
-                        modifier = Modifier.align(
-                            Alignment.CenterVertically,
-                        ),
-                    )
+            if (segment == 0 && panelMaxWidth >= 720.dp) {
+                Box(Modifier.weight(1f)) {
+                    SearchField(query, "输入曲名搜索…", metrics = m) {
+                        query = it
+                    }
                 }
+                Text(
+                    "${results.size} 首", color = Win.TextDim,
+                    fontSize = m.subSp, maxLines = 1,
+                )
                 Ui2GhostButton("导入 MIDI") { onImportMidi() }
             } else {
-                Ui2GhostButton("打开音色窗") { onOpenWindow(Win2Kind.SOUND) }
+                Spacer(Modifier.weight(1f))
+                if (segment == 0) {
+                    if (panelMaxWidth >= 430.dp) {
+                        Text(
+                            "${results.size} 首", color = Win.TextDim,
+                            fontSize = m.subSp, maxLines = 1,
+                        )
+                    }
+                    Ui2GhostButton("导入 MIDI") { onImportMidi() }
+                } else {
+                    Ui2GhostButton("打开音色窗") {
+                        onOpenWindow(Win2Kind.SOUND)
+                    }
+                }
+            }
+        }
+        if (segment == 0 && panelMaxWidth < 720.dp) {
+            SearchField(query, "输入曲名搜索…", metrics = m) {
+                query = it
             }
         }
 
@@ -1578,17 +1666,17 @@ internal fun Ui2SearchPanel(
             transitionSpec = {
                 val dir = if (targetState > initialState) 1 else -1
                 (fadeIn(tween(200)) + slideInHorizontally(
-                    tween(260, easing = FastOutSlowInEasing),
+                    spring(dampingRatio = 0.9f, stiffness = 380f),
                 ) { dir * it / 16 }) togetherWith
                     (fadeOut(tween(150)) + slideOutHorizontally(
-                        tween(200, easing = FastOutSlowInEasing),
+                        spring(dampingRatio = 0.95f, stiffness = 520f),
                     ) { -dir * it / 16 })
             },
             label = "searchSegment",
         ) { seg ->
         Column(
             Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(m.gap),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
         if (seg == 1) {
             Column(
@@ -1601,7 +1689,6 @@ internal fun Ui2SearchPanel(
                 )
             }
         } else {
-            SearchField(query, "输入曲名搜索…", metrics = m) { query = it }
             when {
                 isLoading && tracks.isEmpty() -> {
                     ExtraLoadingState("正在扫描曲库…")
@@ -1726,7 +1813,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().semantics {
                             contentDescription = "正在加载音色库"
                         },
-                        color = Color(0xFF22A8C7),
+                        color = Win.Accent,
                         trackColor = Win.ButtonBg,
                     )
                 }
@@ -1797,7 +1884,9 @@ private fun BigStat(
     modifier: Modifier = Modifier,
     metrics: PanelMetrics = NarrowMetrics,
 ) {
-    Ui2Card(modifier) {
+    // 统计四卡：浅暖实卡 F3EDE3（CardFillSoft）/ 深色暖黑，
+    // 不再近白卡+顶部渐变的灰褐感
+    Ui2Card(modifier, fill = Ui2.CardFillSoft) {
         Text(
             value,
             color = Win.TextMain, fontSize = metrics.statSp,
@@ -1832,7 +1921,8 @@ private fun BentoTile(
         },
         style = MochiButtonStyle.Tonal,
         colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(
-            container = Ui2.CardFill,
+            // 快捷四卡同统计卡：浅暖实卡 / 深色暖黑
+            container = Ui2.CardFillSoft,
             content = Win.TextMain,
             outline = Color.Transparent,
         ),
@@ -1949,14 +2039,12 @@ internal fun Ui2ControlPanel(
         MochiSurface(
             modifier = cardModifier,
             shape = Ui2CardShape,
-            color = if (Win.isDark) {
-                Color(0xFF123B33).copy(alpha = 0.96f)
-            } else {
-                Color(0xFFD9F0E7).copy(alpha = 0.96f)
-            },
+            // 工坊卡：浅暖实卡 F3EDE3 / 深色暖黑，不再薄荷绿
+            color = Ui2.CardFillSoft,
             contentColor = Win.TextMain,
             onClick = { onOpenWindow(Win2Kind.WORKSHOP) },
         ) {
+            if (Win.isDark) {
             Box(
                 Modifier.fillMaxWidth().height(46.dp)
                     .background(
@@ -1968,6 +2056,7 @@ internal fun Ui2ControlPanel(
                         ),
                     ),
             )
+            }
             Column(Modifier.padding(ShellTokens.CardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -2040,7 +2129,13 @@ internal fun Ui2ControlPanel(
                 if (recent.isNotEmpty()) "近期曲目" else "曲库精选",
                 metrics = m,
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
+            // 近期横滑全出血到窗边：首尾留页边距、
+            // 双侧边缘渐隐，内容不贴边裁切
+            Box(Modifier.fillMaxWidth().fullBleed(m.pad)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(m.gap),
+                contentPadding = PaddingValues(horizontal = m.pad),
+            ) {
                 itemsIndexed(strip, key = { _, track -> track.id }) { _, track ->
                     val title = displayTitles[track.id] ?: track.title
                     // 近期条：MochiSurface 按压高光换芯，删自绘
@@ -2092,6 +2187,17 @@ internal fun Ui2ControlPanel(
                     }
                     }
                 }
+            }
+            EdgeFade(
+                Modifier.align(Alignment.CenterStart)
+                    .width(m.pad).fillMaxHeight(),
+                fromStart = true,
+            )
+            EdgeFade(
+                Modifier.align(Alignment.CenterEnd)
+                    .width(m.pad).fillMaxHeight(),
+                fromStart = false,
+            )
             }
         }
 
@@ -2272,10 +2378,10 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     targetState = currentLyric?.text ?: "",
                     transitionSpec = {
                         (fadeIn(tween(200)) + slideInVertically(
-                            tween(260, easing = FastOutSlowInEasing),
+                            spring(dampingRatio = 0.9f, stiffness = 380f),
                         ) { it / 3 }) togetherWith
                             (fadeOut(tween(150)) + slideOutVertically(
-                                tween(200, easing = FastOutSlowInEasing),
+                                spring(dampingRatio = 0.95f, stiffness = 520f),
                             ) { -it / 3 })
                     },
                     label = "lyricLine",
@@ -2333,7 +2439,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                 valueRange = 0f..duration.toFloat().coerceAtLeast(0.01f),
                 enabled = duration > 0,
                 colors = MochiSliderDefaults.colors(
-                    activeTrack = Color(0xFF22A8C7),
+                    activeTrack = Win.Accent,
                     inactiveTrack = Win.ButtonBg,
                 ),
             )

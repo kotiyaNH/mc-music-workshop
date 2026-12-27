@@ -139,6 +139,7 @@ extension View {
 /// 本体做真模糊（见 UI2Explore.cardBottomShade），
 /// 本组件负责无封面场景（工坊/中控/底布）的色雾层。
 struct GradientBlurMelt: View {
+    @Environment(\.colorScheme) private var meltScheme
     let melt: Color
     var glow: Color? = nil
     /// 渐变起始位置（0...1，越小融得越早）
@@ -146,14 +147,16 @@ struct GradientBlurMelt: View {
     var strength: Double = 1
 
     var body: some View {
-        ZStack {
-            // 色雾：底部大半径模糊光团，边缘天然羽化
+        // 浅色融向奶油纸，不压灰褐（kotiya 截图根源）
+        let meltTarget = meltScheme == .light
+            ? DesignTokens.canvas : DesignTokens.themed(melt)
+        let glowAlpha = meltScheme == .light ? 0.10 : 0.32
+        return ZStack {
             RadialGradient(
                 colors: [
                     DesignTokens.themed(glow ?? melt)
-                        .opacity(0.32 * strength),
-                    DesignTokens.themed(melt)
-                        .opacity(0.18 * strength),
+                        .opacity(glowAlpha * strength),
+                    meltTarget.opacity(0.18 * strength),
                     .clear,
                 ],
                 center: UnitPoint(x: 0.5, y: 1.05),
@@ -165,13 +168,13 @@ struct GradientBlurMelt: View {
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: start),
-                    .init(color: DesignTokens.themed(melt)
+                    .init(color: meltTarget
                         .opacity(0.28 * strength),
                           location: start + 0.22),
-                    .init(color: DesignTokens.themed(melt)
+                    .init(color: meltTarget
                         .opacity(0.68 * strength),
                           location: start + 0.42),
-                    .init(color: DesignTokens.themed(melt)
+                    .init(color: meltTarget
                         .opacity(0.96 * strength),
                           location: 1),
                 ],
@@ -1117,7 +1120,6 @@ struct WhiteCapsuleButton: View {
 
 /// Bento 玻璃胶囊卡：图标左上、粗体文案左下。
 struct BentoGlassTile: View {
-    @ObservedObject private var ambient = UI2AmbientStore.shared
     let icon: String
     let title: String
     let action: () -> Void
@@ -1139,16 +1141,12 @@ struct BentoGlassTile: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .leading)
             .background {
-                // 中控卡吃全局环境色：底部渐变模糊融底
-                GradientBlurMelt(
-                    melt: ambient.effectivePalette
-                        .cardBottomMeltColor,
-                    glow: ambient.effectivePalette
-                        .ambientGlowColor,
-                    start: 0.30, strength: 0.55)
-                    .clipShape(RoundedRectangle(
-                        cornerRadius: DesignTokens.cardRadius,
-                        style: .continuous))
+                // 浅暖实卡/深暖黑实卡，不吃环境融底
+                // （旧融底浅色成灰褐渐变，kotiya 截图）。
+                RoundedRectangle(
+                    cornerRadius: DesignTokens.cardRadius,
+                    style: .continuous)
+                    .fill(DesignTokens.warmCard)
             }
             .liquidGlassSurface(
                 in: RoundedRectangle(

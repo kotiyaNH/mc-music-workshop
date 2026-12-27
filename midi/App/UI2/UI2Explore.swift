@@ -89,6 +89,7 @@ struct UI2ExploreView: View {
     @EnvironmentObject private var library: CoreLibrary
     @EnvironmentObject private var engine: CorePlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var exploreScheme
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
 
@@ -118,8 +119,8 @@ struct UI2ExploreView: View {
         DesignTokens.bottomClearancePadding(
             landscape: isLandscape)
     }
-    /// 大卡底部避让 = 转盘底距 + 转盘高
-    /// （竖 100 + 刻度行 30 / 横 64）+ 不同组
+    /// 大卡底部避让 = 筛选底距 + 筛选高
+    /// （竖两行 80 / 横一行 44）+ 不同组
     /// 间隙 16，逐项推导不再手算。
     private var chromeBottomInset: CGFloat {
         // 内容侧只算转盘本体高+间隙+16 呼吸：
@@ -129,7 +130,7 @@ struct UI2ExploreView: View {
         if chromeHidden {
             return 16
         }
-        return 16 + (isLandscape ? 64 : 130)
+        return 16 + (isLandscape ? 44 : 80)
             + DesignTokens.gap
     }
     private var gridTopInset: CGFloat { topBarClearance }
@@ -203,14 +204,6 @@ struct UI2ExploreView: View {
     /// 大卡随之放大；隐藏后顶部留小胶囊恢复
     /// （真机反馈：上面几个固定着没法隐藏）。
     @State private var chromeHidden = false
-    /// 转盘拖动实时偏移（pt）：标签/刻度随手指真转动，
-    /// 跨半格步进选中，松手吸附回中。
-    @State private var dialOffset: CGFloat = 0
-    @State private var dialDragLayer = 0
-    /// 转盘拖动拒绝/点按抑制：纵拖不步进，拖过
-    /// 阈值松手不让落点标签按钮再选一次（双触发）
-    @State private var dialRejected = false
-    @State private var dialTapSuppressUntil: Date?
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var exportedNames: [String] = []
@@ -442,16 +435,9 @@ struct UI2ExploreView: View {
         }
         .overlay(alignment: .bottom) {
             if !chromeHidden, collectionMode == .tracks {
-                VStack(spacing: 0) {
-                    // 横屏隐刻度行（分类标签与转盘重复，
-                    // 歌单工具入口左上菜单已有），省 30pt
-                    if !isLandscape {
-                        tickRow
-                            .padding(.horizontal, DesignTokens.margin)
-                    }
-                    doubleArcDial
-                        .padding(.bottom, dialBottomInset)
-                }
+                compactFilterBar
+                    .padding(.horizontal, DesignTokens.margin)
+                    .padding(.bottom, dialBottomInset)
                 .ui2StaggerAppear(3, key: "explore-dial")
                 .transition(.gradientBlurPop)
             }
@@ -1593,295 +1579,136 @@ extension UI2ExploreView {
     }
 }
 
-// MARK: - 状态胶囊行 + 单圈弧形转盘
+// MARK: - 紧凑胶囊筛选（替刻度拨盘）
 
 extension UI2ExploreView {
-    /// 底部刻度行（2ONE 素材一）：左分类标签、刻度带
-    /// （居中卡刻度加长高亮）、右编辑钮开歌单工具。
-    private var tickRow: some View {
-        HStack(spacing: 0) {
-          HStack(spacing: DesignTokens.iconGap) {
-            Image(systemName: "square.stack.3d.up")
-                .font(.system(size: 12, weight: .semibold))
-            Text(collectionMode.tickLabel)
-                .font(.system(size: 13, weight: .bold))
-                .lineLimit(1)
-                .contentTransition(.opacity)
-                .animation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    UI2Motion.popCurve),
-                    value: collectionRaw)
-          }
-          // 图标+标签组↔刻度带不同组 16，
-          // 刻度带↔右钮 16，各只垫一份
-          .padding(.trailing, DesignTokens.gap)
-            tickScale
-                .padding(.trailing, DesignTokens.gap)
-            Spacer(minLength: 0)
-            Button { showFeatures = true } label: {
-                Image(systemName: "music.note.list")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 36, height: 30)
-                    .contentShape(Rectangle())
-                    // 视觉 36×30，命中扩到 44×44
-                    .expandedTouchTarget(horizontal: 4,
-                                         vertical: 7)
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            .accessibilityLabel("歌单与工具")
-        }
-        .foregroundStyle(DesignTokens.ink)
-        .frame(height: 30)
-    }
-
-    private var tickScale: some View {
-        let total = max(filtered.count, 1)
-        let heroIndex = filtered.firstIndex { $0.id == heroID } ?? 0
-        let shown = min(total, 13)
-        return HStack(spacing: DesignTokens.titleGap) {
-            ForEach(0..<shown, id: \.self) { step in
-                let _ = shown > 1
-                    ? step * (total - 1) / (shown - 1) : 0
-                // 高亮离 hero 最近的刻度，跳号映射时
-                // 不出现无高亮（#9）
-                let nearest = (0..<shown).min {
-                    abs(($0 * max(total - 1, 0)
-                         / max(shown - 1, 1)) - heroIndex)
-                        < abs(($1 * max(total - 1, 0)
-                               / max(shown - 1, 1)) - heroIndex)
-                } ?? 0
-                Capsule()
-                    .fill(DesignTokens.ink.opacity(
-                        step == nearest ? 0.95 : 0.28))
-                    .frame(width: 2,
-                           height: step == nearest ? 14 : 8)
+    /// 底部筛选：竖屏两行胶囊（分类 / 导出状态），
+    /// 横屏一行。旧刻度行+双层拨盘占 130pt 且
+    /// 两侧大片空白，回收给列表（kotiya 截图）。
+    private var compactFilterBar: some View {
+        Group {
+            if isLandscape {
+                HStack(spacing: 8) {
+                    collectionLabel
+                    filterChips
+                    exportChips
+                    toolsButton
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        collectionLabel
+                        filterChips
+                    }
+                    HStack(spacing: 8) {
+                        exportChips
+                        toolsButton
+                    }
+                }
             }
         }
+        .padding(8)
+        .background(DesignTokens.warmCard,
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.cardRadius,
+                        style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
-            .snappy(duration: 0.25)), value: heroID)
-        .accessibilityHidden(true)
-    }
-
-    /// 双层弧形转盘（2ONE）：上层分类（全部/收藏/最近）、
-    /// 下层子分类（全部状态/已导出/未导出），沿弧倾斜、
-    /// 选中 ink 粗体居中放大、两侧 inkTertiary 下沉倾斜，
-    /// 刻度弧带在最下方。点按 + 横拨步进上层 + 触觉。
-    /// 27.8.18 间距104→80收紧，左右不再大片空白。
-    private var doubleArcDial: some View {
-        GeometryReader { geo in
-            let spacing = min(80, geo.size.width / 5)
-            ZStack {
-                dialTicks(spacing: spacing)
-                ForEach(Array(UI2ExploreFilter.allCases.enumerated()),
-                        id: \.offset) { index, item in
-                    dialLabel(item, index: index, spacing: spacing)
-                }
-                ForEach(Array(UI2ExploreExportFilter.allCases
-                    .enumerated()), id: \.offset) { index, item in
-                    exportDialLabel(item, index: index,
-                                    spacing: spacing)
-                }
-            }
-            .frame(width: geo.size.width,
-                   height: isLandscape ? 56 : 72)
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.28)), value: filter)
-            .animation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.28)), value: exportFilter)
-            .contentShape(Rectangle())
-            .simultaneousGesture(dialDrag)
-        }
-        .frame(height: isLandscape ? 56 : 72)
+            UI2Motion.sliderCurve), value: filter)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            UI2Motion.sliderCurve), value: exportFilter)
         .sensoryFeedback(.selection, trigger: filter)
         .sensoryFeedback(.selection, trigger: exportFilter)
     }
 
-    /// 弧面落差：半径 520 的圆弧，中心最高、两侧下沉；
-    /// 倾斜同半径（±118pt 约 13°，不再 21° 歪字）。
-    private func arcDrop(_ x: CGFloat) -> CGFloat {
-        x * x / (2 * 1040)
-    }
-
-    /// 选中项恒居中：位置按与选中项的相对序排，
-    /// 转盘真转动（旧版固定槽位，选中「全部」贴左倾斜）。
-    private func dialLabel(_ item: UI2ExploreFilter, index: Int,
-                           spacing: CGFloat) -> some View {
-        let selected = filter == item
-        let selectedIndex = UI2ExploreFilter.allCases
-            .firstIndex(of: filter) ?? 1
-        let x = CGFloat(index - selectedIndex) * spacing
-            + (dialDragLayer == 0 ? dialOffset : 0)
-        return Button {
-            guard !dialTapSuppressed else { return }
-            selectFilter(item)
-        } label: {
-            Text(item.label)
-                .font(.system(size: selected
-                                  ? (isLandscape ? 14 : 15)
-                                  : (isLandscape ? 12 : 13),
-                              weight: selected ? .bold : .medium))
-                .foregroundStyle(selected
-                                 ? DesignTokens.ink
-                                 : DesignTokens.inkTertiary)
+    private var collectionLabel: some View {
+        HStack(spacing: DesignTokens.iconGap) {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DesignTokens.duetOrange)
+            Text(collectionMode.tickLabel)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(DesignTokens.ink)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(width: spacing - 8,
-                       height: isLandscape ? 28 : 34)
-                .contentShape(Rectangle())
-                // 竖屏命中扩到 44 高；横屏两层中心
-                // 仅距 30，扩到 44 必互抢命中，不扩
-                .expandedTouchTarget(
-                    vertical: isLandscape ? 0 : 5)
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private var filterChips: some View {
+        HStack(spacing: 4) {
+            ForEach(UI2ExploreFilter.allCases,
+                    id: \.self) { item in
+                filterChip(item.label,
+                           selected: filter == item) {
+                    selectFilter(item)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var exportChips: some View {
+        HStack(spacing: 4) {
+            ForEach(UI2ExploreExportFilter.allCases,
+                    id: \.self) { item in
+                filterChip(item.label,
+                           selected: exportFilter == item) {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.28))) {
+                        exportFilter = item
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func filterChip(_ title: String,
+                            selected: Bool,
+                            action: @escaping () -> Void)
+        -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13,
+                              weight: selected
+                                  ? .bold : .medium))
+                .foregroundStyle(selected
+                    ? DesignTokens.primaryInk
+                    : DesignTokens.inkSecondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(selected
+                    ? DesignTokens.primaryFill
+                    : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+                .expandedTouchTarget(vertical: 6)
         }
         .buttonStyle(PressScaleButtonStyle())
-        .scaleEffect(selected ? 1.08 : 1)
-        // 27.8.16 文字水平不倾斜
-        .offset(x: x,
-                y: isLandscape ? -16 : -20)
-        .accessibilityLabel(item.label)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func exportDialLabel(
-        _ item: UI2ExploreExportFilter, index: Int,
-        spacing: CGFloat) -> some View {
-        let selected = exportFilter == item
-        let selectedIndex = UI2ExploreExportFilter.allCases
-            .firstIndex(of: exportFilter) ?? 1
-        let x = CGFloat(index - selectedIndex) * spacing * 0.92
-            + (dialDragLayer == 1 ? dialOffset : 0)
-        return Button {
-            guard !dialTapSuppressed else { return }
-            withAnimation(UI2Motion.resolve(
-                          reduceMotion: reduceMotion,
-                          .snappy(duration: 0.28))) {
-                exportFilter = item
-            }
-        } label: {
-            Text(item.label)
-                .font(.system(size: selected
-                                  ? (isLandscape ? 12 : 13)
-                                  : (isLandscape ? 11 : 12),
-                              weight: selected ? .bold : .medium))
-                .foregroundStyle(selected
-                                 ? DesignTokens.ink
-                                 : DesignTokens.inkTertiary)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(width: spacing - 8,
-                       height: isLandscape ? 26 : 32)
+    private var toolsButton: some View {
+        Button { showFeatures = true } label: {
+            Image(systemName: "music.note.list")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(DesignTokens.ink)
+                .frame(width: 36, height: 32)
                 .contentShape(Rectangle())
-                .expandedTouchTarget(
-                    vertical: isLandscape ? 0 : 6)
+                .expandedTouchTarget(horizontal: 4,
+                                     vertical: 6)
         }
         .buttonStyle(PressScaleButtonStyle())
-        .scaleEffect(selected ? 1.08 : 1)
-        // 27.8.16 文字水平不倾斜
-        .offset(x: x,
-                y: isLandscape ? 10 : 12)
-        .accessibilityLabel(item.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// 刻度弧带：双层标签下方，中心刻度高亮加长。
-    private func dialTicks(spacing: CGFloat) -> some View {
-        ForEach(-8...8, id: \.self) { step in
-            let x = CGFloat(step) * spacing / 4.4 + dialOffset * 0.6
-            let center = step == 0
-            Capsule()
-                .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
-                .frame(width: center ? 2 : 1.5,
-                       height: center ? 13 : 7)
-                // 27.8.16 文字水平不倾斜
-                .offset(x: x, y: isLandscape ? 24 : 30)
-        }
-    }
-
-    /// 真拖动转动：手指位移实时映射标签/刻度弧面偏移，
-    /// 跨半格即步进选中并回扣偏移（连续转多格），
-    /// 松手按速度补步进后吸附回中。上半拖分类、
-    /// 下半拖导出状态，两层各自转动。
-    private var dialTapSuppressed: Bool {
-        dialTapSuppressUntil.map { Date() < $0 } ?? false
-    }
-
-    private var dialDrag: some Gesture {
-        DragGesture(minimumDistance: 2)
-            .onChanged { value in
-                // 轴向门：纵向主导整段拒绝（旧版纵滑
-                // 带横漂移就步进分类）；横拖过 24 抑制
-                // 松手时落点标签的点按，避免步进+选
-                // 标签双触发跳两格
-                if dialRejected { return }
-                let t = value.translation
-                if abs(t.height) > 10,
-                   abs(t.height) > abs(t.width) {
-                    dialRejected = true
-                    dialOffset = 0
-                    return
-                }
-                if abs(t.width) > 24 {
-                    dialTapSuppressUntil =
-                        Date().addingTimeInterval(0.35)
-                }
-                dialDragLayer = value.startLocation.y
-                    > (isLandscape ? 32 : 50) ? 1 : 0
-                dialOffset = value.translation.width
-                let spacing: CGFloat = 80
-                while dialOffset < -spacing / 2 {
-                    if stepDial(1) { dialOffset += spacing }
-                    else { dialOffset = -spacing / 2; break }
-                }
-                while dialOffset > spacing / 2 {
-                    if stepDial(-1) { dialOffset -= spacing }
-                    else { dialOffset = spacing / 2; break }
-                }
-            }
-            .onEnded { value in
-                let wasRejected = dialRejected
-                dialRejected = false
-                if wasRejected {
-                    dialOffset = 0
-                    return
-                }
-                if abs(value.translation.width) > 24 {
-                    dialTapSuppressUntil =
-                        Date().addingTimeInterval(0.35)
-                }
-                let velocity = value.predictedEndTranslation.width
-                    - value.translation.width
-                if abs(velocity) > 60 {
-                    _ = stepDial(velocity < 0 ? 1 : -1)
-                }
-                withAnimation(UI2Motion.resolve(
-                              reduceMotion: reduceMotion,
-                              .snappy(duration: 0.28))) {
-                    dialOffset = 0
-                }
-            }
-    }
-
-    @discardableResult
-    private func stepDial(_ delta: Int) -> Bool {
-        if dialDragLayer == 1 {
-            let cases = UI2ExploreExportFilter.allCases
-            guard let current = cases.firstIndex(of: exportFilter)
-            else { return false }
-            let next = current + delta
-            guard cases.indices.contains(next) else { return false }
-            exportFilter = cases[next]
-            return true
-        }
-        let cases = UI2ExploreFilter.allCases
-        guard let current = cases.firstIndex(of: filter)
-        else { return false }
-        let next = current + delta
-        guard cases.indices.contains(next) else { return false }
-        filter = cases[next]
-        return true
+        .accessibilityLabel("歌单与工具")
     }
 
     private func selectFilter(_ item: UI2ExploreFilter) {
@@ -1891,14 +1718,6 @@ extension UI2ExploreView {
                       .snappy(duration: 0.28))) {
             filter = item
         }
-    }
-
-    /// 横拨步进：左拨进一位、右拨退一位，两端限位不回绕。
-    private func stepFilter(_ delta: Int) {
-        let cases = UI2ExploreFilter.allCases
-        guard let current = cases.firstIndex(of: filter) else { return }
-        let next = min(max(current + delta, 0), cases.count - 1)
-        selectFilter(cases[next])
     }
 }
 
@@ -2837,7 +2656,7 @@ extension UI2ExploreView {
                     .ui2StaggerAppear(min(offset, 6),
                         key: "melt-\(playlistID ?? anchor.id)-\(track.id)")
                 if offset < rows.count - 1 {
-                    Rectangle().fill(.white.opacity(0.12))
+                    Rectangle().fill(DesignTokens.ink.opacity(0.12))
                         .frame(height: 0.5)
                         .padding(.leading, 52)
                 }
@@ -2847,20 +2666,22 @@ extension UI2ExploreView {
         // 背景渐变不拦触摸（行间空隙穿透到封面按钮，
         // 行内按钮/菜单照常）
         .background {
+            // 浅色融向浅暖卡深字，深色保持融底白字
+            let base = exploreScheme == .light
+                ? DesignTokens.warmCard
+                : DesignTokens.themed(melt)
             LinearGradient(
                 stops: [
-                    .init(color: DesignTokens.themed(melt)
-                        .opacity(0.45), location: 0),
-                    .init(color: DesignTokens.themed(melt)
-                        .opacity(0.82), location: 0.18),
-                    .init(color: DesignTokens.themed(melt)
-                        .opacity(0.82), location: 1),
+                    .init(color: base.opacity(0.45), location: 0),
+                    .init(color: base.opacity(0.96), location: 0.18),
+                    .init(color: base.opacity(0.96), location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom)
             .allowsHitTesting(false)
         }
         .background {
-            Color.black.opacity(0.55)
+            (exploreScheme == .light
+                ? Color.clear : Color.black.opacity(0.55))
                 .allowsHitTesting(false)
         }
     }
@@ -2872,7 +2693,7 @@ extension UI2ExploreView {
         return HStack(spacing: DesignTokens.titleGap) {
             Text("\(number)")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white.opacity(0.62))
+                .foregroundStyle(DesignTokens.inkSecondary)
                 .frame(width: 28, alignment: .center)
             Button {
                 playOrToggle(track, queue: queue)
@@ -2883,14 +2704,14 @@ extension UI2ExploreView {
                         .font(.system(size: 15,
                                       weight: isCurrent
                                           ? .bold : .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     if let detail = track
                         .unnamedDetailSubtitle(
                             displayTitle: displayTitle(track)) {
                         Text(detail)
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(DesignTokens.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -2902,27 +2723,27 @@ extension UI2ExploreView {
             .buttonStyle(PressScaleButtonStyle())
             if isCurrent {
                 if engine.isPreparingPlayback {
-                    PreparingPlaybackIndicator(color: .white)
+                    PreparingPlaybackIndicator(color: DesignTokens.ink)
                         .frame(width: 18, height: 18)
                 } else if engine.loadFailed {
                     Image(systemName:
                           "exclamationmark.triangle.fill")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(DesignTokens.ink)
                         .accessibilityLabel("播放失败")
                 } else if engine.isPlaying {
                     Image(systemName: "waveform")
                         .symbolEffect(.variableColor.iterative,
                                       isActive: true)
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(DesignTokens.ink)
                         .accessibilityLabel("正在播放")
                 }
             }
             if isExportedTrack(track) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .accessibilityLabel("已导出")
             }
             Menu {
@@ -2931,7 +2752,7 @@ extension UI2ExploreView {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
                     // 视觉 40，命中扩到 48（行高 ≥56）

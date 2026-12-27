@@ -361,10 +361,19 @@ private class McFp3DState(sim: Simulation) {
     /** 出生点：塔正前方（-Z 侧）外，望向塔心。 */
     fun reset(sim: Simulation) {
         // 出生钳在视距内：大塔出生看不见/首次移动瞬移
-        val dist = max(12f, max(sim.sizeX, sim.sizeZ) * 0.9f)
-            .coerceAtMost(FP_VIEW_RADIUS - 4f)
+        // fit bounds：距离同时按占地与塔高算（垂直视场
+        // 约 61°，整高入框需 dist>=0.85*sizeY，取 0.9
+        // 留边），旧版只看占地且钳 44 格，高塔上下被
+        // 视距/视锥裁成一片。视距随眼位动态放宽（绘制处）。
+        val dist = max(
+            12f,
+            max(
+                max(sim.sizeX, sim.sizeZ) * 0.9f,
+                sim.sizeY * 0.9f,
+            ),
+        )
         eyeX.value = sim.sizeX / 2f
-        eyeY.value = max(3f, sim.sizeY * 0.55f + 2f)
+        eyeY.value = max(3f, sim.sizeY / 2f + 2f)
         eyeZ.value = -dist
         lookAt(
             sim.sizeX / 2f, sim.sizeY / 2f, sim.sizeZ / 2f,
@@ -426,12 +435,13 @@ private class McFp3DState(sim: Simulation) {
         // 右向 r=(-cy,0,-sy)，水平前向 fh=(-sy,0,cy)
         val vx = (-cy * strafe - sy * forward) * FP_SPEED
         val vz = (-sy * strafe + cy * forward) * FP_SPEED
+        val margin = max(40f, sim.sizeY * 0.95f)
         eyeX.value = (eyeX.value + vx * dtSec)
-            .coerceIn(-40f, sim.sizeX + 40f)
+            .coerceIn(-margin, sim.sizeX + margin)
         eyeZ.value = (eyeZ.value + vz * dtSec)
-            .coerceIn(-40f, sim.sizeZ + 40f)
+            .coerceIn(-margin, sim.sizeZ + margin)
         eyeY.value = (eyeY.value + vertical * FP_SPEED * 0.8f * dtSec)
-            .coerceIn(0.4f, sim.sizeY + 40f)
+            .coerceIn(0.4f, sim.sizeY + margin)
     }
 
     /** 飞到选中块前方 6 格并望向它（按钮同理）。 */
@@ -1253,6 +1263,20 @@ private fun FpCanvas(
         val halfH = viewH / 2f
         val tanHalfW = halfW / focal
         val tanHalfH = halfH / focal
+        // 动态视距：眼位退到 fit 距离时整塔都在半径内，
+        // 不再被固定 48 格裁掉上下；近处仍 48 保帧率
+        val centerDist = kotlin.math.sqrt(
+            (ex - sim.sizeX / 2f) * (ex - sim.sizeX / 2f) +
+                (ey - sim.sizeY / 2f) * (ey - sim.sizeY / 2f) +
+                (ez - sim.sizeZ / 2f) * (ez - sim.sizeZ / 2f),
+        )
+        val halfDiag = 0.5f * kotlin.math.sqrt(
+            (sim.sizeX * sim.sizeX + sim.sizeY * sim.sizeY +
+                sim.sizeZ * sim.sizeZ).toFloat(),
+        )
+        val viewRadius = max(
+            FP_VIEW_RADIUS, centerDist + halfDiag,
+        )
         // 降采样（流畅优先）：整景录到 0.8 倍图层再放大，
         // 填充率省约 36%，像素纹理风下柔化无感；小画布
         // 本就便宜，1.0 直绘保锐利。几何全按 viewW/viewH
@@ -1569,7 +1593,7 @@ private fun FpCanvas(
             val ccy = by + 0.5f - ey
             val ccz = bz + 0.5f - ez
             val distSq = ccx * ccx + ccy * ccy + ccz * ccz
-            val maxDist = FP_VIEW_RADIUS + 1f
+            val maxDist = viewRadius + 1f
             if (distSq > maxDist * maxDist && !exempt) return
             // 视锥剔除（只绘可见层）：块心相机空间在身后或
             // 左右/上下视锥外整块跳过，不做 8 角投影
@@ -1686,7 +1710,8 @@ private fun FpCanvas(
                 // 线性雾：13 格内无雾，13→视距渐入地平线色，
                 // 远端保留 12% 材质色不完全消失
                 val fogT = ((face.depth - 28f) /
-                    (FP_VIEW_RADIUS - 28f)).coerceIn(0f, 1f)
+                    (viewRadius - 28f).coerceAtLeast(1f))
+                    .coerceIn(0f, 1f)
                 val fogKeep = 1f - fogT * fogT * 0.88f
                 face.color = Color(
                     (bg.red + (base.red * sh * FP_TINT_R[fi] -
@@ -1702,7 +1727,7 @@ private fun FpCanvas(
             }
         }
 
-        index.query(ex, ey, ez, FP_VIEW_RADIUS, candidates)
+        index.query(ex, ey, ez, viewRadius, candidates)
         // 可见集：距离+视锥过滤后按距离最近优先取预算内
         // 方块（旧版哈希抽稀在塔面随机挖洞，邻面又被隐藏
         // 剔除，整塔破碎悬空）。最近优先保证近景表面完整
@@ -1712,8 +1737,8 @@ private fun FpCanvas(
         val activeNow = state.activeIndex.value
         visible.clear()
         drawnSet.clear()
-        val maxDistSq = (FP_VIEW_RADIUS + 1f) *
-            (FP_VIEW_RADIUS + 1f)
+        val maxDistSq = (viewRadius + 1f) *
+            (viewRadius + 1f)
         for (ci in 0 until candidates.size) {
             val bi = candidates.arr[ci]
             val block = sim.blocks[bi]

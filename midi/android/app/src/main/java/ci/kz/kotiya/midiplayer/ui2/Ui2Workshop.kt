@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -159,9 +160,9 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
     INJECT("注入存档副本", "原存档不动"),
     FUNCTION_PACK("函数行为包 .mcpack", "当前曲目直导，进世界 /function 播放"),
     INJECT_FUNCTION("选存档注入函数", "函数直接注入存档副本"),
-    // 第 07 种导出方式：多首歌一次批量注入同一存档副本
+    // 第 08 步：多首歌一次批量注入同一存档副本
     BATCH_INJECT_FUNCTION(
-        "07 批量注入存档",
+        "08 批量函数注入存档",
         "01 勾选多首歌一次注入同一存档副本",
     ),
 }
@@ -190,7 +191,16 @@ private data class Ui2Receipt(
     val inGame: String = "",
     val exportedWhat: String = "",
     val injectedWhat: String = "未注入任何存档",
-)
+    /** 实际导出形式（注入/行为包/世界 zip/结构/mcworld）。 */
+    val form: String = "未记录",
+    /** 塔 XYZ + 占地范围；无塔如实写无塔。 */
+    val location: String = "未记录",
+    /** 进来/出去加密状态 + 是否实际加密/解密/跟随。 */
+    val encryption: String = "未记录",
+) {
+    fun recordDetail(): String =
+        "形式：$form；位置：$location；加解密：$encryption"
+}
 
 private fun ui2DurationText(seconds: Double): String {
     if (!seconds.isFinite() || seconds <= 0) return "—"
@@ -201,18 +211,69 @@ private fun ui2DurationText(seconds: Double): String {
 private data class Ui2Step(
     val number: String,
     val title: String,
+    /** 深色暖黑卡底（保持）。 */
     val color: Color,
+    /** 浅色浅暖卡底（F3EDE3 系微差，不做彩虹卡）。 */
+    val lightColor: Color,
 )
 
 private val Ui2Steps = listOf(
-    Ui2Step("01", "选曲", Color(0xFF4A3226)),
-    Ui2Step("02", "命令语法", Color(0xFF54402A)),
-    Ui2Step("03", "声部", Color(0xFF3E3428)),
-    Ui2Step("04", "布局占地", Color(0xFF46362B)),
-    Ui2Step("05", "模拟器预览", Color(0xFF503A2C)),
-    Ui2Step("06", "导出与注入", Color(0xFF5A3A28)),
-    Ui2Step("07", "批量注入", Color(0xFF423126)),
+    Ui2Step("01", "选曲", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("02", "命令语法", Color(0xFF54402A), Color(0xFFF1E9DC)),
+    Ui2Step("03", "声部", Color(0xFF3E3428), Color(0xFFF5EFE6)),
+    Ui2Step("04", "布局占地", Color(0xFF46362B), Color(0xFFF3EAE0)),
+    Ui2Step("05", "模拟器预览", Color(0xFF503A2C), Color(0xFFF1E8DA)),
+    Ui2Step("06", "函数注入", Color(0xFF5A3A28), Color(0xFFF6EDE2)),
+    Ui2Step("07", "导出其它格式", Color(0xFF423126), Color(0xFFF2E9DD)),
+    Ui2Step("08", "批量函数注入", Color(0xFF3E3428), Color(0xFFF5EFE6)),
 )
+
+/**
+ * 工坊步骤卡内墨色双态：深色暖黑卡白字、浅色浅暖卡
+ * 深字 2D2520。卡内一切正文/次级/输入框/未选内层底
+ * 走这里，不再硬编码白字黑底（浅色会白字压浅卡）。
+ * 语义色（方块/音色/导出格式色带/回执纸）不走这里。
+ */
+private val WsInk: Color
+    get() = if (Win.isDark) Color.White else Color(0xFF2D2520)
+
+private fun wsInk(alpha: Float): Color = WsInk.copy(alpha = alpha)
+
+/** 卡内未选内层底：深色黑罩、浅色深一档浅暖实色。 */
+private val WsInnerFill: Color
+    get() = if (Win.isDark) {
+        Color.Black.copy(alpha = 0.35f)
+    } else {
+        Color(0xFFE9DFD0)
+    }
+
+/** 卡内选中底/字：深色白底黑字、浅色黑底白字（同全站选中）。 */
+private val WsSelectedFill: Color
+    get() = if (Win.isDark) Color.White else Color(0xFF2D2520)
+private val WsOnSelected: Color
+    get() = if (Win.isDark) Color.Black else Color.White
+
+/** 挑选卡（方块/布局/音色/语法）选中底：深色白罩、浅色橙罩。 */
+private val WsPickSelectedFill: Color
+    get() = if (Win.isDark) {
+        Color.White.copy(alpha = 0.22f)
+    } else {
+        Color(0xFFD97757).copy(alpha = 0.20f)
+    }
+
+/** 卡内输入框底：深色白罩、浅色近白实色。 */
+private val WsFieldFill: Color
+    get() = if (Win.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color(0xFFFFFCF7).copy(alpha = 0.78f)
+    }
+
+/** 卡内警告/危险字：浅色压深保对比，深色保持亮色。 */
+private val WsWarn: Color
+    get() = if (Win.isDark) Color(0xFFFFD166) else Color(0xFF8A6D1F)
+private val WsDanger: Color
+    get() = if (Win.isDark) Color(0xFFF2A9B8) else Color(0xFFA94F63)
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
 internal data class Ui2WsParsed(val song: MidiSong, val warning: String?)
@@ -426,7 +487,7 @@ internal fun Ui2WorkshopPanel(
     onPickSave: () -> Unit = {},
     archivePick: Pair<File, Long>? = null,
     onPickArchive: () -> Unit = {},
-    onExport: (File, String) -> Unit,
+    onExport: (File, String, String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -486,7 +547,7 @@ internal fun Ui2WorkshopPanel(
         ).edit().putInt("bucketLineCap", bucketLineCap)
             .apply()
     }
-    // 01 多选勾选（供 07 批量注入）：与单选当前歌
+    // 01 多选勾选（供 08 批量函数注入）：与单选当前歌
     // 分开，勾选不切歌；持久化换行分隔 id。
     var batchIds by remember {
         mutableStateOf(
@@ -863,7 +924,10 @@ internal fun Ui2WorkshopPanel(
     }
     // 交保存框的是保留件的副本：副本被主界面删除不影响
     // 再次保存。两来源共用同一条交接/回执通道。
-    fun handOffExport(retained: File, name: String) {
+    fun handOffExport(
+        retained: File, name: String,
+        detail: String = receipt?.recordDetail() ?: "",
+    ) {
         scope.launch {
             try {
                 val (copy, fileReceipt) =
@@ -887,7 +951,7 @@ internal fun Ui2WorkshopPanel(
                     " · SHA ${fileReceipt.shortSha}，" +
                     "选择保存位置落盘"
                 statusError = false
-                onExport(copy, name)
+                onExport(copy, name, detail)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -968,7 +1032,15 @@ internal fun Ui2WorkshopPanel(
                         status = "已按进来状态打包「${entry.name}」" +
                             "（${entry.encryptionLabel}），选择保存位置"
                         statusError = false
-                        onExport(out, out.name)
+                        onExport(
+                            out, out.name,
+                            "形式：存档副本 zip（不注入）；" +
+                                "位置：无塔，未注入任何内容；" +
+                                "加解密：进来" +
+                                entry.encryptionLabel +
+                                "、出去同状态，未操作跟随" +
+                                "原状态",
+                        )
                     }
                     else -> {
                         val toEncrypted = action == "encrypt"
@@ -1176,6 +1248,18 @@ internal fun Ui2WorkshopPanel(
                         "函数行为包：${out.name}"
                     },
                     injectedWhat = "未注入任何存档",
+                    form = if (withBeatTableZip) {
+                        "行为包 + 节拍表 zip"
+                    } else {
+                        "函数行为包 .mcpack"
+                    },
+                    location = "无塔：函数行为包不占" +
+                        "世界坐标，进世界启用后 " +
+                        "/function 播放",
+                    encryption = "不涉及存档 db：" +
+                        "进来/出去均无 db，未加密/" +
+                        "解密操作（来源存档进来是" +
+                        entry.encryptionLabel + "）",
                 )
                 retainExport(out, out.name, sourceKey)
                 status = detail
@@ -1289,6 +1373,12 @@ internal fun Ui2WorkshopPanel(
                     injectedWhat = "函数行为包（${pair.third.noteCount} 音 · " +
                         "${pair.third.bucketCount} 桶，双写注册" +
                         "+命令开关）",
+                    form = "函数注入存档副本 zip",
+                    location = "无塔：函数行为包注入，" +
+                        "不占世界坐标",
+                    encryption = pair.third.encryptionNote +
+                        "；未实际加密/解密，db 字节" +
+                        "跟随原存档",
                 )
                 retainExport(outFile, outFile.name, sourceKey)
                 status = detail
@@ -1479,13 +1569,13 @@ internal fun Ui2WorkshopPanel(
     }
 
 
-    /** 07 批量注入（第 07 种导出方式）：勾选多首歌
+    /** 08 批量函数注入（第 08 步）：勾选多首歌
      * 依次注入同一存档副本链，每首各自曲名/指令名/
      * 文件拆分；任一首失败整批不发布。 */
     fun startBatchExport(saveFile: File): Boolean {
         val items = batchSongs()
         if (items.size < 2) {
-            status = "07 批量注入至少勾选 2 首歌"
+            status = "08 批量函数注入至少勾选 2 首歌"
             statusError = true
             return false
         }
@@ -1518,7 +1608,7 @@ internal fun Ui2WorkshopPanel(
             items.joinToString(",") { it.id }
         exporting = true
         progress = 0f
-        stage = "07 批量注入准备…"
+        stage = "08 批量函数注入准备…"
         status = null
         exportJob = scope.launch {
             var pendingFile: File? = null
@@ -1542,6 +1632,7 @@ internal fun Ui2WorkshopPanel(
                     var totalNotes = 0
                     var totalBuckets = 0
                     var lastSyntax = eff
+                    var batchEncryption = ""
                     items.forEachIndexed { index, item ->
                         val file = item.file
                             ?: throw IllegalArgumentException(
@@ -1554,7 +1645,7 @@ internal fun Ui2WorkshopPanel(
                                 "《${titles[index]}》文件超过上限",
                             )
                         }
-                        stage = "07 批量注入 " +
+                        stage = "08 批量函数注入 " +
                             "${index + 1}/${items.size}" +
                             "《${titles[index]}》解析中…"
                         progress = index.toFloat() / items.size
@@ -1601,7 +1692,7 @@ internal fun Ui2WorkshopPanel(
                                 "ws-batch-step-", ".zip", dir,
                             ).also { temps += it }
                         }
-                        stage = "07 批量注入 " +
+                        stage = "08 批量函数注入 " +
                             "${index + 1}/${items.size}" +
                             "《${titles[index]}》注入中…"
                         val injected = McPlaysoundScan
@@ -1624,6 +1715,8 @@ internal fun Ui2WorkshopPanel(
                                     "，请改曲名或指令名",
                             )
                         }
+                        batchEncryption =
+                            injected.encryptionNote
                         bases += injected.base
                         totalNotes += injected.noteCount
                         totalBuckets += injected.bucketCount
@@ -1635,14 +1728,17 @@ internal fun Ui2WorkshopPanel(
                     Triple(
                         target,
                         bases.toList(),
-                        Triple(totalNotes, totalBuckets, lastSyntax),
+                        Triple(
+                            totalNotes, totalBuckets,
+                            lastSyntax to batchEncryption,
+                        ),
                     )
                 }
                 val fileName = MusicExporter
                     .sanitizeFileBase(
                         saveFile.nameWithoutExtension, "存档",
                     ) + "-批量注入函数-" +
-                    if (out.third.third ==
+                    if (out.third.third.first ==
                         CommandSyntax.INTERNATIONAL
                     ) {
                         "国际新语法"
@@ -1652,7 +1748,7 @@ internal fun Ui2WorkshopPanel(
                 val commands = out.second.map {
                     "/function $it"
                 }
-                val detail = "07 批量注入完成：${items.size} 首" +
+                val detail = "08 批量函数注入完成：${items.size} 首" +
                     "一次注入同一存档副本，共 " +
                     "${out.third.first} 音 · " +
                     "${out.third.second} 桶 · 约 $totalFiles 个文件。" +
@@ -1665,13 +1761,13 @@ internal fun Ui2WorkshopPanel(
                     fileName,
                     commands.firstOrNull(),
                     detail,
-                    sourceLabel = "07 批量注入 · " +
+                    sourceLabel = "08 批量函数注入 · " +
                         items.joinToString("、") {
                             batchTitle(it)
                         },
                     sizeText = "共 ${out.first.length() / 1024} KB",
-                    headline = "07 批量注入完成，已导出副本",
-                    method = "07 批量注入多首歌到同一存档副本",
+                    headline = "08 批量函数注入完成，已导出副本",
+                    method = "08 批量函数注入多首歌到同一存档副本",
                     inGame = "进副本世界分别输入 " +
                         commands.joinToString("、") +
                         " 播放，活动栏显示各自曲名；" +
@@ -1681,6 +1777,13 @@ internal fun Ui2WorkshopPanel(
                         "（共 ${out.third.first} 音 · " +
                         "${out.third.second} 桶，双写注册" +
                         "+命令开关）",
+                    form = "批量函数注入存档副本 zip" +
+                        "（${items.size} 首）",
+                    location = "无塔：函数行为包注入，" +
+                        "不占世界坐标",
+                    encryption = out.third.third.second +
+                        "；全程未实际加密/解密，db " +
+                        "跟随原存档",
                 )
                 retainExport(out.first, fileName, sourceKey)
                 pendingFile = null
@@ -1692,7 +1795,7 @@ internal fun Ui2WorkshopPanel(
                 throw e
             } catch (e: Exception) {
                 pendingFile?.delete()
-                status = "07 批量注入失败：" +
+                status = "08 批量函数注入失败：" +
                     (e.message ?: "未知错误") +
                     "（整批未发布，原存档不动）"
                 statusError = true
@@ -1760,6 +1863,7 @@ internal fun Ui2WorkshopPanel(
                         mutableListOf<Pair<String, ByteArray>>()
                     val usedNames = mutableSetOf<String>()
                     var totalBlocks = 0
+                    val structSizes = mutableListOf<String>()
                     var totalEvents = 0
                     items.forEachIndexed { index, item ->
                         val file = item.file
@@ -1844,6 +1948,9 @@ internal fun Ui2WorkshopPanel(
                         usedNames += name
                         entries += name to bytes
                         totalBlocks += est.blocks
+                        structSizes += titles[index] +
+                            " " + est.sizeX + "×" +
+                            est.sizeY + "×" + est.sizeZ
                         totalEvents += est.events
                     }
                     stage = "打包 ${entries.size} 个结构文件…"
@@ -1907,7 +2014,7 @@ internal fun Ui2WorkshopPanel(
                         entries.map { it.first },
                         Triple(
                             totalBlocks, totalEvents,
-                            receipt,
+                            receipt to structSizes.toList(),
                         ),
                     )
                 }
@@ -1918,7 +2025,7 @@ internal fun Ui2WorkshopPanel(
                     "${out.third.first} 块 · " +
                     "${out.third.second} 命令 · " +
                     "${out.first.length() / 1024} KB · " +
-                    "SHA ${out.third.third.shortSha}" +
+                    "SHA ${out.third.third.first.shortSha}" +
                     "（已回读校验）。解压后逐个用" +
                     "结构方块加载进存档（一个结构" +
                     "方块一次加载一个结构）。"
@@ -1942,6 +2049,16 @@ internal fun Ui2WorkshopPanel(
                         "（内含 ${names.size} 个 " +
                         ".mcstructure）",
                     injectedWhat = "未注入任何存档",
+                    form = "批量结构 zip（内含 " +
+                        "${names.size} 个 .mcstructure）",
+                    location = "无固定世界坐标：结构" +
+                        "靠结构方块加载时定位；占地" +
+                        "尺寸 " +
+                        out.third.third.second
+                            .joinToString("、"),
+                    encryption = "结构文件无 db：" +
+                        "进来/出去均无 db，未加密/" +
+                        "解密操作",
                 )
                 retainExport(out.first, fileName, sourceKey)
                 pendingFile = null
@@ -2092,6 +2209,9 @@ internal fun Ui2WorkshopPanel(
                 var actualFileName = fileName
                 var actualPlayCommand: String? = null
                 var growthKB: Long? = null
+                var exportForm = kind.label
+                var exportLocation = "未记录"
+                var exportEncryption = "未记录"
                 withContext(Dispatchers.Default) {
                     val job = currentCoroutineContext()[Job]
                     val checkCancelled: () -> Unit = {
@@ -2346,16 +2466,167 @@ internal fun Ui2WorkshopPanel(
                                     ""
                                 } + "；" + result.encryptionNote +
                                 (result.warning?.let { "；$it" } ?: "")
+                            exportEncryption = run {
+                                fun label(
+                                    e: SaveEncryption,
+                                ) = if (e ==
+                                    SaveEncryption.ENCRYPTED
+                                ) {
+                                    "网易加密"
+                                } else {
+                                    "解密明文"
+                                }
+                                val op = when {
+                                    result.inputEncryption ==
+                                        result.outputEncryption ->
+                                        if (saveEncryptionExplicit) {
+                                            "未实际转换，保持" +
+                                                "原状态"
+                                        } else {
+                                            "未操作，跟随" +
+                                                "原状态"
+                                        }
+                                    result.outputEncryption ==
+                                        SaveEncryption.ENCRYPTED ->
+                                        "已实际加密"
+                                    else -> "已实际解密"
+                                }
+                                "进来" + label(
+                                    result.inputEncryption,
+                                ) + "、出去" + label(
+                                    result.outputEncryption,
+                                ) + "；" + op + "（" +
+                                    result.encryptionNote + "）"
+                            }
                             fileReceipt = MusicExporter.receiptOf(cacheFile)
                         }
                         Ui2ExportKind.BATCH_INJECT_FUNCTION -> {
-                            // 07 批量注入走 startBatchExport
+                            // 08 批量函数注入走 startBatchExport
                             // 多首链，单首入口到这里是接线错，
                             // 明说不冒充单首注入。
                             throw IllegalStateException(
-                                "07 批量注入请从 07 模块进入",
+                                "08 批量函数注入请从 08 模块进入",
                             )
                         }
+                    }
+                }
+                run {
+                    val est = expectedEstimate
+                    val towerLoc = if (est != null) {
+                        val o = options.towerOrigin(est.sizeX)
+                        "塔占地最小角 X ${o.first} " +
+                            "Y ${o.second} Z ${o.third}，" +
+                            "占地 X ${o.first}.." +
+                            "${o.first + est.sizeX - 1}、" +
+                            "Y ${o.second}.." +
+                            "${o.second + est.sizeY - 1}、" +
+                            "Z ${o.third}.." +
+                            "${o.third + est.sizeZ - 1}" +
+                            "（${est.sizeX}×${est.sizeY}" +
+                            "×${est.sizeZ}）"
+                    } else {
+                        "塔尺寸未记录"
+                    }
+                    when (kind) {
+                        Ui2ExportKind.FLAT_ZIP -> {
+                            exportForm = "网易版世界 zip"
+                            exportLocation = towerLoc
+                            exportEncryption =
+                                "新建世界，无进来存档；" +
+                                "出去" + if (options
+                                    .saveEncryption ==
+                                    SaveEncryption.ENCRYPTED
+                                ) {
+                                    "网易加密 db（新建时" +
+                                        "写成加密）"
+                                } else {
+                                    "解密明文 db（新建时" +
+                                        "写成明文）"
+                                }
+                        }
+                        Ui2ExportKind.MCWORLD -> {
+                            exportForm = "国际版 .mcworld"
+                            exportLocation = towerLoc
+                            exportEncryption =
+                                "新建世界，无进来存档；" +
+                                "出去" + if (options
+                                    .saveEncryption ==
+                                    SaveEncryption.ENCRYPTED
+                                ) {
+                                    "网易加密 db（新建时" +
+                                        "写成加密）"
+                                } else {
+                                    "解密明文 db（新建时" +
+                                        "写成明文）"
+                                }
+                        }
+                        Ui2ExportKind.STRUCTURE -> {
+                            exportForm =
+                                "结构 .mcstructure"
+                            exportLocation =
+                                "无固定世界坐标：靠结构" +
+                                "方块加载定位；占地尺寸 " +
+                                "${est?.sizeX}×" +
+                                "${est?.sizeY}×" +
+                                "${est?.sizeZ}"
+                            exportEncryption =
+                                "结构文件无 db，未加密/" +
+                                "解密操作"
+                        }
+                        Ui2ExportKind.FUNCTION_PACK -> {
+                            exportForm =
+                                "函数行为包 .mcpack"
+                            exportLocation =
+                                "无塔：不占世界坐标"
+                            exportEncryption =
+                                "不涉及存档 db，未加密/" +
+                                "解密操作"
+                        }
+                        Ui2ExportKind.INJECT_FUNCTION -> {
+                            exportForm =
+                                "函数注入存档副本 zip"
+                            exportLocation =
+                                "无塔：函数注入不占" +
+                                "世界坐标"
+                            exportEncryption = when {
+                                injectNote?.contains(
+                                    "网易加密 db 字节未改",
+                                ) == true ->
+                                    "进来网易加密、出去" +
+                                    "网易加密；未操作，" +
+                                    "跟随原状态"
+                                injectNote?.contains(
+                                    "明文 db 未改",
+                                ) == true ->
+                                    "进来解密明文、出去" +
+                                    "解密明文；未操作，" +
+                                    "跟随原状态"
+                                else ->
+                                    "未见 db/CURRENT，db " +
+                                    "条目原样拷贝；未" +
+                                    "实际加密/解密"
+                            }
+                        }
+                        Ui2ExportKind.INJECT -> {
+                            exportForm =
+                                "命令方块塔注入存档" +
+                                "副本 zip"
+                            exportLocation = towerLoc +
+                                if (options
+                                    .towerOriginCustom
+                                ) {
+                                    "（自定义坐标）"
+                                } else {
+                                    "（按默认出生点推算；" +
+                                        "实际以注入说明" +
+                                        "坐标为准）"
+                                }
+                            // exportEncryption 已在注入
+                            // 分支按进/出状态结构化填好
+                            Unit
+                        }
+                        Ui2ExportKind.BATCH_INJECT_FUNCTION ->
+                            Unit
                     }
                 }
                 if (injectNote == null) {
@@ -2460,6 +2731,9 @@ internal fun Ui2WorkshopPanel(
                                 "（${expectedEstimate?.blocks} 块）"
                         else -> "未注入任何存档"
                     },
+                    form = exportForm,
+                    location = exportLocation,
+                    encryption = exportEncryption,
                 )
                 status = detail
                 statusError = false
@@ -2697,7 +2971,7 @@ internal fun Ui2WorkshopPanel(
             title = if (pendingInjectKind ==
                 Ui2ExportKind.BATCH_INJECT_FUNCTION
             ) {
-                "07 批量注入存档副本？"
+                "08 批量函数注入存档副本？"
             } else {
                 "注入存档副本？"
             },
@@ -2706,7 +2980,7 @@ internal fun Ui2WorkshopPanel(
                     if (pendingInjectKind ==
                         Ui2ExportKind.BATCH_INJECT_FUNCTION
                     ) {
-                        "方式：07 批量注入（第 07 种" +
+                        "方式：08 批量函数注入（第 08 步" +
                             "导出方式）\n已选 " +
                             "${batchSongs().size} 首 · 约 " +
                             "${batchTotalFiles()} 个文件\n" +
@@ -2783,7 +3057,7 @@ internal fun Ui2WorkshopPanel(
                     pendingInject = null
                     val batch = pendingInjectKind ==
                         Ui2ExportKind.BATCH_INJECT_FUNCTION
-                    expanded = if (batch) 6 else 5
+                    expanded = if (batch) 7 else 5
                     val started = if (batch) {
                         startBatchExport(saveFile)
                     } else {
@@ -2855,7 +3129,7 @@ internal fun Ui2WorkshopPanel(
                             "国际新语法"
                     }
                     2, 3, 4 -> "存档来源不参与"
-                    6 -> if (batchSongs().isEmpty()) {
+                    7 -> if (batchSongs().isEmpty()) {
                         "01 勾选多首歌后一次注入"
                     } else {
                         "已选 ${batchSongs().size} 首 · 约 " +
@@ -2892,7 +3166,7 @@ internal fun Ui2WorkshopPanel(
                 4 -> estimate?.let {
                     "${it.events} 条命令"
                 } ?: "—"
-                6 -> if (batchSongs().isEmpty()) {
+                7 -> if (batchSongs().isEmpty()) {
                     "01 勾选多首歌后一次注入"
                 } else {
                     "已选 ${batchSongs().size} 首 · 约 " +
@@ -2922,7 +3196,7 @@ internal fun Ui2WorkshopPanel(
                             "识别存档里已有的 playsound 歌，" +
                                 "不注入所选歌。加密/明文自动" +
                                 "识别，原包不动。",
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = wsInk(0.8f),
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -2939,8 +3213,7 @@ internal fun Ui2WorkshopPanel(
                                 "还没有导入存档。导入后在这里" +
                                     "选一个存档扫描，06 步改名" +
                                     "生成。",
-                                color = Color.White
-                                    .copy(alpha = 0.75f),
+                                color = wsInk(0.75f),
                                 fontSize = 12.sp,
                             )
                         }
@@ -2954,7 +3227,7 @@ internal fun Ui2WorkshopPanel(
                                     .border(
                                         if (sel) 1.5.dp else 0.dp,
                                         if (sel) {
-                                            Color.White
+                                            DuetTokens.Orange
                                         } else {
                                             Color.Transparent
                                         },
@@ -2963,15 +3236,12 @@ internal fun Ui2WorkshopPanel(
                                 enabled = !archiveBusy,
                                 shape = Ui2InnerShape,
                                 color = if (sel) {
-                                    Color.White
+                                    WsSelectedFill
                                 } else {
-                                    Color.Black.copy(alpha = 0.35f)
+                                    WsInnerFill
                                 },
                                 contentColor = if (sel) {
-                                    Color.Black
-                                } else {
-                                    Color.White
-                                },
+                                    WsOnSelected } else { WsInk },
                                 onClick = {
                                     selectedArchivePath =
                                         entry.dir.path
@@ -2991,10 +3261,7 @@ internal fun Ui2WorkshopPanel(
                                         Text(
                                             entry.name,
                                             color = if (sel) {
-                                                Color.Black
-                                            } else {
-                                                Color.White
-                                            },
+                                                WsOnSelected } else { WsInk },
                                             fontSize = 14.sp,
                                             fontWeight =
                                                 FontWeight.Bold,
@@ -3012,14 +3279,7 @@ internal fun Ui2WorkshopPanel(
                                                         "${it.playsoundCount} 音"
                                                 } ?: " · 未扫描"),
                                             color = if (sel) {
-                                                Color.Black.copy(
-                                                    alpha = 0.65f,
-                                                )
-                                            } else {
-                                                Color.White.copy(
-                                                    alpha = 0.75f,
-                                                )
-                                            },
+                                                WsOnSelected.copy(alpha = 0.65f) } else { wsInk(0.75f) },
                                             fontSize = 12.sp,
                                         )
                                     }
@@ -3066,7 +3326,7 @@ internal fun Ui2WorkshopPanel(
                                         } else {
                                             ""
                                         },
-                                    color = Color.White,
+                                    color = WsInk,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -3074,15 +3334,13 @@ internal fun Ui2WorkshopPanel(
                                     "当前：${scanned.encryptionState.label}" +
                                         " · 曲名已自动填好，去 06 " +
                                         "改名/生成",
-                                    color = Color.White
-                                        .copy(alpha = 0.8f),
+                                    color = wsInk(0.8f),
                                     fontSize = 12.sp,
                                 )
                                 for (warning in scanned.warnings) {
                                     Text(
                                         warning,
-                                        color = Color.White
-                                            .copy(alpha = 0.65f),
+                                        color = wsInk(0.65f),
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -3098,7 +3356,7 @@ internal fun Ui2WorkshopPanel(
                     } else {
                         Text(
                             song.subtitleFor(displayTitle(song)),
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = wsInk(0.8f),
                             fontSize = 12.sp,
                         )
                         // 导入曲名只读对照；自定义名只有
@@ -3112,19 +3370,19 @@ internal fun Ui2WorkshopPanel(
                                 " · 导出名默认「" +
                                 songDefaultName() +
                                 "」，去 06 可改",
-                            color = Color.White.copy(alpha = 0.65f),
+                            color = wsInk(0.65f),
                             fontSize = 11.sp,
                         )
                         parseError?.let {
                             Spacer(Modifier.height(6.dp))
-                            Text(it, color = Color(0xFFF2A9B8),
+                            Text(it, color = WsDanger,
                                 fontSize = 12.sp)
                         }
                         parseWarning?.let {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "⚠ $it",
-                                color = Color(0xFFF2C94C),
+                                color = WsWarn,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -3139,7 +3397,7 @@ internal fun Ui2WorkshopPanel(
                         }
                         Spacer(Modifier.height(10.dp))
                         // 01 多选：搜索过滤 + 全选/反选 +
-                        // 已选数，勾选供 07 批量注入，
+                        // 已选数，勾选供 08 批量函数注入，
                         // 不切当前歌。
                         val filteredSongs =
                             if (batchSearch.isBlank()) {
@@ -3163,20 +3421,16 @@ internal fun Ui2WorkshopPanel(
                             singleLine = true,
                             clearButton = batchSearch.isNotEmpty(),
                             textStyle = TextStyle(
-                                color = Color.White,
+                                color = WsInk,
                                 fontSize = 14.sp,
                             ),
                             colors = MochiTextFieldDefaults.colors(
-                                container = Color.White
-                                    .copy(alpha = 0.14f),
-                                content = Color.White,
-                                placeholder = Color.White
-                                    .copy(alpha = 0.5f),
-                                cursor = Color.White,
-                                icon = Color.White
-                                    .copy(alpha = 0.7f),
-                                supporting = Color.White
-                                    .copy(alpha = 0.65f),
+                                container = WsFieldFill,
+                                content = WsInk,
+                                placeholder = wsInk(0.5f),
+                                cursor = WsInk,
+                                icon = wsInk(0.7f),
+                                supporting = wsInk(0.65f),
                             ),
                         )
                         Spacer(Modifier.height(8.dp))
@@ -3186,15 +3440,15 @@ internal fun Ui2WorkshopPanel(
                                 Alignment.CenterVertically,
                         ) {
                             Text(
-                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首（07 批量注入 / 06 批量结构）",
-                                color = Color.White,
+                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首（08 批量函数注入 / 07 批量结构）",
+                                color = WsInk,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
                             DuetTextButton(
                                 text = "全选",
-                                color = Color.White,
+                                color = WsInk,
                             ) { setBatchIds(
                                         batchIds +
                                             filteredSongs
@@ -3202,7 +3456,7 @@ internal fun Ui2WorkshopPanel(
                                     ) }
                             DuetTextButton(
                                 text = "反选",
-                                color = Color.White,
+                                color = WsInk,
                             ) { val ids = batchIds
                                         .toMutableSet()
                                     filteredSongs.forEach {
@@ -3216,15 +3470,14 @@ internal fun Ui2WorkshopPanel(
                             if (batchIds.isNotEmpty()) {
                                 DuetTextButton(
                                 text = "清空",
-                                color = Color.White,
+                                color = WsInk,
                             ) { setBatchIds(emptySet()) }
                             }
                         }
                         if (filteredSongs.isEmpty()) {
                             Text(
                                 "没有匹配「$batchSearch」的歌",
-                                color = Color.White
-                                    .copy(alpha = 0.7f),
+                                color = wsInk(0.7f),
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(8.dp))
@@ -3265,16 +3518,12 @@ internal fun Ui2WorkshopPanel(
                                             enabled = !exporting,
                                             shape = Ui2InnerShape,
                                             color = if (sel) {
-                                                Color.White
-                                            } else {
-                                                Color.Black
-                                                    .copy(alpha = 0.35f)
-                                            },
+                                                WsSelectedFill
+                                } else {
+                                    WsInnerFill
+                                },
                                             contentColor = if (sel) {
-                                                Color.Black
-                                            } else {
-                                                Color.White
-                                            },
+                                                WsOnSelected } else { WsInk },
                                             onClick = {
                                                 pickedId = item.id
                                             },
@@ -3302,10 +3551,7 @@ internal fun Ui2WorkshopPanel(
                                             Text(
                                                 displayTitle(item),
                                                 color = if (sel) {
-                                                    Color.Black
-                                                } else {
-                                                    Color.White
-                                                },
+                                                    WsOnSelected } else { WsInk },
                                                 fontSize = if (wide) 15.sp else 14.sp,
                                                 fontWeight = if (sel) {
                                                     FontWeight.Bold
@@ -3319,14 +3565,7 @@ internal fun Ui2WorkshopPanel(
                                             Text(
                                                 item.subtitleFor(displayTitle(item)),
                                                 color = if (sel) {
-                                                    Color.Black.copy(
-                                                        alpha = 0.6f,
-                                                    )
-                                                } else {
-                                                    Color.White.copy(
-                                                        alpha = 0.65f,
-                                                    )
-                                                },
+                                                    WsOnSelected.copy(alpha = 0.6f) } else { wsInk(0.65f) },
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                             )
@@ -3342,13 +3581,13 @@ internal fun Ui2WorkshopPanel(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             "命令样例",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold)
                         for (sample in samples.take(3)) {
                             Text(
                                 sample,
-                                color = Color.White.copy(alpha = 0.8f),
+                                color = wsInk(0.8f),
                                 fontSize = if (wide) 12.sp else 11.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -3372,8 +3611,8 @@ internal fun Ui2WorkshopPanel(
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = Ui2InnerShape,
-                            color = Color.Black.copy(alpha = 0.25f),
-                            contentColor = Color.White,
+                            color = WsInnerFill,
+                            contentColor = WsInk,
                         ) {
                         Column(
                             Modifier.fillMaxWidth()
@@ -3388,7 +3627,7 @@ internal fun Ui2WorkshopPanel(
                                             } else {
                                                 "音色 ${sound.label}"
                                             },
-                                        color = Color.White,
+                                        color = WsInk,
                                         fontSize = if (wide) 14.sp else 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -3396,7 +3635,7 @@ internal fun Ui2WorkshopPanel(
                                     )
                                     Text(
                                         "${ch.noteCount} 音符",
-                                        color = Color.White.copy(alpha = 0.7f),
+                                        color = wsInk(0.7f),
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -3444,7 +3683,7 @@ internal fun Ui2WorkshopPanel(
                         layerEnabled,
                     ) { layerEnabled = it }
                     if (layerEnabled) {
-                        Text("叠加音色", color = Color.White.copy(alpha = 0.8f),
+                        Text("叠加音色", color = wsInk(0.8f),
                             fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Ui2WsSoundGrid(layerSound) { s ->
@@ -3499,7 +3738,7 @@ internal fun Ui2WorkshopPanel(
                                 "超限，导出会被拦截：" +
                                     "${est.overLimitReason}；" +
                                     "关叠加、静音声部或换布局",
-                                color = Color(0xFFF2A9B8),
+                                color = WsDanger,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -3507,7 +3746,7 @@ internal fun Ui2WorkshopPanel(
                         if (density.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
                             Text("音符密度（全曲）",
-                                color = Color.White, fontSize = 12.sp,
+                                color = WsInk, fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold)
                             Canvas(
                                 Modifier.fillMaxWidth()
@@ -3519,9 +3758,7 @@ internal fun Ui2WorkshopPanel(
                                 density.forEachIndexed { i, v ->
                                     val h = (v / maxV) * size.height
                                     drawRoundRect(
-                                        color = Color.White.copy(
-                                            alpha = 0.85f,
-                                        ),
+                                        color = wsInk(0.85f),
                                         topLeft = Offset(
                                             i * bw + 1f,
                                             size.height - h,
@@ -3568,8 +3805,7 @@ internal fun Ui2WorkshopPanel(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         label,
-                                        color = Color.White
-                                            .copy(alpha = 0.8f),
+                                        color = wsInk(0.8f),
                                         fontSize = 12.sp,
                                         fontWeight =
                                             FontWeight.Bold,
@@ -3589,39 +3825,22 @@ internal fun Ui2WorkshopPanel(
                                         placeholder = label,
                                         singleLine = true,
                                         textStyle = TextStyle(
-                                            color = Color.White,
+                                            color = WsInk,
                                             fontSize = 14.sp,
                                         ),
                                         colors =
                                             MochiTextFieldDefaults
                                                 .colors(
-                                                    container =
-                                                        Color.White
-                                                            .copy(
-                                                                alpha =
-                                                                    0.14f,
-                                                            ),
+                                                    container = WsFieldFill,
                                                     content =
-                                                        Color.White,
+                                                        WsInk,
                                                     placeholder =
-                                                        Color.White
-                                                            .copy(
-                                                                alpha =
-                                                                    0.5f,
-                                                            ),
+                                                        wsInk(0.5f),
                                                     cursor =
-                                                        Color.White,
-                                                    icon = Color.White
-                                                        .copy(
-                                                            alpha =
-                                                                0.7f,
-                                                        ),
+                                                        WsInk,
+                                                    icon = wsInk(0.7f),
                                                     supporting =
-                                                        Color.White
-                                                            .copy(
-                                                                alpha =
-                                                                    0.65f,
-                                                            ),
+                                                        wsInk(0.65f),
                                                 ),
                                     )
                                 }
@@ -3664,7 +3883,7 @@ internal fun Ui2WorkshopPanel(
                             "没有建筑，避免覆盖。默认坐标" +
                             "在出生点附近（Z 向偏移 4 格，" +
                             "不压出生点）。",
-                        color = Color(0xFFFFD166),
+                        color = WsWarn,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -3686,7 +3905,7 @@ internal fun Ui2WorkshopPanel(
                         Spacer(Modifier.height(12.dp))
                         Text(
                             "格位 $presetSlot",
-                            color = Color.White, fontSize = 12.sp,
+                            color = WsInk, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -3755,12 +3974,12 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
 
-                6 -> {
-                    // 07 批量注入（第 07 种导出方式，
+                7 -> {
+                    // 08 批量函数注入（第 08 步，
                     // 不置顶）：01 勾选多首歌一次注入
                     // 同一存档副本。
                     Text(
-                        "第 07 种导出方式：01 勾选多首歌，" +
+                        "第 08 步：01 勾选多首歌，" +
                             "一次注入同一份存档副本。每首" +
                             "各自曲名、指令名和文件拆分；" +
                             "声部/移调按原曲，不带当前混音。",
@@ -3773,7 +3992,7 @@ internal fun Ui2WorkshopPanel(
                             "已选 ${batchSongs().size} 首，" +
                                 "至少勾选 2 首。去 01 勾选，" +
                                 "可搜索、全选、反选。",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -3786,14 +4005,14 @@ internal fun Ui2WorkshopPanel(
                         Row(Modifier.fillMaxWidth()) {
                             Text(
                                 "已选 ${batchSongs().size} 首",
-                                color = Color.White,
+                                color = WsInk,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 "共约 ${batchTotalFiles()} 个文件",
-                                color = Color.White,
+                                color = WsInk,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -3802,7 +4021,7 @@ internal fun Ui2WorkshopPanel(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 warning,
-                                color = Color(0xFFFFD166),
+                                color = WsWarn,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -3814,7 +4033,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             Text(
                                 "每桶 $bucketLineCap 行",
-                                color = Color.White,
+                                color = WsInk,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -3834,7 +4053,7 @@ internal fun Ui2WorkshopPanel(
                             )
                             DuetTextButton(
                                 text = "推荐",
-                                color = Color.White,
+                                color = WsInk,
                             ) { setBucketLineCap(
                                         McPlaysoundScan
                                             .RECOMMENDED_BUCKET_LINE_CAP,
@@ -3846,8 +4065,7 @@ internal fun Ui2WorkshopPanel(
                             Column(
                                 Modifier.fillMaxWidth()
                                     .background(
-                                        Color.White
-                                            .copy(alpha = 0.08f),
+                                        wsInk(0.08f),
                                         Ui2CardShape,
                                     ).padding(12.dp),
                             ) {
@@ -3865,7 +4083,7 @@ internal fun Ui2WorkshopPanel(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             batchTitle(item),
-                                            color = Color.White,
+                                            color = WsInk,
                                             fontSize = 14.sp,
                                             fontWeight =
                                                 FontWeight.SemiBold,
@@ -3879,8 +4097,7 @@ internal fun Ui2WorkshopPanel(
                                             ) + " · 约 " +
                                                 "${split.fileCount} 个文件" +
                                                 "（${split.bucketCount} 桶）",
-                                            color = Color.White
-                                                .copy(alpha = 0.65f),
+                                            color = wsInk(0.65f),
                                             fontSize = 11.sp,
                                             maxLines = 1,
                                         )
@@ -3889,8 +4106,7 @@ internal fun Ui2WorkshopPanel(
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     "曲名（活动栏显示）",
-                                    color = Color.White
-                                        .copy(alpha = 0.8f),
+                                    color = wsInk(0.8f),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -3914,28 +4130,23 @@ internal fun Ui2WorkshopPanel(
                                     singleLine = true,
                                     clearButton = false,
                                     textStyle = TextStyle(
-                                        color = Color.White,
+                                        color = WsInk,
                                         fontSize = 14.sp,
                                     ),
                                     colors =
                                         MochiTextFieldDefaults.colors(
-                                            container = Color.White
-                                                .copy(alpha = 0.14f),
-                                            content = Color.White,
-                                            placeholder = Color.White
-                                                .copy(alpha = 0.5f),
-                                            cursor = Color.White,
-                                            icon = Color.White
-                                                .copy(alpha = 0.7f),
-                                            supporting = Color.White
-                                                .copy(alpha = 0.65f),
+                                            container = WsFieldFill,
+                                            content = WsInk,
+                                            placeholder = wsInk(0.5f),
+                                            cursor = WsInk,
+                                            icon = wsInk(0.7f),
+                                            supporting = wsInk(0.65f),
                                         ),
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     "指令名（/function 后面填这个）",
-                                    color = Color.White
-                                        .copy(alpha = 0.8f),
+                                    color = wsInk(0.8f),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -3973,21 +4184,17 @@ internal fun Ui2WorkshopPanel(
                                     singleLine = true,
                                     clearButton = false,
                                     textStyle = TextStyle(
-                                        color = Color.White,
+                                        color = WsInk,
                                         fontSize = 14.sp,
                                     ),
                                     colors =
                                         MochiTextFieldDefaults.colors(
-                                            container = Color.White
-                                                .copy(alpha = 0.14f),
-                                            content = Color.White,
-                                            placeholder = Color.White
-                                                .copy(alpha = 0.5f),
-                                            cursor = Color.White,
-                                            icon = Color.White
-                                                .copy(alpha = 0.7f),
-                                            supporting = Color.White
-                                                .copy(alpha = 0.65f),
+                                            container = WsFieldFill,
+                                            content = WsInk,
+                                            placeholder = wsInk(0.5f),
+                                            cursor = WsInk,
+                                            icon = wsInk(0.7f),
+                                            supporting = wsInk(0.65f),
                                         ),
                                 )
                                 Text(
@@ -3997,14 +4204,13 @@ internal fun Ui2WorkshopPanel(
                                             ?: "将原样生成 /function " +
                                                 batchCommand(item)
                                     } ?: "已自动填好；不改带内容哈希防同名",
-                                    color = Color.White
-                                        .copy(alpha = 0.65f),
+                                    color = wsInk(0.65f),
                                     fontSize = 11.sp,
                                 )
                                 split.warning?.let { warning ->
                                     Text(
                                         warning,
-                                        color = Color(0xFFFFD166),
+                                        color = WsWarn,
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -4014,14 +4220,13 @@ internal fun Ui2WorkshopPanel(
                         if (exporting) {
                             Text(
                                 stage,
-                                color = Color.White
-                                    .copy(alpha = 0.85f),
+                                color = wsInk(0.85f),
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(6.dp))
                         }
                         Ui2PrimaryButton(
-                            "07 批量注入 ${batchSongs().size} 首到存档",
+                            "08 批量函数注入 ${batchSongs().size} 首到存档",
                             Modifier.fillMaxWidth(),
                             enabled = !exporting &&
                                 batchWarning()?.let {
@@ -4039,12 +4244,16 @@ internal fun Ui2WorkshopPanel(
                                 "把勾选的歌全部注入生成一份" +
                                 "副本，原存档不动。进世界分别" +
                                 "输入每首的 /function 指令名播放。",
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = wsInk(0.7f),
                             fontSize = 11.sp,
                         )
                     }
                 }
                 else -> {
+                    // 06 函数注入 / 07 导出其它格式拆分：
+                    // 同一份来源/预览/回执接线，按步过滤
+                    // 主行动区，编号与 iOS 同步。
+                    val functionMode = index == 5
                     // 导出/注入（推倒重做）：只显示当前
                     // 来源的一套——一份自定义名、一个预览、
                     // 主按钮、回执卡；非当前来源不混排。
@@ -4068,10 +4277,26 @@ internal fun Ui2WorkshopPanel(
                                     " · ${it.name}"
                                 } ?: "（还没导入存档）")
                         },
-                        color = Color.White,
+                        color = WsInk,
                         fontSize = if (wide) 14.sp else 13.sp,
                         fontWeight = FontWeight.Bold,
                     )
+                    Text(
+                        if (functionMode) {
+                            "把所选歌写成函数注入存档副本：" +
+                                "进游戏输入 /function 指令名 " +
+                                "播放，输入 /function " +
+                                "指令名_stop 停止（指令名" +
+                                "见下方预览与回执）。"
+                        } else {
+                            "世界 zip / mcworld / 结构 / " +
+                                "命令方块塔注入等其它格式" +
+                                "在这里导出；函数注入在 06。"
+                        },
+                        color = wsInk(0.8f),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
             // 单一来源选择器：全屏只认这一个当前来源，
             // 01 选什么、06 自定义名/预览/主按钮/回执
             // 全跟它走；切来源清上一来源的状态文案，
@@ -4108,7 +4333,12 @@ internal fun Ui2WorkshopPanel(
                         enabled = !exporting && !archiveBusy,
                         shape = Ui2InnerShape,
                         color = if (sel) {
-                            Color(0xFF5A3A28)
+                            // 选中来源：深色暖棕 / 浅色深暖黑，白字
+                            if (Win.isDark) {
+                                Color(0xFF5A3A28)
+                            } else {
+                                Color(0xFF2D2520)
+                            }
                         } else {
                             Ui2.CardFill
                         },
@@ -4540,8 +4770,7 @@ internal fun Ui2WorkshopPanel(
                     "这首歌解析失败，暂不能注入"
                 heroIsSong && parsed == null ->
                     "正在解析「${songExportTitle()}」…"
-                heroIsSong ->
-                    "选存档注入「${currentSourceName()}」"
+                heroIsSong -> "函数注入所选歌"
                 selectedArchiveEntry == null ->
                     "导入存档，扫描已有的歌"
                 selectedArchiveScan == null ->
@@ -4582,6 +4811,7 @@ internal fun Ui2WorkshopPanel(
                         "（原存档不动）"
             }
             val heroGuard = remember { Ui2ClickGuard(500L) }
+            if (functionMode) {
             MochiSurface(
                 modifier = Modifier.fillMaxWidth()
                     .heightIn(min = if (wide) 76.dp else 72.dp)
@@ -4601,7 +4831,12 @@ internal fun Ui2WorkshopPanel(
                 enabled = heroEnabled,
                 shape = Ui2CardShape,
                 color = if (heroReady) {
-                    Color(0xFF5A3A28)
+                    // 主行动：深色暖棕 / 浅色橙 D97757，白字
+                    if (Win.isDark) {
+                        Color(0xFF5A3A28)
+                    } else {
+                        Color(0xFFD97757)
+                    }
                 } else {
                     Ui2.CardFill
                 },
@@ -4674,11 +4909,16 @@ internal fun Ui2WorkshopPanel(
                         Spacer(Modifier.width(10.dp))
                         DuetTextButton(
                                 text = "›",
-                                color = Color.White,
+                                color = if (heroReady) {
+                                    Color.White
+                                } else {
+                                    WsInk
+                                },
                             ) { songManageExpanded =
                                 !songManageExpanded }
                     }
                 }
+            }
             }
             Spacer(Modifier.height(12.dp))
 
@@ -4688,7 +4928,7 @@ internal fun Ui2WorkshopPanel(
                         modifier = Modifier.fillMaxWidth(),
                         shape = Ui2InnerShape,
                         color = Color.Transparent,
-                        contentColor = Color.White,
+                        contentColor = WsInk,
                         onClick = {
                             songManageExpanded = !songManageExpanded
                         },
@@ -4701,7 +4941,7 @@ internal fun Ui2WorkshopPanel(
                     ) {
                         Text(
                             "管理这首歌",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
@@ -4709,8 +4949,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             if (songManageExpanded) "收起 ⌃"
                             else "展开 ⌄",
-                            color = Color.White
-                                .copy(alpha = 0.8f),
+                            color = wsInk(0.8f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -4720,7 +4959,7 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "曲名（活动栏显示）",
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = wsInk(0.8f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -4745,25 +4984,22 @@ internal fun Ui2WorkshopPanel(
                         singleLine = true,
                         clearButton = false,
                         textStyle = TextStyle(
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = 14.sp,
                         ),
                         colors = MochiTextFieldDefaults.colors(
-                            container = Color.White
-                                .copy(alpha = 0.14f),
-                            content = Color.White,
-                            placeholder = Color.White
-                                .copy(alpha = 0.5f),
-                            cursor = Color.White,
-                            icon = Color.White.copy(alpha = 0.7f),
-                            supporting = Color.White
-                                .copy(alpha = 0.65f),
+                            container = WsFieldFill,
+                            content = WsInk,
+                            placeholder = wsInk(0.5f),
+                            cursor = WsInk,
+                            icon = wsInk(0.7f),
+                            supporting = wsInk(0.65f),
                         ),
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "自定义指令名（/function 后面填这个）",
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = wsInk(0.8f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -4806,19 +5042,16 @@ internal fun Ui2WorkshopPanel(
                         singleLine = true,
                         clearButton = false,
                         textStyle = TextStyle(
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = 14.sp,
                         ),
                         colors = MochiTextFieldDefaults.colors(
-                            container = Color.White
-                                .copy(alpha = 0.14f),
-                            content = Color.White,
-                            placeholder = Color.White
-                                .copy(alpha = 0.5f),
-                            cursor = Color.White,
-                            icon = Color.White.copy(alpha = 0.7f),
-                            supporting = Color.White
-                                .copy(alpha = 0.65f),
+                            container = WsFieldFill,
+                            content = WsInk,
+                            placeholder = wsInk(0.5f),
+                            cursor = WsInk,
+                            icon = wsInk(0.7f),
+                            supporting = wsInk(0.65f),
                         ),
                     )
                     Text(
@@ -4835,9 +5068,9 @@ internal fun Ui2WorkshopPanel(
                         color = if (
                             currentCommandError() != null
                         ) {
-                            Color(0xFFFF9D94)
+                            WsDanger
                         } else {
-                            Color.White.copy(alpha = 0.65f)
+                            wsInk(0.65f)
                         },
                         fontSize = 11.sp,
                     )
@@ -4862,8 +5095,7 @@ internal fun Ui2WorkshopPanel(
                         Column(
                             Modifier.fillMaxWidth()
                                 .background(
-                                    Color.White
-                                        .copy(alpha = 0.10f),
+                                    wsInk(0.10f),
                                     Ui2CardShape,
                                 ).padding(12.dp),
                         ) {
@@ -4875,7 +5107,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     "生成文件拆分",
-                                    color = Color.White,
+                                    color = WsInk,
                                     fontSize = 13.sp,
                                     fontWeight =
                                         FontWeight.Bold,
@@ -4884,7 +5116,7 @@ internal fun Ui2WorkshopPanel(
                                 )
                                 Text(
                                     "约 ${split.fileCount} 个文件",
-                                    color = Color.White,
+                                    color = WsInk,
                                     fontSize = 13.sp,
                                     fontWeight =
                                         FontWeight.Bold,
@@ -4895,8 +5127,7 @@ internal fun Ui2WorkshopPanel(
                                     "共 ${split.totalLines} 行 · " +
                                     "单文件最多 " +
                                     "${split.maxBucketLines} 行",
-                                color = Color.White
-                                    .copy(alpha = 0.8f),
+                                color = wsInk(0.8f),
                                 fontSize = 12.sp,
                             )
                             Row(
@@ -4906,7 +5137,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     "每桶 $bucketLineCap 行",
-                                    color = Color.White,
+                                    color = WsInk,
                                     fontSize = 12.sp,
                                     fontWeight =
                                         FontWeight.SemiBold,
@@ -4928,7 +5159,7 @@ internal fun Ui2WorkshopPanel(
                                                 "每桶行数"
                                         },
                                 )
-                                DuetTextButton(text = "推荐", color = Color.White) { setBucketLineCap(
+                                DuetTextButton(text = "推荐", color = WsInk) { setBucketLineCap(
                                                 McPlaysoundScan
                                                     .RECOMMENDED_BUCKET_LINE_CAP,
                                             ) }
@@ -4939,16 +5170,16 @@ internal fun Ui2WorkshopPanel(
                                 color = if (
                                     split.warning == null
                                 ) {
-                                    Color.White
-                                        .copy(alpha = 0.75f)
+                                    wsInk(0.75f)
                                 } else {
-                                    Color(0xFFFFD166)
+                                    WsWarn
                                 },
                                 fontSize = 12.sp,
                             )
                         }
                     }
                     }
+                    if (functionMode) {
                     Spacer(Modifier.height(6.dp))
                     // 预览与生成同源：实际函数名带内容
                     // 哈希，改名立刻重算，不拿净化名冒充。
@@ -4969,7 +5200,7 @@ internal fun Ui2WorkshopPanel(
                             } else {
                                 "这个存档里没扫到 playsound 歌"
                             },
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = wsInk(0.75f),
                             fontSize = 12.sp,
                         )
                     } else if (previewBase == null) {
@@ -4981,13 +5212,13 @@ internal fun Ui2WorkshopPanel(
                                 "播放指令计算中…" +
                                     "（按当前名字与设置）"
                             },
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = wsInk(0.75f),
                             fontSize = 12.sp,
                         )
                     } else {
                         Text(
                             "进游戏播放：/function $previewBase",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -5003,7 +5234,7 @@ internal fun Ui2WorkshopPanel(
                                 } else {
                                     ""
                                 },
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = wsInk(0.7f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -5023,9 +5254,10 @@ internal fun Ui2WorkshopPanel(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    if (isSongSource) {
+                    }
+                    if (functionMode && isSongSource) {
                         Ui2PrimaryButton(
-                            "选存档注入副本（注入函数）",
+                            "函数注入所选歌",
                             Modifier.fillMaxWidth(),
                             enabled = sourceReady && !exporting,
                         ) {
@@ -5037,7 +5269,7 @@ internal fun Ui2WorkshopPanel(
                             "点按钮选存档 → 确认 → 自动注入" +
                                 "生成副本 → 选保存位置；" +
                                 "原存档不动",
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = wsInk(0.7f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -5050,7 +5282,7 @@ internal fun Ui2WorkshopPanel(
                                 Ui2ExportKind.FUNCTION_PACK,
                             )
                         }
-                    } else {
+                    } else if (functionMode) {
                         Ui2PrimaryButton(
                             "注入函数并导出存档副本",
                             Modifier.fillMaxWidth(),
@@ -5063,7 +5295,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "函数写进这个存档的副本并打包" +
                                 "导出，原存档不动",
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = wsInk(0.7f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -5107,8 +5339,13 @@ internal fun Ui2WorkshopPanel(
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = Ui2InnerShape,
-                            color = Color.White,
-                            contentColor = Color.Black,
+                            // 回执纸：深色白纸、浅色近白暖纸，深字
+                            color = if (Win.isDark) {
+                                Color.White
+                            } else {
+                                Color(0xFFFFFCF7)
+                            },
+                            contentColor = Color(0xFF2D2520),
                         ) {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -5118,19 +5355,19 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     done.headline,
-                                    color = Color.Black,
+                                    color = Color(0xFF2D2520),
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
                                 Text(
                                     "方式：${done.method}",
-                                    color = Color.Black,
+                                    color = Color(0xFF2D2520),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
                                     "进游戏表现：${done.inGame}",
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
@@ -5140,21 +5377,21 @@ internal fun Ui2WorkshopPanel(
                                         (done.durationText?.let {
                                             " · 时长 $it"
                                         } ?: ""),
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.75f),
                                     fontSize = 12.sp,
                                 )
                                 done.playCommand?.let { cmd ->
                                     Text(
                                         "播放指令：$cmd",
-                                        color = Color.Black,
+                                        color = Color(0xFF2D2520),
                                         fontSize = 13.sp,
                                         fontWeight =
                                             FontWeight.SemiBold,
                                     )
                                     Text(
                                         "停止指令：${cmd}_stop",
-                                        color = Color.Black
+                                        color = Color(0xFF2D2520)
                                             .copy(alpha = 0.75f),
                                         fontSize = 12.sp,
                                     )
@@ -5162,14 +5399,14 @@ internal fun Ui2WorkshopPanel(
                                 Text(
                                     "导出了什么文件：" +
                                         done.exportedWhat,
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "注入了什么内容：" +
                                         done.injectedWhat,
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
@@ -5178,13 +5415,28 @@ internal fun Ui2WorkshopPanel(
                                         (done.sizeText?.let {
                                             " · $it"
                                         } ?: ""),
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.65f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
+                                    "导出形式：" + done.form,
+                                    color = Color(0xFF2D2520),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    "导出位置：" + done.location,
+                                    color = Color(0xFF2D2520),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
+                                    "加解密：" + done.encryption,
+                                    color = Color(0xFF2D2520),
+                                    fontSize = 12.sp,
+                                )
+                                Text(
                                     done.detail,
-                                    color = Color.Black
+                                    color = Color(0xFF2D2520)
                                         .copy(alpha = 0.65f),
                                     fontSize = 11.sp,
                                 )
@@ -5282,11 +5534,11 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
-                    if (isSongSource) {
+                    if (!functionMode && isSongSource) {
                         Spacer(Modifier.height(16.dp))
                         Text(
                             "存档加密",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -5317,7 +5569,7 @@ internal fun Ui2WorkshopPanel(
                                             if (sel) 1.5.dp
                                             else 0.dp,
                                             if (sel) {
-                                                Color.White
+                                                DuetTokens.Orange
                                             } else {
                                                 Color.Transparent
                                             },
@@ -5326,16 +5578,12 @@ internal fun Ui2WorkshopPanel(
                                     enabled = !exporting,
                                     shape = Ui2InnerShape,
                                     color = if (sel) {
-                                        Color.White
-                                    } else {
-                                        Color.Black
-                                            .copy(alpha = 0.35f)
-                                    },
+                                        WsSelectedFill
+                                } else {
+                                    WsInnerFill
+                                },
                                     contentColor = if (sel) {
-                                        Color.Black
-                                    } else {
-                                        Color.White
-                                    },
+                                        WsOnSelected } else { WsInk },
                                     onClick = {
                                         saveEncryptionName =
                                             value.name
@@ -5357,10 +5605,7 @@ internal fun Ui2WorkshopPanel(
                                             Text(
                                                 label,
                                                 color = if (sel) {
-                                                    Color.Black
-                                                } else {
-                                                    Color.White
-                                                },
+                                                    WsOnSelected } else { WsInk },
                                                 fontSize = if (wide) {
                                                     15.sp
                                                 } else {
@@ -5372,14 +5617,7 @@ internal fun Ui2WorkshopPanel(
                                             Text(
                                                 desc,
                                                 color = if (sel) {
-                                                    Color.Black.copy(
-                                                        alpha = 0.65f,
-                                                    )
-                                                } else {
-                                                    Color.White.copy(
-                                                        alpha = 0.75f,
-                                                    )
-                                                },
+                                                    WsOnSelected.copy(alpha = 0.65f) } else { wsInk(0.75f) },
                                                 fontSize = 12.sp,
                                             )
                                         }
@@ -5411,7 +5649,7 @@ internal fun Ui2WorkshopPanel(
                                     "默认明文。点选上方任一项" +
                                     "即按你的选择输出。"
                             },
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = wsInk(0.75f),
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(12.dp))
@@ -5422,9 +5660,9 @@ internal fun Ui2WorkshopPanel(
                         ) { directImportMc = it }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "其他导出方式（未注入存档，" +
-                                "命令方块注入除外）",
-                            color = Color.White,
+                            "导出其它格式（世界/结构/" +
+                                "命令方块塔注入）",
+                            color = WsInk,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
@@ -5471,24 +5709,17 @@ internal fun Ui2WorkshopPanel(
                                             style =
                                                 MochiButtonStyle.Tonal,
                                             colors = MochiButtonColors(
-                                                container = Color.Black
-                                                    .copy(alpha = 0.35f),
-                                                content = Color.White,
+                                                container = WsInnerFill,
+                                                content = WsInk,
                                                 outline =
                                                     Color.Transparent,
                                                 pressedContainer =
-                                                    Color.White.copy(
-                                                        alpha = 0.12f,
-                                                    ),
-                                                glow = Color.White.copy(alpha = 0.12f),
+                                                    wsInk(0.12f),
+                                                glow = wsInk(0.12f),
                                                 disabledContainer =
-                                                    Color.Black.copy(
-                                                        alpha = 0.35f,
-                                                    ),
+                                                    WsInnerFill,
                                                 disabledContent =
-                                                    Color.White.copy(
-                                                        alpha = 0.38f,
-                                                    ),
+                                                    wsInk(0.38f),
                                             ),
                                             cornerRadius =
                                                 ShellTokens.CornerSmall,
@@ -5523,7 +5754,7 @@ internal fun Ui2WorkshopPanel(
                                                     } else {
                                                         kind.label
                                                     },
-                                                    color = Color.White,
+                                                    color = WsInk,
                                                     fontSize = if (wide) {
                                                         15.sp
                                                     } else {
@@ -5545,16 +5776,13 @@ internal fun Ui2WorkshopPanel(
                                                     } else {
                                                         kind.desc
                                                     },
-                                                    color = Color.White
-                                                        .copy(
-                                                            alpha = 0.75f,
-                                                        ),
+                                                    color = wsInk(0.75f),
                                                     fontSize = 12.sp,
                                                 )
                                             }
                                             Text(
                                                 "›",
-                                                color = Color.White,
+                                                color = WsInk,
                                                 fontSize = 20.sp,
                                                 fontWeight =
                                                     FontWeight.Bold,
@@ -5567,18 +5795,19 @@ internal fun Ui2WorkshopPanel(
                                 }
                             }
                         }
-                    } else if (archiveEntry != null) {
+                    } else if (!functionMode &&
+                        archiveEntry != null) {
                         Spacer(Modifier.height(16.dp))
                         Text(
                             "这个存档的其他操作",
-                            color = Color.White,
+                            color = WsInk,
                             fontSize = if (wide) 14.sp else 13.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
                             "打包保持进来状态；加密/解密" +
                                 "你点了才改，原包不动。",
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = wsInk(0.7f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -5615,9 +5844,8 @@ internal fun Ui2WorkshopPanel(
                         MochiWavyProgressBar(
                             progress = animated,
                             modifier = Modifier.fillMaxWidth(),
-                            color = Color.White,
-                            trackColor = Color.Black
-                                .copy(alpha = 0.4f),
+                            color = WsInk,
+                            trackColor = wsInk(0.25f),
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(
@@ -5626,7 +5854,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             Text(
                                 stage,
-                                color = Color.White.copy(alpha = 0.9f),
+                                color = wsInk(0.9f),
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1f),
                             )
@@ -5705,7 +5933,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             "快速导出网易版世界 zip"
                         } else {
-                            "去导出与注入（存档来源）"
+                            "去 06 函数注入（存档来源）"
                         }
                     },
                     enabled = !exporting,
@@ -5716,7 +5944,13 @@ internal fun Ui2WorkshopPanel(
                         } else {
                             Color(0xFF2D2520)
                         },
-                        content = Win.OnAccent,
+                        // 底深色白/浅色深暖黑，字必须反色
+                        // （旧 Win.OnAccent 恒白，深色白字白底）
+                        content = if (Win.isDark) {
+                            Color(0xFF2D2520)
+                        } else {
+                            Color.White
+                        },
                         outline = Color.Transparent,
                         pressedContainer = Color.Transparent,
                         glow = Color.White.copy(alpha = 0.12f),
@@ -5725,12 +5959,22 @@ internal fun Ui2WorkshopPanel(
                         } else {
                             Color(0xFF2D2520).copy(alpha = 0.38f)
                         },
-                        disabledContent = Win.OnAccent
-                            .copy(alpha = 0.38f),
+                        disabledContent = (if (Win.isDark) {
+                            Color(0xFF2D2520)
+                        } else {
+                            Color.White
+                        }).copy(alpha = 0.38f),
                     ),
                     size = ShellTokens.RoundButtonSize,
                 ) {
-                    Text("↓", color = Win.OnAccent, fontSize = 20.sp,
+                    Text(
+                        "↓",
+                        color = if (Win.isDark) {
+                            Color(0xFF2D2520)
+                        } else {
+                            Color.White
+                        },
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold)
                 }
             }
@@ -5742,10 +5986,10 @@ internal fun Ui2WorkshopPanel(
                 transitionSpec = {
                     val dir = if (targetState > initialState) 1 else -1
                     (fadeIn(tween(200)) + slideInHorizontally(
-                        tween(260, easing = FastOutSlowInEasing),
+                        spring(dampingRatio = 0.9f, stiffness = 380f),
                     ) { dir * it / 16 }) togetherWith
                         (fadeOut(tween(150)) + slideOutHorizontally(
-                            tween(200, easing = FastOutSlowInEasing),
+                            spring(dampingRatio = 0.95f, stiffness = 520f),
                         ) { -dir * it / 16 })
                 },
                 label = "workshopTab",
@@ -5888,10 +6132,10 @@ internal fun Ui2WorkshopPanel(
 @Composable
 private fun Ui2Stat(label: String, value: String, large: Boolean = false) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = Color.White,
+        Text(value, color = WsInk,
             fontSize = if (large) 20.sp else 17.sp,
             fontWeight = FontWeight.ExtraBold, maxLines = 1)
-        Text(label, color = Color.White.copy(alpha = 0.75f),
+        Text(label, color = wsInk(0.75f),
             fontSize = if (large) 12.sp else 11.sp)
     }
 }
@@ -5926,11 +6170,14 @@ private fun Ui2StepCard(
                 Ui2CardShape,
             ),
         shape = Ui2CardShape,
-        color = step.color,
-        contentColor = Color.White,
+        // 浅色浅暖卡 F3EDE3 系 + 深字；深色暖黑保持 + 白字
+        color = if (Win.isDark) step.color else step.lightColor,
+        contentColor = WsInk,
     ) {
-        // 内容卡实色暖棕（Duet），只压一层轻罩保白字
-        Box(Modifier.matchParentSize().background(Ui2.Scrim))
+        // 压暗罩只深色保白字对比，浅色实卡不压灰
+        if (Win.isDark) {
+            Box(Modifier.matchParentSize().background(Ui2.Scrim))
+        }
         Column(
             Modifier.padding(
                 horizontal = ShellTokens.PageMargin,
@@ -5942,7 +6189,7 @@ private fun Ui2StepCard(
                 enabled = collapsible,
                 shape = Ui2InnerShape,
                 color = Color.Transparent,
-                contentColor = Color.White,
+                contentColor = WsInk,
                 onClick = if (collapsible) {
                     { onToggle() }
                 } else {
@@ -5965,7 +6212,7 @@ private fun Ui2StepCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    step.title, color = Color.White,
+                    step.title, color = WsInk,
                     fontSize = if (large) 20.sp else 18.sp,
                     fontWeight = FontWeight.ExtraBold, maxLines = 1,
                     fontFamily = FontFamily.Serif,
@@ -5973,7 +6220,7 @@ private fun Ui2StepCard(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     summary,
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = wsInk(0.8f),
                     fontSize = 12.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -5981,12 +6228,12 @@ private fun Ui2StepCard(
                 if (collapsible) {
                     val chevron by animateFloatAsState(
                         if (expanded || selected) 180f else 0f,
-                        tween(260, easing = FastOutSlowInEasing),
+                        spring(dampingRatio = 0.9f, stiffness = 380f),
                         label = "stepChevron",
                     )
                     Text(
                         "⌄",
-                        color = Color.White, fontSize = 18.sp,
+                        color = WsInk, fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.graphicsLayer {
                             rotationZ = chevron
@@ -5998,8 +6245,8 @@ private fun Ui2StepCard(
             if (content != null) {
                 Ui2Expand(expanded) {
                     Spacer(Modifier.height(8.dp))
-                    // 深棕卡内开关/滑杆/标题强制浅字
-                    // （浅色模式 Win 深字压深棕不可读）
+                    // 深色卡内开关/滑杆/标题强制浅字；
+                    // 浅色浅暖卡走深字（Ui2OnDarkCard 内判深浅）
                     Ui2OnDarkCard { content() }
                     // 堆叠重叠 8dp：展开内容底部多留 8，
                     // 不被下一张卡压住，无直角断崖
@@ -6078,6 +6325,16 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
                                         overflow = TextOverflow.Ellipsis)
                                     Text(record.kind, color = Win.TextDim,
                                         fontSize = 12.sp)
+                                    if (record.detail.isNotBlank()) {
+                                        Text(
+                                            record.detail,
+                                            color = Win.TextDim,
+                                            fontSize = 11.sp,
+                                            maxLines = 4,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 Text(
                                     java.text.SimpleDateFormat(
@@ -6126,9 +6383,9 @@ private fun Ui2WsPickCard(
             Modifier.fillMaxSize()
                 .background(
                     if (selected) {
-                        Color.White.copy(alpha = 0.22f)
+                        WsPickSelectedFill
                     } else {
-                        Color.Black.copy(alpha = 0.35f)
+                        WsInnerFill
                     },
                 )
                 .padding(horizontal = 4.dp, vertical = 8.dp),
@@ -6321,11 +6578,11 @@ private fun Ui2WsBlockGrid(
                             Modifier.size(if (cols >= 5) 54.dp else 46.dp),
                         )
                         Spacer(Modifier.height(6.dp))
-                        Text(label, color = Color.White, fontSize = 12.sp,
+                        Text(label, color = WsInk, fontSize = 12.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text(id.substringAfter(':'),
-                            color = Color.White.copy(alpha = 0.65f),
+                            color = wsInk(0.65f),
                             fontSize = 9.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
@@ -6366,7 +6623,7 @@ private fun Ui2WsBackpackGrid(
                             .border(
                                 if (sel) 2.dp else 0.dp,
                                 if (sel) {
-                                    Color.White
+                                    DuetTokens.Orange
                                 } else {
                                     Color.Transparent
                                 },
@@ -6374,15 +6631,15 @@ private fun Ui2WsBackpackGrid(
                             ),
                         shape = Ui2InnerShape,
                         color = if (sel) {
-                            Color.White.copy(alpha = 0.24f)
+                            WsPickSelectedFill
                         } else {
-                            Color.Black.copy(alpha = 0.35f)
+                            WsInnerFill
                         },
-                        contentColor = Color.White,
+                        contentColor = WsInk,
                         onClick = { onSelect(index) },
                     ) {
                         Text("$index",
-                            color = Color.White.copy(alpha = 0.55f),
+                            color = wsInk(0.55f),
                             fontSize = 9.sp,
                             modifier = Modifier.align(Alignment.TopStart)
                                 .padding(start = 4.dp, top = 4.dp))
@@ -6397,8 +6654,8 @@ private fun Ui2WsBackpackGrid(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(end = 4.dp, bottom = 4.dp),
-                                color = Color.White,
-                                contentColor = Color.Black,
+                                color = WsSelectedFill,
+                                contentColor = WsOnSelected,
                             )
                         }
                     }
@@ -6457,12 +6714,12 @@ private fun Ui2WsLayoutPreview(kind: LayoutKind, modifier: Modifier) {
             moveTo(pts.first().x, pts.first().y)
             pts.drop(1).forEach { lineTo(it.x, it.y) }
         }
-        drawPath(path, Color.White.copy(alpha = 0.55f),
+        drawPath(path, wsInk(0.55f),
             style = Stroke(width = 2.5f, cap = StrokeCap.Round,
                 join = StrokeJoin.Round))
         pts.forEachIndexed { i, p ->
             drawCircle(
-                if (i == 0) Color(0xFFF2C94C) else Color.White,
+                if (i == 0) Color(0xFFD97757) else WsInk,
                 radius = if (i == 0) 4.5f else 3f, center = p,
             )
         }
@@ -6497,10 +6754,10 @@ private fun Ui2WsLayoutGrid(
                         .height(if (wide) 92.dp else 72.dp),
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(label, color = Color.White,
+                Text(label, color = WsInk,
                     fontSize = if (wide) 15.sp else 14.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(desc, color = Color.White.copy(alpha = 0.75f),
+                Text(desc, color = wsInk(0.75f),
                     fontSize = 11.sp, maxLines = 2)
             }
         }
@@ -6508,12 +6765,13 @@ private fun Ui2WsLayoutGrid(
 }
 
 private fun ui2WsSoundColor(sound: Sound): Color = when (sound) {
-    Sound.HARP -> Color(0xFFF2C14E)
-    Sound.BASS -> Color(0xFF7FB3D5)
-    Sound.GUITAR -> Color(0xFFE5989B)
-    Sound.FLUTE -> Color(0xFF95D5B2)
-    Sound.BELL -> Color(0xFFF4D35E)
-    Sound.DRUMS -> Color(0xFFB8C0CC)
+    // 音色语义色相保留；浅色压深一档，浅暖卡上波形可读
+    Sound.HARP -> if (Win.isDark) Color(0xFFF2C14E) else Color(0xFFB7791F)
+    Sound.BASS -> if (Win.isDark) Color(0xFF7FB3D5) else Color(0xFF3E7CB1)
+    Sound.GUITAR -> if (Win.isDark) Color(0xFFE5989B) else Color(0xFFC65B5B)
+    Sound.FLUTE -> if (Win.isDark) Color(0xFF95D5B2) else Color(0xFF2E7D5B)
+    Sound.BELL -> if (Win.isDark) Color(0xFFF4D35E) else Color(0xFF8A6D1F)
+    Sound.DRUMS -> if (Win.isDark) Color(0xFFB8C0CC) else Color(0xFF6E6258)
 }
 
 /** 音色波形：频率/包络按乐器性格程序化绘制。 */
@@ -6553,7 +6811,7 @@ private fun Ui2WsWaveIcon(sound: Sound, modifier: Modifier) {
             val py = midY - y.coerceIn(-1f, 1f) * amp
             if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
         }
-        drawLine(Color.White.copy(alpha = 0.25f),
+        drawLine(wsInk(0.25f),
             Offset(0f, midY), Offset(size.width, midY), 1.5f)
         drawPath(path, color, style = Stroke(width = 3f,
             cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -6576,10 +6834,10 @@ private fun Ui2WsSoundGrid(selected: Sound, onSelect: (Sound) -> Unit) {
             ) {
                 Ui2WsWaveIcon(s, Modifier.fillMaxWidth().height(30.dp))
                 Spacer(Modifier.height(4.dp))
-                Text(s.label, color = Color.White, fontSize = 12.sp,
+                Text(s.label, color = WsInk, fontSize = 12.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("MIDI ${s.base}",
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = wsInk(0.6f),
                     fontSize = 9.sp, maxLines = 1)
             }
         }
@@ -6592,7 +6850,7 @@ private fun Ui2WsSyntaxIcon(style: CommandStyle, modifier: Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val ink = Color.White.copy(alpha = 0.92f)
+        val ink = wsInk(0.92f)
         val lw = 3f
         when (style) {
             CommandStyle.FOLLOW -> {
@@ -6667,9 +6925,9 @@ private fun Ui2WsSyntaxGrid(
                 ) {
                     Ui2WsSyntaxIcon(style, Modifier.size(44.dp))
                     Spacer(Modifier.height(6.dp))
-                    Text(label, color = Color.White, fontSize = 15.sp,
+                    Text(label, color = WsInk, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(sample, color = Color.White.copy(alpha = 0.72f),
+                    Text(sample, color = wsInk(0.72f),
                         fontSize = 10.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                 }
@@ -6690,11 +6948,11 @@ private fun Ui2WsSyntaxGrid(
                         Ui2WsSyntaxIcon(style, Modifier.size(38.dp))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(label, color = Color.White,
+                            Text(label, color = WsInk,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold, maxLines = 1)
                             Text(sample,
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = wsInk(0.72f),
                                 fontSize = 10.sp, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
                         }
@@ -6730,7 +6988,20 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
                 lineTo(w * 0.22f, h * 0.94f)
                 close()
             }
-            drawPath(doc, Color.White.copy(alpha = 0.92f))
+            drawPath(
+                doc,
+                if (Win.isDark) {
+                    Color.White.copy(alpha = 0.92f)
+                } else {
+                    Color(0xFFFFFCF7)
+                },
+            )
+            // 浅色纸面加暖墨描边，浅暖卡上不糊边
+            drawPath(
+                doc,
+                WsInk.copy(alpha = 0.35f),
+                style = Stroke(width = 2f),
+            )
             val fold = Path().apply {
                 moveTo(w * 0.62f, h * 0.06f)
                 lineTo(w * 0.62f, h * 0.26f)
@@ -6740,7 +7011,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             drawPath(fold, ui2WsMix(band, Color.White, 0.45f))
             drawRect(band, Offset(w * 0.22f, h * 0.62f),
                 Size(w * 0.60f, h * 0.20f))
-            val ink = Color(0xFF22303E)
+            val ink = Color(0xFF2D2520)
             val lw = 3f
             when (kind) {
                 Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,
@@ -6790,7 +7061,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
                 }
             }
         }
-        Text(ext, color = Color.White.copy(alpha = 0.8f),
+        Text(ext, color = wsInk(0.8f),
             fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

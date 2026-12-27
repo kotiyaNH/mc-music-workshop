@@ -9,6 +9,7 @@ import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -283,10 +284,10 @@ internal fun Ui2FeaturesPanel(
                     -1
                 }
                 (fadeIn(tween(200)) + slideInHorizontally(
-                    tween(260, easing = FastOutSlowInEasing),
+                    spring(dampingRatio = 0.9f, stiffness = 380f),
                 ) { dir * it / 16 }) togetherWith
                     (fadeOut(tween(150)) + slideOutHorizontally(
-                        tween(200, easing = FastOutSlowInEasing),
+                        spring(dampingRatio = 0.95f, stiffness = 520f),
                     ) { -dir * it / 16 })
             },
             label = "featureTab",
@@ -2560,8 +2561,9 @@ private fun ToolsTab(wide: Boolean) {
                                 .background(
                                     when {
                                         beat != index -> Ui2.CardFillSoft
-                                        index == 0 -> Win.AccentBright
-                                        else -> Color.White
+                                        // 重拍橙、普通拍墨色（浅色白点不可见）
+                                        index == 0 -> Win.Accent
+                                        else -> Win.TextMain
                                     },
                                 )
                         )

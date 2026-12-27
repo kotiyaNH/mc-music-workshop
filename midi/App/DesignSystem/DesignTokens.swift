@@ -31,13 +31,13 @@ enum DesignTokens {
     /// 次级文字：深白 62% / 浅黑 60%（≥4.5:1）
     static let inkSecondary = adaptive(
         dark: UIColor.white.withAlphaComponent(0.72),
-        light: UIColor.black.withAlphaComponent(0.60))
+        light: UIColor(rgb: 0x6E6258))
     /// 弱文字：深白 52%（黑底 5.66:1）/ 浅黑 56%
     /// （浅底 4.81:1）。旧 45%/48% 只有 4.41/3.64，
     /// 小字与图标不达 4.5:1，故上调（仍弱于次级）。
     static let inkTertiary = adaptive(
         dark: UIColor.white.withAlphaComponent(0.64),
-        light: UIColor.black.withAlphaComponent(0.56))
+        light: UIColor(rgb: 0x7A6E62))
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
     static var danger: Color {
@@ -52,12 +52,16 @@ enum DesignTokens {
     /// 卡片面：深白 7% 提亮 / 浅纯白
     static let card = adaptive(
         dark: UIColor.white.withAlphaComponent(0.07),
-        light: .white)
+        light: UIColor(rgb: 0xF3EDE3))
     /// 卡片面（更实）：深白 12% / 浅白
     static let cardStrong = adaptive(
         dark: UIColor.white.withAlphaComponent(0.12),
-        light: UIColor(red: 236 / 255, green: 238 / 255,
-                       blue: 241 / 255, alpha: 1))
+        light: UIColor(rgb: 0xEFE5D6))
+    /// 暖卡面：浅 F3EDE3 / 深 241D18，内容卡统一
+    /// （禁彩虹深卡、灰褐渐变压浅底）。
+    static let warmCard = adaptive(
+        dark: UIColor(rgb: 0x241D18),
+        light: UIColor(rgb: 0xF3EDE3))
     /// 面板不透明底（真机修复）：cardStrong 深色
     /// 仅白 12%，叠在封面环境光上大面积透出、
     /// 文字与封面叠读。工作室面板内容区先铺此
@@ -73,24 +77,23 @@ enum DesignTokens {
     static let glassStrokeWidth: CGFloat = 0.5
     /// 主操作实心键：深白底黑字 / 浅黑底白字（反转）
     static let primaryFill = adaptive(dark: .white,
-                                      light: .black)
+                                      light: UIColor(rgb: 0x2D2520))
     static let primaryInk = adaptive(dark: .black,
                                      light: .white)
     /// 环境光遮罩：深黑 35%（底已纯黑、光晕已降强，
     /// 只压氛围不糊底）/ 浅白 55% 提亮保黑字
     static let ambientVeil = adaptive(
         dark: UIColor.black.withAlphaComponent(0.35),
-        light: UIColor.white.withAlphaComponent(0.55))
+        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.55))
     /// 选中滑块渐变两端（27.8.21 黑滑块）：
     /// 顶 #2A2A2E 微光→底纯黑，液态反光不灰；
     /// 深浅同黑，字走 barSelectedInk 白。
     static let selectionTop = adaptive(
         dark: UIColor(red: 42 / 255, green: 42 / 255,
                       blue: 46 / 255, alpha: 1),
-        light: UIColor(red: 42 / 255, green: 42 / 255,
-                       blue: 46 / 255, alpha: 1))
+        light: UIColor(rgb: 0x3A302A))
     static let selectionBottom = adaptive(
-        dark: .black, light: .black)
+        dark: .black, light: UIColor(rgb: 0x2D2520))
     /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
     /// 同透明同材质——圆钮是纯 glassEffect 无底色，
     /// 胶囊旧垫深#1C1C1E@88%太不透（真机截图）。
@@ -104,7 +107,7 @@ enum DesignTokens {
     /// 真机嫌灰。黑块靠 0.5 高光描边在黑底
     /// 分界。与 primaryFill 分开，顶底同源。
     static let barSelectedFill = adaptive(
-        dark: .black, light: .black)
+        dark: .black, light: UIColor(rgb: 0x2D2520))
     static let barSelectedInk = adaptive(
         dark: .white, light: .white)
     /// Duet 风格 token（27.8.28 开屏引导，全面运用）：

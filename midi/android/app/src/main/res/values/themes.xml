@@ -4,9 +4,9 @@
          手动切换深浅时 Compose 会同步系统栏图标明暗（AppTheme SideEffect），
          真正避让靠 WindowInsets padding，这里只保证启动/系统栏不糊色。 -->
     <style name="Theme.MidiPlayer" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#EDF1F5</item>
-        <item name="android:statusBarColor">#EDF1F5</item>
-        <item name="android:navigationBarColor">#EDF1F5</item>
+        <item name="android:windowBackground">#FAF9F5</item>
+        <item name="android:statusBarColor">#FAF9F5</item>
+        <item name="android:navigationBarColor">#FAF9F5</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>

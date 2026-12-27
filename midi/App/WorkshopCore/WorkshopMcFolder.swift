@@ -3848,7 +3848,7 @@ enum WCMcFolder {
         // 行数 <=2000（functionCommandLimit 10000
         // 的安全余量，单文件整曲会截断丢音）。
         var bucketRanges: [(lo: Int, hi: Int)] = []
-        let dispatchPattern = "\\(clock)=(\\d+)\\.\\.(\\d+)"
+        let dispatchPattern = "\(clock)=(\\d+)\\.\\.(\\d+)"
         for line in schedLines
         where line.contains(" function \(base)_b") {
             guard let regex = try? NSRegularExpression(
@@ -3864,7 +3864,7 @@ enum WCMcFolder {
                   let lo = Int(line[loRange]),
                   let hi = Int(line[hiRange])
             else {
-                add("sched dispatch 范围无法解析："
+                add("导出自检没过：调度范围读不出来（内部错误，请重试或换个函数名）："
                     + String(line.prefix(80)))
                 continue
             }
@@ -3872,7 +3872,7 @@ enum WCMcFolder {
         }
         let bucketCount = bucketRanges.count
         if bucketCount == 0 {
-            add("sched 无桶 dispatch")
+            add("导出自检没过：没有生成调度桶（内部错误）")
             return problems
         }
         for (bucket, range) in bucketRanges.enumerated() {

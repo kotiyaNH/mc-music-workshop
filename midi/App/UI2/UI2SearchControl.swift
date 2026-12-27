@@ -158,7 +158,7 @@ struct UI2SearchSoundView: View {
             // 玻璃胶囊分段 + 右圆钮，无整宽实底、
             // 无分割线；搜索框与筛选胶囊同为悬浮
             // 玻璃，内容从栏下色雾里透出。
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 // 单层 HStack（同曲库顶栏根治）：
                 // 旧 ZStack 整宽 HStack+Spacer 压在
                 // 分段上层盖住点按；两侧圆钮等宽
@@ -172,16 +172,14 @@ struct UI2SearchSoundView: View {
                             (Segment.search, "曲库搜索"),
                             (Segment.soundFonts, "音色库")],
                         selection: $segment,
-                        segmentWidth: 100,
-                        fontSize: 17,
+                        segmentWidth: 92,
+                        fontSize: 15,
                         landscape: isLandscape)
                     Spacer(minLength: 0)
                         .allowsHitTesting(false)
                     sortCircle
                 }
-                .frame(height: DesignTokens.scaled(
-                    DesignTokens.capsulePrimaryHeight,
-                    landscape: isLandscape))
+                .frame(height: isLandscape ? 40 : 44)
                 if segment == .search {
                     searchField
                         .transition(.gradientBlurPop)
@@ -189,6 +187,16 @@ struct UI2SearchSoundView: View {
                         .transition(.gradientBlurPop)
                 }
             }
+            .padding(8)
+            .background(DesignTokens.warmCard,
+                        in: RoundedRectangle(
+                            cornerRadius: DesignTokens.cardRadius,
+                            style: .continuous))
+            .overlay(RoundedRectangle(
+                cornerRadius: DesignTokens.cardRadius,
+                style: .continuous)
+                .stroke(DesignTokens.glassStroke,
+                        lineWidth: DesignTokens.glassStrokeWidth))
             .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, 8)
             .padding(.horizontal, DesignTokens.margin)
@@ -313,11 +321,10 @@ struct UI2SearchSoundView: View {
         }
         // 内距 16；高与顶栏胶囊同档 56（横48），
         // 不再一大一小（27.8.19）
-        .padding(.horizontal, 16)
-        .frame(minHeight: DesignTokens.scaled(
-            DesignTokens.barHeight,
-            landscape: isLandscape))
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .padding(.horizontal, 14)
+        .frame(minHeight: isLandscape ? 38 : 42)
+        .background(DesignTokens.canvas.opacity(0.65),
+                    in: Capsule())
     }
 
     /// 左圆钮：多选开关（音色段隐藏占位保
@@ -382,8 +389,8 @@ struct UI2SearchSoundView: View {
             selection: Binding(
                 get: { filterKind },
                 set: { filterRaw = $0.rawValue }),
-            segmentWidth: 66,
-            fontSize: 17,
+            segmentWidth: 62,
+            fontSize: 15,
             landscape: isLandscape)
     }
 
@@ -1139,14 +1146,26 @@ struct UI2ControlView: View {
                         recentThumb(row.track, title: row.title)
                     }
                 }
-                // 竖屏出血到屏边：首尾缩略图与页边距
-                // 对齐，渐变模糊落在屏边而非边距内切断
-                .padding(.horizontal,
-                         isLandscape ? 0 : DesignTokens.margin)
+                // 首尾边距：不贴边裁切（kotiya 截图）
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
             }
-            .padding(.horizontal,
-                     isLandscape ? 0 : -DesignTokens.margin)
-            .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
+            .overlay(alignment: .leading) {
+                LinearGradient(
+                    colors: [DesignTokens.canvas,
+                             DesignTokens.canvas.opacity(0)],
+                    startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 28)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(
+                    colors: [DesignTokens.canvas.opacity(0),
+                             DesignTokens.canvas],
+                    startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 28)
+                    .allowsHitTesting(false)
+            }
             .scrollIndicators(.hidden)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,

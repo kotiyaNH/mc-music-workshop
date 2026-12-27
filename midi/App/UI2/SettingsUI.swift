@@ -564,10 +564,15 @@ struct UI2SettingsSheet: View {
     ) -> some View {
         VStack(alignment: .leading,
                spacing: isLandscape ? 7 : 10) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(color)
-                .tracking(1)
+            // 标题深字、图标橙点缀，删彩虹分组色
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .foregroundStyle(DesignTokens.duetOrange)
+                Text(title)
+                    .foregroundStyle(DesignTokens.ink)
+            }
+            .font(.system(size: 13, weight: .bold))
+            .tracking(1)
             VStack(alignment: .leading,
                    spacing: isLandscape ? 10 : 14) {
                 content()

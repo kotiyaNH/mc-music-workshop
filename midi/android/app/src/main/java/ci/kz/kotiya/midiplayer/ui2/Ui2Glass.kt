@@ -71,10 +71,10 @@ import android.os.SystemClock
 internal const val Ui2BlurPercent = 25f
 
 /**
- * 深色卡（如工坊深棕步骤卡）内强制浅字标记：浅色模式
- * Win.TextMain/TextDim 是深字，压深棕卡不可读。步骤卡
- * 内容用 [Ui2OnDarkCard] 包一层，开关/滑杆/分区标题
- * 据此改白字（深色模式本就浅字，结果一致）。
+ * 深色卡（工坊深色暖黑步骤卡）内强制浅字标记：步骤卡
+ * 浅色模式是浅暖卡（F3EDE3 系）+ 深字、深色模式才是
+ * 深棕卡 + 白字，故只在深色时提供 true，浅色走
+ * Win.TextMain/TextDim 深字。开关/滑杆/分区标题据此切换。
  */
 internal val LocalUi2OnDarkCard =
     androidx.compose.runtime.compositionLocalOf { false }
@@ -82,7 +82,7 @@ internal val LocalUi2OnDarkCard =
 @Composable
 internal fun Ui2OnDarkCard(content: @Composable () -> Unit) {
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalUi2OnDarkCard provides true,
+        LocalUi2OnDarkCard provides Win.isDark,
     ) { content() }
 }
 
@@ -144,7 +144,7 @@ internal fun rememberPressScale(
     val scale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
         if (DesktopStore.config.elegantMotion) {
-            spring(dampingRatio = 0.6f, stiffness = 600f)
+            spring(dampingRatio = 0.82f, stiffness = 700f)
         } else {
             snap()
         },
@@ -174,17 +174,21 @@ internal fun Ui2Card(
         // 旧版渐变层 fillMaxWidth 使卡恒满宽，内层照此保宽，
         // 渐变才横贯整卡不随内容收缩
         Box(Modifier.fillMaxWidth()) {
-            Box(
-                Modifier.fillMaxWidth().height(46.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent,
+            // 顶部高光渐变只深色：浅色实卡（F3EDE3 系）
+            // 叠白渐变会洗成灰褐，浅色删渐变保实色。
+            if (Win.isDark) {
+                Box(
+                    Modifier.fillMaxWidth().height(46.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.10f),
+                                    Color.Transparent,
+                                ),
                             ),
                         ),
-                    ),
-            )
+                )
+            }
             Column(
                 Modifier.fillMaxWidth()
                     .padding(ShellTokens.CardPadding),
@@ -411,15 +415,22 @@ internal fun Ui2SliderRow(
 /** 全 UI2 展开/收起同一规格：从触发处长出、收回原处，
  *  不再各面板自定裸时长。进 260 / 出 200，淡入略快于高度。 */
 internal object Ui2Motion {
-    val Expand = tween<androidx.compose.ui.unit.IntSize>(
-        260, easing = FastOutSlowInEasing,
+    // 弹簧曲线（可打断且速度连续）：展开 stiffness 380
+    // damping 0.9 约 280ms 到位微过冲；收起 520/0.95
+    // 约 200ms。旧 tween 中途反向速度突变、显僵。
+    val Expand = spring<androidx.compose.ui.unit.IntSize>(
+        dampingRatio = 0.9f, stiffness = 380f,
     )
-    val Shrink = tween<androidx.compose.ui.unit.IntSize>(
-        200, easing = FastOutSlowInEasing,
+    val Shrink = spring<androidx.compose.ui.unit.IntSize>(
+        dampingRatio = 0.95f, stiffness = 520f,
     )
-    val FadeIn = tween<Float>(200)
-    val FadeOut = tween<Float>(150)
-    const val EnterMs = 260
+    val FadeIn = spring<Float>(
+        dampingRatio = 1f, stiffness = 380f,
+    )
+    val FadeOut = spring<Float>(
+        dampingRatio = 1f, stiffness = 520f,
+    )
+    const val EnterMs = 280
     const val ExitMs = 200
 }
 
@@ -502,19 +513,23 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
                 },
             shape = Ui2.InnerRadius,
             color = if (isError) {
-                Color(0xFF5B1F2A).copy(alpha = 0.92f)
+                if (Win.isDark) {
+                    Color(0xFF5B1F2A).copy(alpha = 0.92f)
+                } else {
+                    Color(0xFFF6E3DE).copy(alpha = 0.96f)
+                }
             } else {
                 Ui2.CardFillSoft
             },
             contentColor = if (isError) {
-                Color(0xFFF2A9B8)
+                Win.Danger
             } else {
                 Win.TextMain
             },
         ) {
             Text(
                 text,
-                color = if (isError) Color(0xFFF2A9B8) else Win.TextMain,
+                color = if (isError) Win.Danger else Win.TextMain,
                 fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth()
                     .padding(

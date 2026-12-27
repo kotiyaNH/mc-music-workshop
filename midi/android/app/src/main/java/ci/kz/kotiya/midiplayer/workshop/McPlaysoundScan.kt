@@ -3033,8 +3033,27 @@ object McPlaysoundScan {
             it.contains("function ${base}_b")
         }
         require(dispatch == expectedBuckets) {
-            "行为包自检失败：桶 dispatch " +
-                "$dispatch != $expectedBuckets"
+            "导出自检没过：调度桶数不对（内部错误）"
+        }
+        // 调度范围真解析（同 iOS，防正则写错恒失败）
+        val clockObj = "mcw_" + shortHash(base)
+        val rangeRe = Regex(
+            Regex.escape(clockObj) + "=(\\d+)\\.\\.(\\d+)",
+        )
+        var expectLo = 0
+        for (line in schedText.lines()) {
+            if (!line.contains("function ${base}_b")) continue
+            val m = rangeRe.find(line)
+            require(m != null) {
+                "导出自检没过：调度范围读不出来" +
+                    "（内部错误，请重试或换个函数名）"
+            }
+            val lo = m!!.groupValues[1].toInt()
+            val hi = m.groupValues[2].toInt()
+            require(lo == expectLo && hi >= lo) {
+                "导出自检没过：调度范围不连续（内部错误）"
+            }
+            expectLo = hi + 1
         }
         val hash = shortHash(base)
         val playing = "mcw_${hash}p"

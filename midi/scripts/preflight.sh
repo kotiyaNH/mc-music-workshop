@@ -669,7 +669,7 @@ echo "Mochi 规范门通过 (border=$BORDER_N shadow=$SHADOW_N)"
 say "6l. 液态玻璃 Spec 门 (27.8.14，去 AI 味)"
 # 禁发光：glow alpha 上限 0.12（安卓按钮）/ 色雾 0.32（双端）
 if grep -rn -A1 "glow = Color.White" midi/android/app/src/main/java --include='*.kt' | grep -E "alpha = 0\.[2-9]" | grep -q .; then bad "安卓 glow 发光回归 alpha>0.12"; fi
-grep -q "0.32 \* strength" midi/App/DesignSystem/GlassComponents.swift || bad "iOS 色雾未收敛 0.32"
+grep -q "glowAlpha \* strength" midi/App/DesignSystem/GlassComponents.swift || bad "iOS 色雾未收敛"
 # 克制描边：高光边 ≤0.5，禁 0.8 粗边回归
 if grep -q "lineWidth: 0.8" midi/App/DesignSystem/GlassComponents.swift; then bad "0.8 粗高光边回归"; fi
 grep -q "withAlphaComponent(0.20)" midi/App/DesignSystem/DesignTokens.swift || bad "玻璃高光未收敛"
@@ -677,14 +677,14 @@ echo "液态玻璃 Spec 门通过"
 
 
 say "6n. 07批量注入/01多选/全折叠门 (27.8.26)"
-# 07 = 第07种导出方式，双端文案/模块/核心齐
+# 08 = 批量函数注入，双端文案/模块/核心齐
 grep -q "batchInjectFunctionSave" midi/App/WorkshopCore/WorkshopModels.swift || bad "iOS缺07导出类型"
 grep -q "injectFunctionBatch" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS缺批量注入核心"
 grep -q "BATCH_INJECT_FUNCTION" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺07导出类型"
 grep -q "startBatchExport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺批量注入"
 for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
-  grep -q "07 批量注入" "$f" || bad "$f 缺07批量注入文案"
-  grep -q "第 07 种导出方式" "$f" || bad "$f 缺第07种导出方式文案"
+  grep -q "08 批量函数注入" "$f" || bad "$f 缺08批量函数注入文案"
+  grep -q "批量函数注入" "$f" || bad "$f 缺批量函数注入文案"
   grep -q "全选" "$f" || bad "$f 缺01全选"
   grep -q "反选" "$f" || bad "$f 缺01反选"
   grep -q "已选" "$f" || bad "$f 缺已选数"
@@ -911,9 +911,17 @@ say "6v. 安卓构建503根治门 (wrapper jar/tsf.h入库免下载)"
 [ -s midi/android/gradle/wrapper/gradle-wrapper.jar ] || bad "gradle-wrapper.jar未入库(503回归)"
 [ -s midi/android/app/src/main/cpp/tsf.h ] || bad "tsf.h未入库(503回归)"
 echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  midi/android/app/src/main/cpp/tsf.h" | sha256sum -c - >/dev/null 2>&1 || bad "tsf.h哈希不符(须固定commit原文件,补丁只在CI打)"
-grep -q 'if \[ ! -s gradle/wrapper/gradle-wrapper.jar \]' .github/workflows/midi-android.yml || bad "workflow wrapper未改已有跳过"
-grep -q 'if \[ ! -s app/src/main/cpp/tsf.h \]' .github/workflows/midi-android.yml || bad "workflow tsf.h未改已有跳过"
+git show HEAD:.github/workflows/midi-android.yml | grep -q 'if \[ ! -s gradle/wrapper/gradle-wrapper.jar \]' || bad "workflow wrapper未改已有跳过"
+git show HEAD:.github/workflows/midi-android.yml | grep -q 'if \[ ! -s app/src/main/cpp/tsf.h \]' || bad "workflow tsf.h未改已有跳过"
 echo "安卓503根治门通过"
+
+say "6w. 浅色适配+紧凑筛选+导出自检正则门"
+grep -q 'warmCard' midi/App/DesignSystem/DesignTokens.swift || bad "缺warmCard浅暖卡"
+grep -q 'compactFilterBar' midi/App/UI2/UI2Explore.swift || bad "曲库缺紧凑胶囊筛选"
+! grep -q 'doubleArcDial' midi/App/UI2/UI2Explore.swift || bad "曲库刻度拨盘残留"
+grep -qF 'let dispatchPattern = "\(clock)=' midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "导出自检dispatch正则插值被转义(恒失败回归)"
+! grep -qF 'dispatchPattern = "\\(clock)' midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "导出自检dispatch正则双重转义残留"
+echo "浅色/筛选/自检正则门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

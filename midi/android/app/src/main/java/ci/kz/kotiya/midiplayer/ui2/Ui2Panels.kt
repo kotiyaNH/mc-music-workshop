@@ -219,14 +219,14 @@ private fun Ui2ToolButton(
     }
     val container = when {
         accent && Win.isDark -> Color.White
-        accent -> Color(0xFF101418)
+        accent -> Color(0xFF2D2520)
         selected -> MochiDefaults.selectedIndicator()
         else -> Ui2.CardFillSoft
     }
     // accent 底深色白/浅色近黑，字必须反色配对：
     // Win.OnAccent 恒白会白字白底（深色播放键不可见）
     val emphasizedContent = when {
-        accent && Win.isDark -> Color(0xFF101418)
+        accent && Win.isDark -> Color(0xFF2D2520)
         accent -> Color.White
         else -> MochiDefaults.selectedContent(false)
     }
@@ -1356,7 +1356,8 @@ private fun DawFrame(
                                             (1f - frac) *
                                             (rowHpx - 6.dp.toPx())
                                         drawLine(
-                                            Color.White.copy(alpha = 0.07f),
+                                            // 八度线：浅色白线不可见，走墨色
+                                            Win.TextMain.copy(alpha = 0.10f),
                                             Offset(0f, y),
                                             Offset(size.width, y),
                                             strokeWidth = 1f,
@@ -1527,7 +1528,8 @@ private fun DawFrame(
                                 )
                                 if (sounding) {
                                     drawRoundRect(
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        // 发声描边：深色近白、浅色深墨
+                                        color = Win.TextMain.copy(alpha = 0.85f),
                                         topLeft = Offset(x, y),
                                         size = Size(w, noteH),
                                         cornerRadius = CornerRadius(2.5f, 2.5f),
@@ -1828,9 +1830,9 @@ internal fun Ui2ScorePanel(
             modifier = mod,
             shape = Ui2CardShape,
             color = if (Win.isDark) {
-                Color(0xFF101820).copy(alpha = 0.96f)
+                Color(0xFF241D18).copy(alpha = 0.96f)
             } else {
-                Color.White.copy(alpha = 0.96f)
+                Color(0xFFFFFCF7).copy(alpha = 0.96f)
             },
             contentColor = Win.TextMain,
         ) {
@@ -1869,7 +1871,7 @@ internal fun Ui2ScorePanel(
             } else if (scoreError != null) {
                 Text(
                     scoreError.orEmpty(),
-                    color = Color(0xFFF87171),
+                    color = Win.Danger,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(24.dp),
                 )

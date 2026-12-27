@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
@@ -1129,9 +1128,9 @@ fun StartMenu(
                         MochiAvatar(
                             initials = "K",
                             size = 36.dp,
-                            background = Brush.verticalGradient(
-                                listOf(Color(0xFF8A4B2A), Color(0xFF2F6F73)),
-                            ),
+                            // 头像实色陶土橙，不做棕青渐变
+                            background = androidx.compose.ui.graphics
+                                .SolidColor(Color(0xFFD97757)),
                         )
                         Text(
                             "kotiya",

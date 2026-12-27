@@ -746,8 +746,8 @@ private struct McSimulator3DContent: View {
         .frame(height: full ? nil : 280)
         .background(pal.isDark ? Color(white: 0.06)
                         : Color(white: 0.95),
-                    in: RoundedRectangle(cornerRadius: 14))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var hud: some View {
@@ -867,7 +867,7 @@ private struct McSimulator3DContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(pal.panelAlt,
-                    in: RoundedRectangle(cornerRadius: 14))
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: 画布（投影/裁剪/拣选手势）

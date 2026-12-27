@@ -338,7 +338,10 @@ private fun winMaterialScheme(dark: Boolean): ColorScheme {
 }
 
 /** 保存选择器待落盘请求：源文件 + 建议名 + 记录类型。 */
-private data class PendingSave(val source: File, val name: String, val kind: String)
+private data class PendingSave(
+    val source: File, val name: String, val kind: String,
+    val detail: String = "",
+)
 
 private fun sanitizeExportName(raw: String, fallback: String): String {
     val base = raw.substringAfterLast('/').substringAfterLast('\\')
@@ -693,9 +696,15 @@ private fun McApp(
         }
     }
 
-    fun requestSave(source: File, name: String, kind: String) {
+    fun requestSave(
+        source: File, name: String, kind: String,
+        detail: String = "",
+    ) {
         pendingSave?.source?.delete()
-        pendingSave = PendingSave(source, sanitizeExportName(name, "导出文件"), kind)
+        pendingSave = PendingSave(
+            source, sanitizeExportName(name, "导出文件"),
+            kind, detail,
+        )
         pickerMode = PickerMode.SAVE
     }
 
@@ -1333,8 +1342,11 @@ private fun McApp(
                                 pickerForArchive = true
                                 pickerMode = PickerMode.WORKSHOP_SAVE
                             },
-                            onExport = { file, name ->
-                                requestSave(file, name, "MC 工坊")
+                            onExport = { file, name, detail ->
+                                requestSave(
+                                    file, name, "MC 工坊",
+                                    detail,
+                                )
                             },
                         )
                     },
@@ -1523,7 +1535,9 @@ private fun McApp(
                                     }
                                     request.source.delete()
                                     ExportHistoryStore.record(
-                                        context, request.kind, target.name,
+                                        context, request.kind,
+                                        target.name,
+                                        request.detail,
                                     )
                                     toast.show(title = "已导出：${target.name}")
                                 } catch (e: CancellationException) {

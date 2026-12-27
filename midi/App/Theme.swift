@@ -201,7 +201,7 @@ struct Palette {
         (isDark ? hex(0x26304A) : hex(0xF7F0E1)).opacity(0.42)
     }
     var desktopBottom: Color {
-        (isDark ? hex(0x0B101E) : hex(0xDCE3F2)).opacity(0.60)
+        (isDark ? hex(0x0B101E) : hex(0xF3EDE3)).opacity(0.60)
     }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
@@ -267,26 +267,26 @@ struct Palette {
                                  : Color.white.opacity(0.76) }
     // 外壳面不透明：菜单栏/任务栏外框/0% 模糊档实底，
     // 不盖窗口玻璃（在窗外）。
-    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xF7F7F7) }
-    var windowBG: Color { isDark ? hex(0x101010) : hex(0xFFFFFF) }
+    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xFAF9F5) }
+    var windowBG: Color { isDark ? hex(0x101010) : hex(0xFAF9F5) }
     // 窗内面半透明（26.4.6）：旧版全不透明铺满内容区，把窗口
     // material 玻璃盖死。panel/header/lane 降到 0.5–0.65，
     // 模糊与壁纸透得出来，文字对比仍由窗底+面双层保证。
     var panel: Color { isDark ? Color.white.opacity(0.08)
-                              : Color.white.opacity(0.32) }
+                              : hex(0xF3EDE3).opacity(0.72) }
     var panelAlt: Color { isDark ? Color.white.opacity(0.13)
-                                 : Color.white.opacity(0.45) }
+                                 : hex(0xEFE5D6).opacity(0.80) }
     var titleFocused: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
-                                     : hex(0xECECEC).opacity(0.65) }
+                                     : hex(0xEFE5D6).opacity(0.65) }
     var titleUnfocused: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
-                                       : hex(0xF2F2F2).opacity(0.50) }
+                                       : hex(0xF3EDE3).opacity(0.50) }
     var headerBG: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
-                                 : hex(0xF7F7F7).opacity(0.50) }
+                                 : hex(0xFAF9F5).opacity(0.50) }
 
     // 文字
-    var text: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
-    var secondary: Color { isDark ? hex(0xB8B8B8) : hex(0x4D4D4D) }
-    var faint: Color { isDark ? hex(0x8E8E8E) : hex(0x6E6E6E) }
+    var text: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
+    var secondary: Color { isDark ? hex(0xBEB2A6) : hex(0x6E6258) }
+    var faint: Color { isDark ? hex(0x9A8D80) : hex(0x7A6E62) }
     var border: Color { isDark ? Color.white.opacity(0.14)
                                : Color.black.opacity(0.16) }
     var borderStrong: Color { isDark ? Color.white.opacity(0.28)
@@ -295,7 +295,7 @@ struct Palette {
     // 强调 / 状态：accent 中性化（深色近白 / 浅色近黑），
     // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
     // 独奏/循环/AB 激活态同为白底黑字（浅色反转）。
-    var accent: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var accent: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
     /// 唯一彩色点缀：只给状态点/已覆盖标记/成功与进度，
     /// 绝不做绿框/光晕/大面积填充（26.4.0 选中底改浅灰）。
     var green: Color { isDark ? hex(0x3DDC84) : hex(0x177A44) } // 浅色旧 1E9E57 白底 3.45:1 小字不达标
@@ -327,9 +327,9 @@ struct Palette {
 
     // 编辑区
     var laneBG: Color { isDark ? hex(0x0A0A0A).opacity(0.55)
-                               : Color.white.opacity(0.55) }
+                               : hex(0xFAF9F5).opacity(0.55) }
     var laneAlt: Color { isDark ? hex(0x141414).opacity(0.50)
-                                : hex(0xF2F2F2).opacity(0.50) }
+                                : hex(0xF3EDE3).opacity(0.50) }
     var grid: Color { isDark ? Color.white.opacity(0.10)
                              : Color.black.opacity(0.12) }
     var gridBar: Color { isDark ? Color.white.opacity(0.30)
@@ -345,19 +345,19 @@ struct Palette {
     var keyLabel: Color { hex(0x666666) }
 
     // LCD 走带屏（黑白灰：深色纯黑底近白字 / 浅色灰底近黑字）
-    var displayBG: Color { isDark ? hex(0x000000) : hex(0xECECEC) }
-    var displayText: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
+    var displayBG: Color { isDark ? hex(0x000000) : hex(0xF3EDE3) }
+    var displayText: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
     var displayDim: Color { isDark ? hex(0x8E8E8E) : hex(0x6E6E6E) }
 
     // 电平表（灰阶，顶部过载红保留）
-    var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xECECEC) }
+    var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xF3EDE3) }
     var meterGreen: Color { isDark ? hex(0xB8B8B8) : hex(0x4D4D4D) }
     var meterYellow: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
     var meterRed: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
-    var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD9D9D9) }
+    var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD8CBBB) }
     var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0xFFFFFF) }
 
-    var staffBG: Color { isDark ? hex(0x141414).opacity(0.65) : Color.white.opacity(0.65) }
+    var staffBG: Color { isDark ? hex(0x141414).opacity(0.65) : hex(0xFAF9F5).opacity(0.65) }
 
     private func hex(_ value: Int) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255,

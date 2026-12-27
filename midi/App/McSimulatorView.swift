@@ -449,9 +449,17 @@ struct McSimulatorModule: View {
             let cy = Double(sim.sizeY) / 2
             let extent = max(4.0, Double(max(sim.sizeX,
                                              max(sim.sizeY, sim.sizeZ))))
-            let scale = min(size.width, size.height) / extent * 0.92 * zoom
             let cosY = cos(yaw), sinY = sin(yaw)
             let cosP = cos(pitch), sinP = sin(pitch)
+            // 相机适配完整塔：按投影宽高 fit，
+            // 高塔不裁顶底、不上下两片漂浮
+            let horiz = hypot(Double(sim.sizeX),
+                              Double(sim.sizeZ))
+            let vertExtent = Double(sim.sizeY) * cosP
+                + horiz * 0.5 * sinP + 2
+            let scale = min(size.width / max(horiz, 4),
+                            size.height / max(vertExtent, 4))
+                * 0.92 * zoom
             // 真针孔式透视：相机距塔心 camDist，persp =
             // camDist/(camDist+depth)。旧版 1/(1+depth*0.012)
             // 在 depth≤-83（塔任一维≳167 格）分母过零，
@@ -538,10 +546,10 @@ struct McSimulatorModule: View {
             }
             // ceil 真封顶：表面块超 2200 时按表面序号抽稀。
             let drawStride = max(
-                1, (surfaceBlocks.count + 2199) / 2200)
+                1, (surfaceBlocks.count + 7999) / 8000)
             var drawnBlocks: [WCPreviewBlock] = []
             drawnBlocks.reserveCapacity(
-                min(surfaceBlocks.count, 2201))
+                min(surfaceBlocks.count, 8001))
             for (order, block) in surfaceBlocks.enumerated()
             where order % drawStride == 0
                 || block.index == activeIndex {
@@ -685,7 +693,13 @@ struct McSimulatorModule: View {
         .frame(height: full ? nil : 240)
         .background(pal.isDark ? Color(white: 0.06)
                         : Color(white: 0.95),
-                    in: RoundedRectangle(cornerRadius: 14))
+                    in: RoundedRectangle(
+                        cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(
+            cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: 18, style: .continuous)
+            .stroke(pal.border, lineWidth: 0.5))
         .gesture(
             DragGesture()
                 .updating($dragOffset) { value, state, _ in

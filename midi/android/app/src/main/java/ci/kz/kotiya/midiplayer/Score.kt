@@ -1288,10 +1288,11 @@ object ScoreRenderer {
         )
 
         val g = layout.gap
-        val noteColor = if (dark) Color.rgb(242, 242, 245) else Color.rgb(18, 18, 20)
-        val staffColor = if (dark) Color.argb(179, 140, 140, 140) else Color.argb(200, 70, 70, 78)
-        val dimColor = if (dark) Color.rgb(184, 184, 184) else Color.rgb(90, 90, 98)
-        val accentColor = if (dark) Color.rgb(143, 203, 155) else Color.rgb(0, 103, 192)
+        // 暖墨谱面 + 陶土橙当前音（原蓝/绿与暖色主题割裂）
+        val noteColor = if (dark) Color.rgb(245, 240, 233) else Color.rgb(45, 37, 32)
+        val staffColor = if (dark) Color.argb(179, 190, 178, 166) else Color.argb(200, 110, 98, 88)
+        val dimColor = if (dark) Color.rgb(190, 178, 166) else Color.rgb(110, 98, 88)
+        val accentColor = if (dark) Color.rgb(217, 119, 87) else Color.rgb(180, 74, 36)
 
         drawStaffLines(canvas, staffColor)
         drawBarLines(canvas, parsed, viewStart, windowSeconds, staffColor, dimColor, finalBar)

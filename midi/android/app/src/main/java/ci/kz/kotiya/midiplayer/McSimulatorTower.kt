@@ -15,7 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -157,6 +159,47 @@ internal fun SimTower3D(
         }
         out
     }
+    // 体素聚合（抽稀不分层）：表面块超预算时按 3D 空间格
+    // 合并成连续大块平铺塔面，旧版按链序等距抽点会让
+    // 顶/底层全表面块占满预算、中间层只剩周长被抽空，
+    // 塔呈上下两片漂浮。聚合后相邻格无缝、轮廓连续。
+    val renderCells = remember(sim, surfaceIdx) {
+        if (surfaceIdx.size <= SIM_MAX_SURFACE_CUBES) {
+            null
+        } else {
+            val k = kotlin.math.ceil(
+                kotlin.math.sqrt(
+                    surfaceIdx.size.toDouble() /
+                        SIM_MAX_SURFACE_CUBES,
+                ),
+            ).toInt().coerceAtLeast(2)
+            val map = LinkedHashMap<Long, IntArray>()
+            // value: originX/Y/Z, chainCount, total, minTick
+            for (bi in surfaceIdx) {
+                val b = sim.blocks[bi]
+                val ox = Math.floorDiv(b.x, k) * k
+                val oy = Math.floorDiv(b.y, k) * k
+                val oz = Math.floorDiv(b.z, k) * k
+                val key = simPackCoord(ox, oy, oz)
+                val cell = map.getOrPut(key) {
+                    intArrayOf(ox, oy, oz, 0, 0, Int.MAX_VALUE)
+                }
+                if (isChain[bi]) cell[3]++
+                cell[4]++
+                if (b.tick < cell[5]) cell[5] = b.tick
+            }
+            map.values.map { c ->
+                intArrayOf(
+                    c[0], c[1], c[2],
+                    min(k, sim.sizeX - c[0]).coerceAtLeast(1),
+                    min(k, sim.sizeY - c[1]).coerceAtLeast(1),
+                    min(k, sim.sizeZ - c[2]).coerceAtLeast(1),
+                    if (c[3] * 2 >= c[4]) 1 else 0,
+                    c[5],
+                )
+            }
+        }
+    }
     Canvas(
         Modifier.fillMaxWidth().height(heightDp.dp)
             .clip(MochiRoundedRectangle(14.dp))
@@ -219,8 +262,14 @@ internal fun SimTower3D(
         }
         val bboxW = max(1f, maxPx - minPx)
         val bboxH = max(1f, maxPy - minPy)
+        // fit bounds：四边留白 >=5% 短边，整塔完整入框，
+        // 不贴圆角边裁切
+        val fitPad = max(
+            24f, min(size.width, size.height) * 0.05f,
+        )
         scale = min(
-            (size.width - 16f) / bboxW, (size.height - 16f) / bboxH,
+            (size.width - fitPad * 2) / bboxW,
+            (size.height - fitPad * 2) / bboxH,
         ) * zoom
         offX = size.width / 2f - (minPx + maxPx) / 2f * scale
         offY = size.height / 2f - (minPy + maxPy) / 2f * scale
@@ -278,18 +327,21 @@ internal fun SimTower3D(
         var skipHiddenCull = false
         fun addCube(
             x: Int, y: Int, z: Int, base: Color, stroke: Boolean,
+            sx: Int = 1, sy: Int = 1, sz: Int = 1,
         ) {
             for (c in 0 until 8) {
                 val corner = SIM_CORNERS[c]
                 projectInto(
                     proj, c * 3,
-                    x + corner[0], y + corner[1], z + corner[2],
+                    x + corner[0] * sx, y + corner[1] * sy,
+                    z + corner[2] * sz,
                 )
             }
             for (fi in 0 until 6) {
                 // 隐藏面剔除：邻格有块（或底面贴地）不画此面；
                 // 当前触发块描边面例外保可读（stroke=true）
-                if (!stroke && !skipHiddenCull) {
+                if (!stroke && !skipHiddenCull &&
+                    sx == 1 && sy == 1 && sz == 1) {
                     val d = SIM_FACE_NEIGHBOR[fi]
                     if ((d[1] == -1 && y <= 0) ||
                         occupied.binarySearch(
@@ -343,7 +395,60 @@ internal fun SimTower3D(
         }
         // 抽稀时不做隐藏面剔除，否则被抽邻块处透空挖洞
         skipHiddenCull = surfStep > 1
+        if (renderCells != null) {
+            skipHiddenCull = true
+            for (cell in renderCells) {
+                val material = if (cell[6] == 1) {
+                    SIM_CHAIN_COLOR
+                } else {
+                    SIM_CMD_COLOR
+                }
+                val age = tickFloat - cell[7]
+                val base = when {
+                    activeIndex >= 0 && age >= 0f &&
+                        age < 12f -> {
+                        val glow = (1f - age / 12f) * 0.75f
+                        Color(
+                            material.red + (SIM_GLOW_COLOR.red -
+                                material.red) * glow,
+                            material.green +
+                                (SIM_GLOW_COLOR.green -
+                                    material.green) * glow,
+                            material.blue +
+                                (SIM_GLOW_COLOR.blue -
+                                    material.blue) * glow,
+                        )
+                    }
+                    cell[7] <= tickFloat && activeIndex >= 0 -> {
+                        val grey = (material.red +
+                            material.green + material.blue) / 3f
+                        Color(
+                            (material.red * 0.45f +
+                                grey * 0.55f) * 0.62f,
+                            (material.green * 0.45f +
+                                grey * 0.55f) * 0.62f,
+                            (material.blue * 0.45f +
+                                grey * 0.55f) * 0.62f,
+                        )
+                    }
+                    else -> material
+                }
+                addCube(
+                    cell[0], cell[1], cell[2], base, false,
+                    cell[3], cell[4], cell[5],
+                )
+            }
+            // 当前触发块恒画原尺寸描边，不被聚合吞掉
+            sim.blocks.getOrNull(activeIndex)?.let { b ->
+                if (b.index == activeIndex) {
+                    addCube(
+                        b.x, b.y, b.z, SIM_GLOW_COLOR, true,
+                    )
+                }
+            }
+        }
         for ((si, bi) in surfaceIdx.withIndex()) {
+            if (renderCells != null) break
             val block = sim.blocks[bi]
             if (surfStep > 1 && si % surfStep != 0 &&
                 block.index != activeIndex &&
@@ -444,5 +549,15 @@ internal fun SimTower3D(
                 drawPath(facePath, SIM_BUTTON_COLOR, style = SIM_STROKE)
             }
         }
+        // 连续圆角边：与 clip 同半径描边收口
+        drawRoundRect(
+            color = Color.Black.copy(
+                alpha = if (dark) 0.35f else 0.14f,
+            ),
+            topLeft = Offset(1f, 1f),
+            size = Size(size.width - 2f, size.height - 2f),
+            cornerRadius = CornerRadius(14.dp.toPx()),
+            style = Stroke(width = 1.5f),
+        )
     }
 }

@@ -61,6 +61,8 @@ data class ExportRecordData(
     val kind: String,
     val fileName: String,
     val timeMs: Long,
+    /** 形式/位置/加解密摘要（旧记录为空，向后兼容）。 */
+    val detail: String = "",
 )
 
 /**
@@ -81,10 +83,14 @@ object ExportHistoryStore {
         context: Context,
         kind: String,
         fileName: String,
+        detail: String = "",
     ): List<ExportRecordData> {
         val prefs = midiPrefs(context)
         val updated = (listOf(
-            ExportRecordData(kind, fileName, System.currentTimeMillis()),
+            ExportRecordData(
+                kind, fileName,
+                System.currentTimeMillis(), detail,
+            ),
         ) + loadLocked(prefs)).take(MAX_RECORDS)
         saveLocked(prefs, updated)
         return updated
@@ -116,6 +122,8 @@ object ExportHistoryStore {
                     kind = obj?.optString("kind", "导出") ?: "导出",
                     fileName = obj?.optString("name", "") ?: "",
                     timeMs = obj?.optLong("time", 0L) ?: 0L,
+                    detail = obj?.optString("detail", "")
+                        ?: "",
                 )
             }.filter { it.fileName.isNotBlank() }
         } catch (_: Exception) {
@@ -136,7 +144,8 @@ object ExportHistoryStore {
                 JSONObject()
                     .put("kind", record.kind)
                     .put("name", record.fileName)
-                    .put("time", record.timeMs),
+                    .put("time", record.timeMs)
+                    .put("detail", record.detail),
             )
         }
         prefs.edit().putString(KEY, array.toString()).commit()

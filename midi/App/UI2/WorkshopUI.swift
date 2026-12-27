@@ -175,10 +175,15 @@ struct WCExportDoneCard: Equatable {
     var growthBytes: Int?
     var byteCount: Int?
     var noteCount: Int?
+    /// 导出形式（实际形式）/ 导出位置（塔坐标+
+    /// 占地，无塔如实）/ 加解密实况
+    var formLabel: String = ""
+    var locationText: String = ""
+    var cryptoText: String = ""
 }
 
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
-    case song, syntax, voices, layout, simulator, export, batch
+    case song, syntax, voices, layout, simulator, functionInject, export, batch
     var id: String { rawValue }
     var number: String {
         switch self {
@@ -187,8 +192,9 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .voices: return "03"
         case .layout: return "04"
         case .simulator: return "05"
-        case .export: return "06"
-        case .batch: return "07"
+        case .functionInject: return "06"
+        case .export: return "07"
+        case .batch: return "08"
         }
     }
     var title: String {
@@ -198,8 +204,9 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .voices: return "声部"
         case .layout: return "布局占地"
         case .simulator: return "模拟器"
-        case .export: return "注入 / 导出"
-        case .batch: return "批量注入"
+        case .functionInject: return "函数注入"
+        case .export: return "导出其它格式"
+        case .batch: return "批量函数注入"
         }
     }
     var icon: String {
@@ -209,6 +216,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .voices: return "slider.horizontal.3"
         case .layout: return "square.grid.3x3"
         case .simulator: return "cube.transparent"
+        case .functionInject: return "function"
         case .export: return "square.and.arrow.up"
         case .batch: return "archivebox.fill"
         }
@@ -232,9 +240,12 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .simulator:
             return [DesignTokens.themed(hex: 0x503A2C),
                         DesignTokens.themed(hex: 0x281C14)]
-        case .export:
+        case .functionInject:
             return [DesignTokens.themed(hex: 0x5A3A28),
                         DesignTokens.themed(hex: 0x2C1D13)]
+        case .export:
+            return [DesignTokens.themed(hex: 0x46362B),
+                        DesignTokens.themed(hex: 0x221A14)]
         case .batch:
             return [DesignTokens.themed(hex: 0x3E3428),
                         DesignTokens.themed(hex: 0x201913)]
@@ -261,16 +272,19 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
             return "预览的塔和导出结果一模一样，只显示表面方块；"
                 + "模拟器会一步步点亮发声，3D 里可以走进去，"
                 + "点方块看它的命令。"
+        case .functionInject:
+            return "把所选歌做成函数注入存档副本，"
+                + "进游戏输入 /function 指令名播放，"
+                + "/function 指令名_stop 停止。"
         case .export:
-            return "注入所选歌和导出行为包在页面顶部"
-                + "统一面板；这里只放所选歌的其它格式"
-                + "（世界包/结构/塔注入），曲名用顶部"
-                + "面板填的。真正保存成功才记导出记录。"
+            return "世界包/结构/塔注入等其它格式，"
+                + "与 06 函数注入分开。真正保存成功"
+                + "才记导出记录。"
         case .batch:
-            return "第 07 种导出方式：在 01 勾选多首歌，"
+            return "第 08 步：在 01 勾选多首歌，"
                 + "这里逐首改曲名和指令名、看各自文件拆分"
                 + "与总文件数，再选一个存档一次批量注入"
-                + "同一份副本。批量注入只归 07，不置顶。"
+                + "同一份副本。批量函数注入只归 08，不置顶。"
         }
     }
 }
@@ -287,6 +301,21 @@ struct UI2WorkshopView: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    /// 工坊卡内字色：浅色浅暖卡深字、深色暖黑卡白字。
+    /// 旧版卡恒深彩虹+白字，浅色下整页深卡割裂
+    /// （kotiya 真机截图），卡面与内层同源切换。
+    private var onCard: Color {
+        colorScheme == .light ? DesignTokens.ink : .white
+    }
+    private func onCard(_ alpha: Double) -> Color {
+        onCard.opacity(alpha)
+    }
+    /// 卡内面板/描边填充：深卡白透、浅卡墨透。
+    private func onCardFill(_ alpha: Double) -> Color {
+        colorScheme == .light
+            ? DesignTokens.ink.opacity(alpha * 0.55)
+            : Color.white.opacity(alpha)
+    }
     /// iPhone 横屏 .compact（高约 390pt）：流水线
     /// 改左步骤栏+右内容分栏；竖屏 .regular 恒走
     /// 原 Wallet 层叠，零变化。
@@ -323,7 +352,7 @@ struct UI2WorkshopView: View {
     @State private var helpStep: UI2WorkshopStep?
     /// 每首歌折叠管理展开态（默认展开当前歌）
     @State private var songManageExpanded = false
-    /// 01 多选勾选（供 07 批量注入）：与单选当前歌
+    /// 01 多选勾选（供 08 批量函数注入）：与单选当前歌
     /// 分开，勾选不切歌；持久化逗号分隔 id。
     @AppStorage("ui2WorkshopBatchIDs")
     private var batchIDsRaw = ""
@@ -349,6 +378,7 @@ struct UI2WorkshopView: View {
     @State private var pendingCardDurationTicks: Int?
     @State private var pendingCardOriginalBytes: Int?
     @State private var pendingCardTargetSaveName: String?
+    @State private var pendingCardIncomingEncryption: WCSaveEncryption?
     @State private var receiptCard: WCExportDoneCard?
     @State private var copiedCommand: String?
     /// 预览进度拖动中位置（松手才 seek，防 timer 抢滑杆）
@@ -375,8 +405,8 @@ struct UI2WorkshopView: View {
     private func toggleStep(_ step: UI2WorkshopStep) {
         withAnimation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
-            .spring(response: 0.42,
-                    dampingFraction: 0.86))) {
+            .spring(response: 0.38,
+                    dampingFraction: 0.78))) {
             stepRaw = expanded == step
                 ? "" : step.rawValue
         }
@@ -969,15 +999,15 @@ struct UI2WorkshopView: View {
             HStack(spacing: 8) {
                 Text("实时预览")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 Text(player.gamePreviewPreparing
                      ? "音色包准备中…"
                      : player.gamePreviewTimbreLabel)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.9),
+                    .background(onCardFill(0.9),
                                 in: Capsule())
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -986,7 +1016,7 @@ struct UI2WorkshopView: View {
                         player.stopGamePreview()
                     }
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 }
             }
             HStack(spacing: 12) {
@@ -996,9 +1026,9 @@ struct UI2WorkshopView: View {
                     Image(systemName: player.gamePreviewPlaying
                           ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .frame(width: 48, height: 48)
-                        .background(Color.white, in: Circle())
+                        .background(DesignTokens.primaryFill, in: Circle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(notes.count == 0 && !active)
@@ -1010,7 +1040,7 @@ struct UI2WorkshopView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(notes.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .lineLimit(1)
                     Slider(
                         value: Binding(
@@ -1028,19 +1058,19 @@ struct UI2WorkshopView: View {
                                 previewScrub = nil
                             }
                         })
-                    .tint(.white)
+                    .tint(onCard)
                     .disabled(!active)
                     .accessibilityLabel("实时预览进度")
                     Text(notes.rangeText)
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(onCard(0.75))
                         .lineLimit(1)
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.10),
+        .background(onCardFill(0.10),
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
@@ -1275,7 +1305,7 @@ struct UI2WorkshopView: View {
             return "生成中 \(Int(session.exportProgress * 100))%…"
         case .estimating: return "估算中…"
         case .noNotes: return "去检查声部"
-        case .ready: return "注入所选歌"
+        case .ready: return "函数注入所选歌"
         }
     }
 
@@ -1292,7 +1322,7 @@ struct UI2WorkshopView: View {
                 stepRaw = UI2WorkshopStep.song.rawValue
             }
             session.setStatus(
-                "先在 01 选一首歌，再回 06 点「注入所选歌」。",
+                "先在 01 选一首歌，再回 06 点「函数注入所选歌」。",
                 .warning)
         case .parsing:
             session.setStatus("所选歌解析中，等解析完再注入。",
@@ -1332,20 +1362,20 @@ struct UI2WorkshopView: View {
             HStack {
                 Text("生成文件拆分")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 Spacer()
                 Text("约 \(split.fileCount) 个文件")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
             }
             Text("\(split.bucketCount) 桶 · 共 \(split.totalLines.formatted()) 行"
                  + " · 单文件最多 \(split.maxBucketLines.formatted()) 行")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             HStack(spacing: 8) {
                 Text("每桶 \(session.bucketLineCap) 行")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                     .frame(width: 92, alignment: .leading)
                 Slider(
                     value: Binding(
@@ -1355,24 +1385,24 @@ struct UI2WorkshopView: View {
                                 Int($0 / 500) * 500
                         }),
                     in: 500...8000, step: 500)
-                .tint(.white)
+                .tint(onCard)
                 .accessibilityLabel("每桶行数")
                 Button("推荐") {
                     session.bucketLineCap =
                         WCMcFolder.recommendedBucketLineCap
                 }
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
             }
             Text(split.warning
                  ?? "推荐最优：文件尽量少，不卡不丢音。")
                 .font(.system(size: 12))
                 .foregroundStyle(split.warning == nil
-                    ? .white.opacity(0.75)
-                    : DesignTokens.themed(hex: 0xFFD166))
+                    ? onCard(0.75)
+                    : canvasWarning)
         }
         .padding(12)
-        .background(Color.white.opacity(0.10),
+        .background(onCardFill(0.10),
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
@@ -1382,7 +1412,7 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(panelStateSubtitle)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .multilineTextAlignment(.leading)
             if let track = effectiveTrack,
                session.song?.id == track.id {
@@ -1420,24 +1450,24 @@ struct UI2WorkshopView: View {
                     Text("将生成 \(estimate.functionEvents.formatted()) 音"
                          + " · 时长 \(WCMcFolder.mmss(estimate.functionDurationTicks))")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(onCard(0.8))
                     splitManager(estimate)
                 }
                 }
               } label: {
                 Text("管理这首歌")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
               }
-              .tint(.white)
+              .tint(onCard)
             }
             if session.isExporting {
                 ProgressView(value: session.exportProgress)
-                    .tint(.white)
+                    .tint(onCard)
                 HStack {
                     Text(session.exportStage)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(onCard(0.75))
                     Spacer()
                     Button(role: .destructive) {
                         session.cancelExport()
@@ -1445,7 +1475,7 @@ struct UI2WorkshopView: View {
                         Label("取消", systemImage: "xmark.circle")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(
-                                DesignTokens.themed(hex: 0xFF9D94))
+                                canvasError)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                 }
@@ -1463,10 +1493,10 @@ struct UI2WorkshopView: View {
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundStyle(.black)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
-                        .background(Color.white,
+                        .background(DesignTokens.primaryFill,
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
                                         style: .continuous))
@@ -1484,10 +1514,10 @@ struct UI2WorkshopView: View {
                     Text("导出行为包")
                         .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
-                        .background(Color.white.opacity(0.16),
+                        .background(onCardFill(0.16),
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
                                         style: .continuous))
@@ -1495,12 +1525,12 @@ struct UI2WorkshopView: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
-            Text("点「注入所选歌」选存档文件 → 选完自动"
+            Text("点「函数注入所选歌」选存档文件 → 选完自动"
                  + "注入生成存档副本，原存档不动。"
                  + "点「导出行为包」不选存档、不注入，"
                  + "直接生成 .mcpack。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(onCard(0.75))
                 .multilineTextAlignment(.leading)
         }
     }
@@ -1551,11 +1581,11 @@ struct UI2WorkshopView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(onCard(0.65))
                 .frame(width: 72, alignment: .leading)
             Text(value)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .multilineTextAlignment(.leading)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
@@ -1568,12 +1598,12 @@ struct UI2WorkshopView: View {
         HStack(spacing: 8) {
             Text(label)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(onCard(0.65))
                 .frame(width: 72, alignment: .leading)
             Text(command)
                 .font(.system(size: 13, weight: .semibold,
                               design: .monospaced))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .textSelection(.enabled)
                 .lineLimit(2)
             Spacer(minLength: 0)
@@ -1583,10 +1613,10 @@ struct UI2WorkshopView: View {
             } label: {
                 Text(copiedCommand == command ? "已复制" : "复制")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color.white, in: Capsule())
+                    .background(DesignTokens.primaryFill, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -1610,23 +1640,26 @@ struct UI2WorkshopView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(
-                        DesignTokens.themed(hex: 0x7EE2A8))
+                        canvasSuccess)
                 Text(card.headline)
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if stale {
                     Text("字段已改 · 需重新生成")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
-                            DesignTokens.themed(hex: 0xFF9500),
+                            canvasWarning,
                             in: Capsule())
                 }
             }
+            doneCardRow("导出形式", card.formLabel)
+            doneCardRow("导出位置", card.locationText)
+            doneCardRow("存档加解密", card.cryptoText)
             doneCardRow("方式", card.methodLabel)
             doneCardRow("来源", card.sourceLabel)
             doneCardRow("歌曲", "《\(card.title)》\(notes)"
@@ -1663,30 +1696,30 @@ struct UI2WorkshopView: View {
                      + "重新点主按钮才按新字段生成。")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(
-                        DesignTokens.themed(hex: 0xFF9500))
+                        canvasWarning)
             }
             Button(action: share) {
                 Label("分享这个文件",
                       systemImage: "square.and.arrow.up")
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(DesignTokens.primaryInk)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .background(Color.white, in: Capsule())
+                    .background(DesignTokens.primaryFill, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.10),
+        .background(onCardFill(0.10),
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
         .overlay(RoundedRectangle(
             cornerRadius: DesignTokens.smallCardRadius,
             style: .continuous)
-            .stroke(Color.white.opacity(0.18),
+            .stroke(onCardFill(0.18),
                     lineWidth: DesignTokens.glassStrokeWidth))
     }
 
@@ -1709,7 +1742,7 @@ struct UI2WorkshopView: View {
                         index, step in
                         stepCard(step)
                             .scaleEffect(step == expanded
-                                ? 1 : 0.985, anchor: .top)
+                                ? 1 : 0.97, anchor: .top)
                             .offset(y: step == expanded ? 0 : 2)
                             .padding(.bottom,
                                      step == expanded ? 16 : 0)
@@ -1721,8 +1754,8 @@ struct UI2WorkshopView: View {
                 // 其余下沉让位，内容连贯不硬切不闪。
                 .animation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
-                    .spring(response: 0.42,
-                            dampingFraction: 0.86)),
+                    .spring(response: 0.38,
+                            dampingFraction: 0.78)),
                     value: expanded)
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -1801,7 +1834,7 @@ struct UI2WorkshopView: View {
             HStack(spacing: 10) {
                 Image(systemName: step.icon)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isOpen ? .white
+                    .foregroundStyle(isOpen ? onCard
                                      : DesignTokens.ink)
                     .frame(width: 26)
                 VStack(alignment: .leading, spacing: 1) {
@@ -1811,7 +1844,7 @@ struct UI2WorkshopView: View {
                                           weight: .bold,
                                           design: .monospaced))
                             .foregroundStyle(isOpen
-                                ? .white.opacity(0.85)
+                                ? onCard(0.85)
                                 : DesignTokens.inkSecondary)
                         Text(step.title)
                             .font(DesignTokens.serifTitleFont(15))
@@ -1822,7 +1855,7 @@ struct UI2WorkshopView: View {
                     Text(stepSummary(step))
                         .font(.system(size: 11))
                         .foregroundStyle(isOpen
-                            ? .white.opacity(0.72)
+                            ? onCard(0.72)
                             : DesignTokens.inkSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1831,7 +1864,7 @@ struct UI2WorkshopView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(isOpen
-                        ? .white.opacity(0.85)
+                        ? onCard(0.85)
                         : DesignTokens.inkTertiary)
             }
             .padding(.horizontal, 14)
@@ -1853,7 +1886,7 @@ struct UI2WorkshopView: View {
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(isOpen
-                        ? Color.white.opacity(0.22)
+                        ? onCardFill(0.22)
                         : DesignTokens.glassStroke,
                         lineWidth: DesignTokens.glassStrokeWidth))
             .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
@@ -1873,7 +1906,7 @@ struct UI2WorkshopView: View {
                 HStack(spacing: 12) {
                     Image(systemName: step.icon)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
@@ -1881,29 +1914,29 @@ struct UI2WorkshopView: View {
                                 .font(.system(size: 11,
                                               weight: .bold,
                                               design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(.white)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(DesignTokens.duetOrange.opacity(isOpen ? 1 : 0.72),
                                             in: Capsule())
                             Text(step.title)
                                 .font(DesignTokens.serifTitleFont(18))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(onCard)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
                         Text(stepSummary(step))
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.72))
+                            .foregroundStyle(onCard(0.72))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
                     Spacer()
                     Image(systemName: "chevron.down")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(onCard(0.85))
                         .frame(width: 28, height: 28)
-                        .background(Color.white.opacity(0.14),
+                        .background(onCardFill(0.14),
                                     in: Circle())
                         .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
@@ -1924,7 +1957,7 @@ struct UI2WorkshopView: View {
                         } label: {
                             Image(systemName: "info.circle")
                                 .font(.system(size: 15))
-                                .foregroundStyle(.white.opacity(0.7))
+                                .foregroundStyle(onCard(0.7))
                                 .frame(width: 30, height: 24)
                                 .contentShape(Rectangle())
                                 // 视觉 30×24，命中扩到 44×44
@@ -1948,10 +1981,8 @@ struct UI2WorkshopView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            // 卡两态恒深色：白字保留。顶部加 30% 黑罩
-            // （渐变至底部 16%）：最浅琥珀卡顶白 62%
-            // 次级字由 3.3:1 提到 4.75:1，标题 >7:1；
-            // 罩更重会把彩卡压成近黑，故不用 54%。
+            // 深色暖棕卡加黑罩保白字；浅色浅暖卡
+            // 无罩无融底，深字直接读。
             RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                              style: .continuous)
                 .fill(LinearGradient(colors: cardColors(step),
@@ -1961,8 +1992,10 @@ struct UI2WorkshopView: View {
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
                     .fill(LinearGradient(
-                        colors: [.black.opacity(0.38),
-                                 .black.opacity(0.24)],
+                        colors: colorScheme == .dark
+                            ? [.black.opacity(0.38),
+                               .black.opacity(0.24)]
+                            : [.clear, .clear],
                         startPoint: .top,
                         endPoint: .bottom)))
                 .overlay {
@@ -1972,7 +2005,9 @@ struct UI2WorkshopView: View {
                             .cardBottomMeltColor,
                         glow: ambient.effectivePalette
                             .ambientGlowColor,
-                        start: 0.6, strength: 0.4)
+                        start: 0.6,
+                        strength: colorScheme == .dark
+                            ? 0.4 : 0)
                         .clipShape(RoundedRectangle(
                             cornerRadius:
                                 DesignTokens.cardRadius,
@@ -1982,31 +2017,22 @@ struct UI2WorkshopView: View {
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
                     .stroke(isOpen
-                            ? Color.white.opacity(0.22)
+                            ? onCardFill(0.22)
                             : DesignTokens.glassStroke,
                             lineWidth: DesignTokens.glassStrokeWidth))
                 .shadow(color: .black.opacity(
-                            colorScheme == .dark ? 0.32 : 0.20),
+                            colorScheme == .dark ? 0.32 : 0.08),
                         radius: 26, y: 14)
         }
     }
 
-    /// 卡色跟主题：浅色模式降饱和转深灰调，不与浅底
-    /// 割裂；两态恒深面保白字对比（罩后次级字 ≥4.5:1）。
+    /// 卡色跟主题：浅色统一浅暖卡（奶油纸上
+    /// F7F1E8→EFE5D6，深字），不再每步一深色
+    /// 彩虹；深色保留暖棕卡白字。编号橙点缀。
     private func cardColors(_ step: UI2WorkshopStep) -> [Color] {
         guard colorScheme == .light else { return step.colors }
-        let muted: [UI2WorkshopStep: (UInt32, UInt32)] = [
-            .song: (0x5C2A30, 0x2E1518),
-            .syntax: (0x5C4620, 0x2E2110),
-            .voices: (0x24403E, 0x122120),
-            .layout: (0x2A3448, 0x151B28),
-            .simulator: (0x38304C, 0x1C1828),
-            .export: (0x24402E, 0x122118),
-            .batch: (0x1E3A36, 0x0E1E1C),
-        ]
-        let pair = muted[step] ?? (0x333333, 0x1A1A1A)
-        return [DesignTokens.themed(hex: pair.0),
-                DesignTokens.themed(hex: pair.1)]
+        return [DesignTokens.themed(hex: 0xF7F1E8),
+                DesignTokens.themed(hex: 0xEFE5D6)]
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
@@ -2039,11 +2065,13 @@ struct UI2WorkshopView: View {
                     + "\(preview.blocks.count.formatted()) 块，与导出一一对应"
             }
             return "选曲解析后生成塔形"
-        case .export:
+        case .functionInject:
             if session.isExporting {
-                return "导出中 \(Int(session.exportProgress * 100))%"
+                return "函数注入中 \(Int(session.exportProgress * 100))%"
             }
-            return "选来源、预览、注入存档或导出文件"
+            return "注入存档副本 · /function 播放"
+        case .export:
+            return "世界包 / 结构 / 塔注入"
         case .batch:
             return batchSelectedTracks.isEmpty
                 ? "01 勾选多首歌后一次注入同一存档"
@@ -2060,6 +2088,7 @@ struct UI2WorkshopView: View {
         case .voices: voicesContent
         case .layout: layoutContent
         case .simulator: simulatorContent
+        case .functionInject: functionInjectContent
         case .export: exportContent
         case .batch: batchContent
         }
@@ -2084,7 +2113,7 @@ struct UI2WorkshopView: View {
             .overlay(
                 Image(systemName: "music.note")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9)))
+                    .foregroundStyle(onCard(0.9)))
             .frame(width: 44, height: 44)
     }
 
@@ -2198,7 +2227,7 @@ struct UI2WorkshopView: View {
                      ? "正在加载曲库…"
                      : "曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(onCard(0.75))
             } else {
                 Button {
                     selectedTrackID = ""
@@ -2206,15 +2235,15 @@ struct UI2WorkshopView: View {
                     HStack(spacing: 8) {
                         Image(systemName: selectedTrackID.isEmpty
                               ? "checkmark.circle.fill" : "play.circle")
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                         Text("跟随当前播放")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                         Spacer()
                     }
                     .padding(.horizontal, 12)
                     .frame(minHeight: 60)
-                    .background(Color.white.opacity(
+                    .background(onCardFill(
                         selectedTrackID.isEmpty ? 0.20 : 0.08),
                         in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
@@ -2222,32 +2251,32 @@ struct UI2WorkshopView: View {
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 // 01 多选：搜索过滤 + 全选/反选 + 已选数，
-                // 勾选供 07 批量注入，不切当前歌。
+                // 勾选供 08 批量函数注入，不切当前歌。
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(onCard(0.7))
                     TextField("搜索歌曲", text: $batchSearch)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .autocorrectionDisabled()
                     if !batchSearch.isEmpty {
                         Button("清除") { batchSearch = "" }
                             .font(.system(size: 12,
                                           weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                     }
                 }
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
-                .background(Color.white.opacity(0.10),
+                .background(onCardFill(0.10),
                             in: RoundedRectangle(
                                 cornerRadius: DesignTokens.smallCardRadius,
                                 style: .continuous))
                 HStack(spacing: 10) {
                     Text("已选 \(batchSelectedIDs.count) 首"
-                         + "（07 批量注入 / 06 批量结构）")
+                         + "（08 批量函数注入 / 07 批量结构）")
                         .font(.system(size: 13,
                                       weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                     Spacer()
                     Button("全选") {
                         setBatchSelected(
@@ -2255,7 +2284,7 @@ struct UI2WorkshopView: View {
                                 songListTracks.map(\.id)))
                     }
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                     Button("反选") {
                         var ids = batchSelectedIDs
                         for track in songListTracks {
@@ -2268,20 +2297,20 @@ struct UI2WorkshopView: View {
                         setBatchSelected(ids)
                     }
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                     if !batchSelectedIDs.isEmpty {
                         Button("清空") {
                             setBatchSelected([])
                         }
                         .font(.system(size: 13,
                                       weight: .bold))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(onCard(0.8))
                     }
                 }
                 if songListTracks.isEmpty {
                     Text("没有匹配「\(batchSearch)」的歌")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(onCard(0.7))
                 }
                 // LazyVStack：80 行只建可见行，
                 // 不再展开选曲整表建行卡顿
@@ -2302,7 +2331,7 @@ struct UI2WorkshopView: View {
                             ? "checkmark.square.fill" : "square")
                             .font(.system(size: 22,
                                           weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -2322,13 +2351,13 @@ struct UI2WorkshopView: View {
                                 Text(library.displayTitle(for: track))
                                     .font(.system(size: 14,
                                                   weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(onCard)
                                     .lineLimit(1)
                                 Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
                                     .truncationMode(.middle)
                                     .font(.system(size: 11))
                                     .foregroundStyle(
-                                        .white.opacity(0.6))
+                                        onCard(0.6))
                                     .lineLimit(1)
                             }
                             Spacer()
@@ -2336,11 +2365,11 @@ struct UI2WorkshopView: View {
                                 Image(systemName: selectedTrackID.isEmpty
                                       ? "play.fill" : "checkmark")
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(onCard)
                             }
                         }
                         .padding(8)
-                        .background(Color.white.opacity(
+                        .background(onCardFill(
                             effectiveTrack?.id == track.id
                                 ? 0.16 : 0.05),
                             in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
@@ -2358,25 +2387,25 @@ struct UI2WorkshopView: View {
                      + "80 首（已选曲恒在列）；其余先在曲库"
                      + "播放，再用「跟随当前播放」选它。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(onCard(0.65))
             }
             if isParsing {
                 Label("正在解析 MIDI…", systemImage: "hourglass")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(onCard(0.75))
             } else if let parseError {
                 Text(parseError)
                     .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                    .foregroundStyle(canvasError)
                 Button("重新解析") { loadEffective(force: true) }
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                     .buttonStyle(PressScaleButtonStyle())
             } else if let song = session.song {
                 Text("\(song.channels.count) 个声部 · "
                      + "\(song.notes.count.formatted()) 个音符")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(onCard(0.7))
             }
         }
     }
@@ -2397,16 +2426,16 @@ struct UI2WorkshopView: View {
                         Image(systemName: session.commandStyle == style
                               ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 18))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(style.label)
                                 .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(onCard)
                             // SE 窄宽命令样例换行不截断
                             Text(syntaxSnippet(style))
                                 .font(.system(size: 11,
                                               design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.6))
+                                .foregroundStyle(onCard(0.6))
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false,
                                            vertical: true)
@@ -2415,13 +2444,13 @@ struct UI2WorkshopView: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(
+                    .background(onCardFill(
                         session.commandStyle == style ? 0.22 : 0.08),
                         in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                               style: .continuous)
-                        .stroke(Color.white.opacity(
+                        .stroke(onCardFill(
                             session.commandStyle == style
                                 ? 0.5 : 0.14),
                             lineWidth: 0.5))
@@ -2433,7 +2462,7 @@ struct UI2WorkshopView: View {
             }
             Text(session.commandStyle.detail)
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(onCard(0.72))
         }
     }
 
@@ -2455,7 +2484,7 @@ struct UI2WorkshopView: View {
                     Text("这首曲目没有可显示的声部"
                          + "（无音符通道），换一首再导出。")
                         .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(onCard(0.75))
                 }
                 ForEach(song.channels) { channel in
                     channelRow(channel)
@@ -2465,21 +2494,21 @@ struct UI2WorkshopView: View {
                      ? "解析中，完成后逐通道选音色。"
                      : "先在 01 选一首曲目。")
                     .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(onCard(0.75))
             }
-            Divider().overlay(Color.white.opacity(0.18))
+            Divider().overlay(onCardFill(0.18))
             Stepper("移调 \(session.transpose > 0 ? "+" : "")"
                     + "\(session.transpose) 半音",
                     value: $session.transpose, in: -12...12)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .disabled(mixerApplies)
                 .opacity(mixerApplies ? 0.45 : 1)
             Toggle("多音色叠加（非鼓音符再叠一层）",
                    isOn: $session.layerEnabled)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
             // 五 chip 总宽超 SE 卡内宽：横滑不压缩
             ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -2494,13 +2523,13 @@ struct UI2WorkshopView: View {
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(
                                 session.layerSound == sound
-                                    ? .black : .white)
+                                    ? DesignTokens.primaryInk : onCard)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(
                                 session.layerSound == sound
-                                    ? Color.white
-                                    : Color.white.opacity(0.14),
+                                    ? DesignTokens.primaryFill
+                                    : onCardFill(0.14),
                                 in: Capsule())
                             .contentShape(Capsule())
                             // 视觉约 34 高，命中扩到 44
@@ -2513,7 +2542,7 @@ struct UI2WorkshopView: View {
             }
             .frame(height: 44)
             }
-            Divider().overlay(Color.white.opacity(0.18))
+            Divider().overlay(onCardFill(0.18))
             Toggle("带入混音台设置（静音/独奏/音量/移调）",
                    isOn: Binding(
                     get: { session.applyMixer },
@@ -2527,16 +2556,16 @@ struct UI2WorkshopView: View {
                         }
                     }))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                 .disabled(session.isExporting)
             Text(mixerDetailText)
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(onCard(0.7))
             if mixerApplies, mixerAnomaly {
                 Text(mixerWarnText)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                    .foregroundStyle(canvasError)
             }
         }
     }
@@ -2551,11 +2580,11 @@ struct UI2WorkshopView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("通道 \(channel.channel + 1)")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .lineLimit(1)
                     Text("\(channel.noteCount.formatted()) 音符")
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(onCard(0.6))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
@@ -2581,23 +2610,23 @@ struct UI2WorkshopView: View {
                     HStack(spacing: 4) {
                         if session.soundOverrides[channel.channel]
                             != nil {
-                            Circle().fill(DesignTokens.themed(hex: 0x7EE2A8))
+                            Circle().fill(canvasSuccess)
                                 .frame(width: 6, height: 6)
                         }
                         Text((session.soundOverrides[channel.channel]
                               ?? channel.defaultSound).label)
                             .font(.system(size: 13,
                                           weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(onCard)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.6))
+                            .foregroundStyle(onCard(0.6))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.14),
+                    .background(onCardFill(0.14),
                                 in: Capsule())
                     // 菜单胶囊视觉约 32 高，命中扩到 44
                     .expandedTouchTarget(vertical: 6)
@@ -2610,10 +2639,10 @@ struct UI2WorkshopView: View {
                           ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.system(size: 14))
                         .foregroundStyle(muted
-                                         ? DesignTokens.themed(hex: 0xFF9D94)
-                                         : .white)
+                                         ? canvasError
+                                          : onCard)
                         .frame(width: 44, height: 36)
-                        .background(Color.white.opacity(0.12),
+                        .background(onCardFill(0.12),
                                     in: Capsule())
                         .contentShape(Capsule())
                         .expandedTouchTarget(vertical: 4)
@@ -2627,21 +2656,21 @@ struct UI2WorkshopView: View {
             HStack(spacing: 8) {
                 Text("音量")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(onCard(0.6))
                 Slider(value: Binding(
                     get: { volume },
                     set: {
                         session.setVolume($0,
                                           channel: channel.channel)
                     }), in: 0...1)
-                    .tint(DesignTokens.accentOnDark)
+                    .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                     .controlSize(.small)
                     .disabled(mixerApplies)
                     .accessibilityLabel(
                         "第 \(channel.channel + 1) 通道音量")
                 Text("\(Int((volume * 100).rounded()))%")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(onCard(0.75))
                     .frame(width: 42, alignment: .trailing)
             }
         }
@@ -2724,16 +2753,16 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             TextField(label, value: value,
                       format: .number)
                 .keyboardType(.numbersAndPunctuation)
                 .font(.system(size: 15))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color.black.opacity(0.28),
+                .background(onCardFill(0.51),
                             in: RoundedRectangle(
                                 cornerRadius: DesignTokens.smallCardRadius,
                                 style: .continuous))
@@ -2752,7 +2781,7 @@ struct UI2WorkshopView: View {
                  ? "每层填满、层末升格反向，占地小、塔更矮。"
                  : "螺旋上升塔，外观好看；长曲自动放大边长。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(onCard(0.7))
             HStack {
                 Text(session.autoSide
                      ? "占地边长 自动"
@@ -2761,14 +2790,14 @@ struct UI2WorkshopView: View {
                         } ?? "")
                      : "占地边长 \(session.side)×\(session.side)（手动）")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 Spacer()
                 Text("自动")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(onCard(0.7))
                 Toggle("自动", isOn: $session.autoSide)
                     .labelsHidden()
-                    .tint(DesignTokens.accentOnDark)
+                    .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
             }
             Slider(value: Binding(
                 get: { Double(session.side) },
@@ -2777,7 +2806,7 @@ struct UI2WorkshopView: View {
                         Int((value / 2).rounded()) * 2))
                 }),
                    in: 8...256, step: 2)
-                .tint(DesignTokens.accentOnDark)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                 .controlSize(.small)
                 .disabled(session.autoSide)
                 .accessibilityLabel("塔底边长")
@@ -2785,7 +2814,7 @@ struct UI2WorkshopView: View {
             if session.autoSide {
                 Text("自动边长中，关掉「自动」才能手动拖。")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(onCard(0.6))
             }
             if let estimate = session.estimate {
                 HStack(spacing: 8) {
@@ -2797,37 +2826,37 @@ struct UI2WorkshopView: View {
                 }
                 Text("方块总数 = 音符命令 + 3（启动/停止/复位）。")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(onCard(0.6))
                 if let limitError = estimate.limitError {
                     Text("⚠ \(limitError)")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                        .foregroundStyle(canvasError)
                 } else if estimate.towerHeightWarning {
                     Text("⚠ 塔高 \(estimate.sizeY) 层接近上限，"
                          + "进游戏注意建筑高度。")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xFF9500))
+                        .foregroundStyle(canvasWarning)
                 }
             } else if let previewError = session.previewError {
                 Text("估算失败：\(previewError)（不是无命令，"
                      + "换布局/边长重试）")
                     .font(.system(size: 12))
-                    .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                    .foregroundStyle(canvasError)
             } else {
                 Text(session.song == nil
                      ? "选曲解析后显示估算" : "估算中…")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(onCard(0.7))
             }
-            Divider().overlay(Color.white.opacity(0.18))
+            Divider().overlay(onCardFill(0.18))
             // 塔生成坐标（27.8.27，塔模块内选点）：
             // 默认出生点附近，自定义 XYZ 为占地最小角；
             // 预览显示坐标与占地范围，防盖建筑。
             Toggle("自定义塔生成坐标 XYZ",
                    isOn: $session.towerOriginCustom)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
             if session.towerOriginCustom {
                 HStack(spacing: 8) {
                     towerCoordField("X", value: $session.towerX)
@@ -2837,14 +2866,14 @@ struct UI2WorkshopView: View {
             }
             Text(towerOriginPreviewText)
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             Text("⚠ 加载/生成前先确认占地范围内没有"
                  + "建筑，避免覆盖。默认坐标在出生点"
                  + "附近（Z 向偏移 4 格，不压出生点）。")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    DesignTokens.themed(hex: 0xFFD166))
-            Divider().overlay(Color.white.opacity(0.18))
+                    canvasWarning)
+            Divider().overlay(onCardFill(0.18))
             // 曲名只在顶部统一面板一处填，不在这里重复
             workshopField(
                 label: "结构名（命名空间:名称）",
@@ -2860,15 +2889,15 @@ struct UI2WorkshopView: View {
                         preset.enabled = value
                     }))
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
             if session.inventoryPreset.enabled {
                 blockGrid
                 backpackGrid
                 HStack(spacing: 10) {
                     Text(session.inventoryPreset.activeItem.map { "\(WCInventoryPreset.label(for: $0.blockId)) 数量 \($0.count)" } ?? "数量")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                     Spacer()
                     countStepper
                 }
@@ -2910,31 +2939,31 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             TextField(placeholder, text: text)
                 .font(.system(size: 15))
-                .foregroundStyle(.white)
-                .tint(DesignTokens.accentOnDark)
+                .foregroundStyle(onCard)
+                .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                 .autocorrectionDisabled()
                 .focused($focusedField, equals: focus)
                 .submitLabel(.done)
                 .onSubmit { focusedField = nil }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
-                .background(Color.black.opacity(0.28),
+                .background(onCardFill(0.51),
                             in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                  style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                           style: .continuous)
                     .stroke(isError
-                            ? DesignTokens.themed(hex: 0xFF9D94)
-                            : Color.white.opacity(0.16),
+                            ? canvasError
+                            : onCardFill(0.16),
                             lineWidth: isError ? 1 : 0.5))
             Text(hint)
                 .font(.system(size: 11))
                 .foregroundStyle(isError
-                                 ? DesignTokens.themed(hex: 0xFF9D94)
-                                 : .white.opacity(0.6))
+                                 ? canvasError
+                                 : onCard(0.6))
         }
     }
 
@@ -2944,11 +2973,11 @@ struct UI2WorkshopView: View {
             HStack {
                 Text("预置方块（可多选）")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(onCard(0.8))
                 Spacer()
                 Text("已选 \(session.inventoryPreset.items.count) 种")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(onCard(0.6))
             }
             LazyVGrid(columns: [
                 GridItem(.adaptive(minimum: 66, maximum: 96), spacing: 8)
@@ -2968,13 +2997,13 @@ struct UI2WorkshopView: View {
                                 .font(.system(size: 18,
                                               weight: .semibold))
                                 .foregroundStyle(selected
-                                                 ? .black : .white)
+                                                 ? DesignTokens.primaryInk : onCard)
                             Text(block.label)
                                 .font(.system(size: 10,
                                               weight: .semibold))
                                 .foregroundStyle(selected
                                                  ? .black
-                                                 : .white.opacity(0.85))
+                                                 : onCard(0.85))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
@@ -2987,24 +3016,24 @@ struct UI2WorkshopView: View {
                                     .font(.system(size: 9,
                                                   weight: .bold,
                                                   design: .monospaced))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(DesignTokens.primaryInk)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(DesignTokens.accentOnDark,
+                                    .background(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark,
                                                 in: Capsule())
                                     .padding(4)
                             }
                         }
-                        .background(selected ? Color.white
-                                    : Color.black.opacity(0.28),
+                        .background(selected ? DesignTokens.primaryFill
+                                    : onCardFill(0.51),
                                     in: RoundedRectangle(
                                         cornerRadius: 12,
                                         style: .continuous))
                         .overlay(RoundedRectangle(
                             cornerRadius: 12, style: .continuous)
                             .stroke(selected
-                                    ? DesignTokens.accentOnDark
-                                    : Color.white.opacity(0.14),
+                                    ? colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark
+                                    : onCardFill(0.14),
                                     lineWidth: selected ? 1.5 : 0.5))
                         .contentShape(RoundedRectangle(
                             cornerRadius: 12, style: .continuous))
@@ -3043,11 +3072,11 @@ struct UI2WorkshopView: View {
                         + " · 格 \($0.slot)"
                 } ?? "未选方块")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(onCard(0.8))
                 Spacer()
                 Text("点空格移动编辑项")
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(onCard(0.6))
             }
             LazyVGrid(columns: Array(
                 repeating: GridItem(.flexible(), spacing: 5),
@@ -3069,30 +3098,30 @@ struct UI2WorkshopView: View {
                             // 指定圆角 8 保方格感
                             RoundedRectangle(cornerRadius: 8,
                                              style: .continuous)
-                                .fill(selected ? Color.white
-                                      : Color.black.opacity(0.28))
+                                .fill(selected ? DesignTokens.primaryFill
+                                      : onCardFill(0.51))
                             if let occupant {
                                 Image(systemName: blockIcon(
                                     occupant.blockId))
                                     .font(.system(size: 13,
                                                   weight: .bold))
-                                    .foregroundStyle(.black)
+                                    .foregroundStyle(DesignTokens.primaryInk)
                             } else {
                                 Text("\(slot)")
                                     .font(.system(size: 9,
                                                   design: .monospaced))
                                     .foregroundStyle(
-                                        .white.opacity(0.45))
+                                        onCard(0.45))
                             }
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .overlay(RoundedRectangle(
                             cornerRadius: 8, style: .continuous)
                             .stroke(isActive
-                                    ? DesignTokens.accentOnDark
+                                    ? colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark
                                     : (slot < 9
-                                       ? Color.white.opacity(0.4)
-                                       : Color.white.opacity(0.14)),
+                                       ? onCardFill(0.4)
+                                       : onCardFill(0.14)),
                                     lineWidth: isActive ? 2
                                         : (slot < 9 ? 1 : 0.5)))
                         .contentShape(RoundedRectangle(
@@ -3106,7 +3135,7 @@ struct UI2WorkshopView: View {
             }
             Text("底行 0-8 为快捷栏（描边更亮）。")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.6))
+                .foregroundStyle(onCard(0.6))
         }
     }
 
@@ -3122,7 +3151,7 @@ struct UI2WorkshopView: View {
                 session.inventoryPreset = preset.validated()
             }
             Divider().frame(height: 20)
-                .overlay(Color.white.opacity(0.2))
+                .overlay(onCardFill(0.2))
             stepperButton("plus", label: "背包数量增加",
                           disabled: activeCount.map { $0 >= 64 } ?? true) {
                 var preset = session.inventoryPreset
@@ -3131,8 +3160,8 @@ struct UI2WorkshopView: View {
                 session.inventoryPreset = preset.validated()
             }
         }
-        .background(Color.black.opacity(0.28), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.14),
+        .background(onCardFill(0.51), in: Capsule())
+        .overlay(Capsule().stroke(onCardFill(0.14),
                                   lineWidth: 0.5))
     }
 
@@ -3143,7 +3172,7 @@ struct UI2WorkshopView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .frame(width: 46, height: 34)
                 .contentShape(Capsule())
                 // 视觉 34 高，命中扩到 44
@@ -3185,12 +3214,12 @@ struct UI2WorkshopView: View {
                 HStack(spacing: 6) {
                     Text(kind.label)
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(selected ? .black : .white)
+                        .foregroundStyle(selected ? DesignTokens.primaryInk : onCard)
                     Spacer()
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 15))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(DesignTokens.primaryInk)
                     }
                 }
                 Text(kind == .dense
@@ -3198,18 +3227,18 @@ struct UI2WorkshopView: View {
                      : "螺旋上升 · 外观好看")
                     .font(.system(size: 11))
                     .foregroundStyle(selected
-                                     ? Color.black.opacity(0.6)
-                                     : .white.opacity(0.65))
+                                     ? DesignTokens.primaryInk.opacity(0.6)
+                                     : onCard(0.65))
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.white
-                        : Color.white.opacity(0.12),
+            .background(selected ? DesignTokens.primaryFill
+                        : onCardFill(0.12),
                         in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
-                .stroke(Color.white.opacity(selected ? 0 : 0.16),
+                .stroke(onCardFill(selected ? 0 : 0.16),
                         lineWidth: 0.5))
             .contentShape(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                            style: .continuous))
@@ -3222,7 +3251,7 @@ struct UI2WorkshopView: View {
     /// 颜色随选中态反转保对比。
     private func layoutDiagram(_ kind: WCLayout) -> some View {
         let selected = session.layout == kind
-        let ink = selected ? Color.black : Color.white
+        let ink = selected ? DesignTokens.primaryInk : onCard
         return Canvas { ctx, size in
             if kind == .dense {
                 let cols = 8, rows = 4
@@ -3265,21 +3294,21 @@ struct UI2WorkshopView: View {
             Text(value)
                 .font(.system(size: 15, weight: .bold,
                               design: .monospaced))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
                 .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(onCard(0.55))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 9)
-        .background(Color.black.opacity(0.28),
+        .background(onCardFill(0.51),
                     in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                          style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                   style: .continuous)
-            .stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+            .stroke(onCardFill(0.14), lineWidth: 0.5))
     }
 
     // MARK: 05 模拟器（等距 + 3D，只渲染表面）
@@ -3297,17 +3326,17 @@ struct UI2WorkshopView: View {
             if !session.commandPreview.isEmpty {
                 Text(commandSampleTitle)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(onCard(0.8))
                 ForEach(Array(session.commandPreview.enumerated()),
                         id: \.offset) { _, command in
                     Text(command)
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(onCard(0.85))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(Color.black.opacity(0.35),
+                        .background(onCardFill(0.64),
                                     in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                          style: .continuous))
                 }
@@ -3338,22 +3367,22 @@ struct UI2WorkshopView: View {
     }
 
 
-    // MARK: 07 批量注入（第 07 种导出方式，不置顶）
+    // MARK: 07 批量注入（第 08 步，不置顶）
 
     private var batchContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("第 07 种导出方式：01 勾选多首歌，"
+            Text("第 08 步：01 勾选多首歌，"
                  + "一次注入同一份存档副本。每首各自"
                  + "曲名、指令名和文件拆分；声部/移调"
                  + "按原曲，不带当前混音。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             if batchSelectedTracks.count < 2 {
                 Text("已选 \(batchSelectedTracks.count) 首，"
                      + "至少勾选 2 首。去 01 勾选，"
                      + "可搜索、全选、反选。")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 Button("去 01 勾选") {
                     withAnimation(UI2Motion.resolve(
                         reduceMotion: reduceMotion,
@@ -3362,30 +3391,30 @@ struct UI2WorkshopView: View {
                     }
                 }
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(onCard)
                 .buttonStyle(PressScaleButtonStyle())
             } else {
                 HStack {
                     Text("已选 \(batchSelectedTracks.count) 首")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                     Spacer()
                     Text("共约 \(batchTotalFiles) 个文件")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                 }
                 if let batchWarning {
                     Text(batchWarning)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(
-                            DesignTokens.themed(hex: 0xFFD166))
+                            canvasWarning)
                 }
                 // 每桶行数滑杆（与单首同源持久化）
                 HStack(spacing: 8) {
                     Text("每桶 \(session.bucketLineCap) 行")
                         .font(.system(size: 12,
                                       weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .frame(width: 92, alignment: .leading)
                     Slider(
                         value: Binding(
@@ -3397,14 +3426,14 @@ struct UI2WorkshopView: View {
                                     Int($0 / 500) * 500
                             }),
                         in: 500...8000, step: 500)
-                    .tint(.white)
+                    .tint(onCard)
                     .accessibilityLabel("每桶行数")
                     Button("推荐") {
                         session.bucketLineCap = WCMcFolder
                             .recommendedBucketLineCap
                     }
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 }
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(batchSelectedTracks) { track in
@@ -3414,12 +3443,12 @@ struct UI2WorkshopView: View {
                 if session.isExporting || batchPreparing {
                     ProgressView(
                         value: session.exportProgress)
-                        .tint(.white)
+                        .tint(onCard)
                     Text(batchPreparing
                          ? "正在解析勾选的歌…"
                          : session.exportStage)
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(onCard(0.8))
                 }
                 Button {
                     startBatchInject()
@@ -3427,15 +3456,15 @@ struct UI2WorkshopView: View {
                     Label(
                         batchPreparing
                         ? "解析中…"
-                        : "07 批量注入 \(batchSelectedTracks.count) 首到存档",
+                        : "08 批量函数注入 \(batchSelectedTracks.count) 首到存档",
                         systemImage: "archivebox.fill")
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundStyle(.black)
+                        .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
-                        .background(Color.white,
+                        .background(DesignTokens.primaryFill,
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
                                         style: .continuous))
@@ -3454,7 +3483,7 @@ struct UI2WorkshopView: View {
                      + "进世界分别输入每首的 /function "
                      + "指令名播放。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(onCard(0.75))
             }
             statusLine
         }
@@ -3474,7 +3503,7 @@ struct UI2WorkshopView: View {
                     Image(systemName: "checkmark.square.fill")
                         .font(.system(size: 20,
                                       weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -3485,13 +3514,13 @@ struct UI2WorkshopView: View {
                     Text(batchTitle(track))
                         .font(.system(size: 14,
                                       weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(onCard)
                         .lineLimit(1)
                     Text("\(track.subtitle(displayTitle: library.displayTitle(for: track)))"
                          + " · 约 \(split.fileCount) 个文件"
                          + "（\(split.bucketCount) 桶）")
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(onCard(0.65))
                         .lineLimit(1)
                 }
                 Spacer()
@@ -3532,23 +3561,23 @@ struct UI2WorkshopView: View {
                 Text(warning)
                     .font(.system(size: 11))
                     .foregroundStyle(
-                        DesignTokens.themed(hex: 0xFFD166))
+                        canvasWarning)
             }
         }
         .padding(12)
-        .background(Color.white.opacity(0.08),
+        .background(onCardFill(0.08),
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
     }
 
-    /// 07 批量注入：先解析全部勾选曲，再选存档，
+    /// 08 批量函数注入：先解析全部勾选曲，再选存档，
     /// probe 加密状态后 session.injectBatch 一次注入。
     private func startBatchInject() {
         let tracks = batchSelectedTracks
         guard tracks.count >= 2 else {
             session.setStatus(
-                "07 批量注入至少勾选 2 首歌", .warning)
+                "08 批量函数注入至少勾选 2 首歌", .warning)
             return
         }
         if let batchWarning,
@@ -3606,6 +3635,7 @@ struct UI2WorkshopView: View {
                     pendingCardDurationTicks = nil
                     pendingCardOriginalBytes = nil
                     pendingCardTargetSaveName = nil
+                    pendingCardIncomingEncryption = nil
                     let types = [
                         UTType.zip,
                         UTType(importedAs:
@@ -3643,6 +3673,8 @@ struct UI2WorkshopView: View {
                                                 + e.localizedDescription,
                                             .error)
                                     case .success(let p):
+                                        pendingCardIncomingEncryption =
+                                            p.saveEncryption
                                         _ = session
                                             .applyProbedSaveEncryption(
                                                 p.saveEncryption)
@@ -3708,13 +3740,25 @@ struct UI2WorkshopView: View {
 
     // MARK: 06 注入 / 导出（主体+其它格式同卡）
 
+    /// 06 函数注入独立模块：标题/按钮/说明一眼
+    /// 知道是函数，/function 播放写明。
+    private var functionInjectContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("函数注入：把歌做成函数注入存档副本，"
+                 + "进游戏输入 /function 指令名播放，"
+                 + "/function 指令名_stop 停止。")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(onCard)
+            exportInjectBody
+        }
+    }
+
     private var exportContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            exportInjectBody
             if exportSource == .selectedSong {
                 Text("其它格式（01 勾选 2 首以上时结构自动批量打包）")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(onCard(0.8))
                 ForEach(visibleExportKinds) { kind in
                     exportButton(kind)
                 }
@@ -3730,7 +3774,7 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("导出来源")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(onCard(0.8))
             exportSourceRow(
                 .selectedSong,
                 title: "工坊所选歌（默认）",
@@ -3761,7 +3805,7 @@ struct UI2WorkshopView: View {
                       ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(selected
-                                     ? .black : .white)
+                                     ? DesignTokens.primaryInk : onCard)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 14, weight: .bold))
@@ -3769,17 +3813,17 @@ struct UI2WorkshopView: View {
                     Text(detail)
                         .font(.system(size: 11))
                         .foregroundStyle(selected
-                            ? Color.black.opacity(0.65)
-                            : .white.opacity(0.65))
+                            ? DesignTokens.primaryInk.opacity(0.65)
+                            : onCard(0.65))
                         .multilineTextAlignment(.leading)
                 }
-                .foregroundStyle(selected ? .black : .white)
+                .foregroundStyle(selected ? DesignTokens.primaryInk : onCard)
                 Spacer()
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.white
-                        : Color.white.opacity(0.12),
+            .background(selected ? DesignTokens.primaryFill
+                        : onCardFill(0.12),
                         in: RoundedRectangle(
                             cornerRadius: DesignTokens.smallCardRadius,
                             style: .continuous))
@@ -3798,7 +3842,7 @@ struct UI2WorkshopView: View {
             HStack(spacing: 8) {
                 Text("存档加密")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(onCard)
                 ForEach(WCSaveEncryption.allCases) { choice in
                     let selected = session.saveEncryption == choice
                     Button {
@@ -3811,12 +3855,12 @@ struct UI2WorkshopView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(selected
-                                             ? .black : .white)
+                                             ? DesignTokens.primaryInk : onCard)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                             .background(
-                                selected ? Color.white
-                                    : Color.white.opacity(0.14),
+                                selected ? DesignTokens.primaryFill
+                                    : onCardFill(0.14),
                                 in: Capsule())
                             .contentShape(Capsule())
                     }
@@ -3830,7 +3874,7 @@ struct UI2WorkshopView: View {
                  + "注入副本默认跟随存档进来状态，"
                  + "手动改过按手动选择。")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(onCard(0.65))
                 .multilineTextAlignment(.leading)
         }
         .disabled(session.isExporting)
@@ -3872,22 +3916,22 @@ struct UI2WorkshopView: View {
         if session.song != nil, session.estimate == nil {
             Text("估算中，等估算完成再导出。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(onCard(0.7))
         } else if let limitError = session.estimate?.limitError {
             Text(limitError)
                 .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                .foregroundStyle(canvasError)
         } else if session.song != nil,
                   let estimate = session.estimate,
                   estimate.events == 0 {
             Text("当前没有可导出的命令：检查声部静音"
                  + "是否把声部全关了。")
                 .font(.system(size: 12))
-                .foregroundStyle(DesignTokens.themed(hex: 0xFF9D94))
+                .foregroundStyle(canvasError)
         } else if session.song == nil {
             Text("先在 01 选曲并等解析完成。")
                 .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(onCard(0.7))
         }
     }
 
@@ -3912,7 +3956,7 @@ struct UI2WorkshopView: View {
             HStack(spacing: 12) {
                 Image(systemName: kind.icon)
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(primary ? .black : .white)
+                    .foregroundStyle(primary ? DesignTokens.primaryInk : onCard)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
                         Text(kind == .structure
@@ -3925,15 +3969,15 @@ struct UI2WorkshopView: View {
                             Text("主路")
                                 .font(.system(size: 10,
                                               weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(onCard)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(
-                                    DesignTokens.accentOnDark,
+                                    colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark,
                                     in: Capsule())
                         }
                     }
-                        .foregroundStyle(primary ? .black : .white)
+                        .foregroundStyle(primary ? DesignTokens.primaryInk : onCard)
                         .multilineTextAlignment(.leading)
                     Text(kind == .structure
                          && batchSelectedTracks.count >= 2
@@ -3950,16 +3994,16 @@ struct UI2WorkshopView: View {
                            + functionPreviewSuffix(kind))
                         .font(.system(size: 11))
                         .foregroundStyle(primary
-                                         ? Color.black.opacity(0.65)
-                                         : .white.opacity(0.65))
+                                         ? DesignTokens.primaryInk.opacity(0.65)
+                                         : onCard(0.65))
                         .multilineTextAlignment(.leading)
                 }
                 Spacer()
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(primary ? Color.white
-                        : Color.white.opacity(0.12),
+            .background(primary ? DesignTokens.primaryFill
+                        : onCardFill(0.12),
                         in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous))
             .contentShape(Rectangle())
@@ -4011,6 +4055,7 @@ struct UI2WorkshopView: View {
             session.estimate?.functionDurationTicks
         pendingCardOriginalBytes = nil
         pendingCardTargetSaveName = nil
+                    pendingCardIncomingEncryption = nil
         if kind == .injectSave
             || kind == .injectFunctionSave {
             startInject(kind)
@@ -4052,6 +4097,7 @@ struct UI2WorkshopView: View {
         pendingCardDurationTicks = nil
         pendingCardOriginalBytes = nil
         pendingCardTargetSaveName = nil
+                    pendingCardIncomingEncryption = nil
         let titles = tracks.map { batchTitle($0) }
         let baseOpt = session.options(for: .structure)
         let syntax = baseOpt.syntax
@@ -4184,6 +4230,8 @@ struct UI2WorkshopView: View {
                                     + error.localizedDescription,
                                 .error)
                         case .success(let probe):
+                            pendingCardIncomingEncryption =
+                                probe.saveEncryption
                             let effective = session
                                 .applyProbedSaveEncryption(
                                     probe.saveEncryption)
@@ -4265,8 +4313,8 @@ struct UI2WorkshopView: View {
                 + "指令，活动栏显示「\(title)」和进度，"
                 + "音乐在世界里播放；不用再启用行为包。"
         case .batchInjectFunctionSave:
-            headline = "07 批量注入完成，已导出存档副本"
-            method = "07 批量注入多首歌到同一存档副本"
+            headline = "08 批量函数注入完成，已导出存档副本"
+            method = "08 批量函数注入多首歌到同一存档副本"
             inGame = "把副本导入游戏，进世界分别输入"
                 + "每首的 /function 指令名播放，"
                 + "活动栏显示各自曲名和进度；"
@@ -4323,6 +4371,52 @@ struct UI2WorkshopView: View {
         let growth = pendingCardOriginalBytes.map {
             receipt.byteCount - $0
         }
+        let formLabel: String
+        switch receipt.kind {
+        case .injectFunctionSave: formLabel = "注入存档副本（函数）"
+        case .batchInjectFunctionSave: formLabel = "批量注入存档副本（函数）"
+        case .injectSave: formLabel = "注入存档副本（命令方块塔）"
+        case .functionPack: formLabel = "函数行为包 .mcpack"
+        case .flatWorld: formLabel = "世界存档 .zip（塔预生成）"
+        case .mcworld: formLabel = "世界存档 .mcworld（塔预生成）"
+        case .structure:
+            formLabel = receipt.fileName.hasSuffix(".zip")
+                ? "批量结构包 .zip" : "结构文件 .mcstructure"
+        }
+        let locationText: String
+        switch receipt.kind {
+        case .injectSave, .flatWorld, .mcworld, .structure:
+            locationText = towerOriginPreviewText
+        case .injectFunctionSave, .batchInjectFunctionSave:
+            locationText = "无塔坐标：函数注入存档副本"
+                + (pendingCardTargetSaveName.map {
+                    "「\($0)」" } ?? "")
+                + "，进世界用指令播放"
+        case .functionPack:
+            locationText = "无塔坐标：行为包文件，进世界启用后用指令播放"
+        }
+        let cryptoText: String
+        switch receipt.kind {
+        case .functionPack, .structure:
+            cryptoText = "不涉及存档加解密，未操作"
+        default:
+            let outgoing = session.saveEncryption
+            if let incoming = pendingCardIncomingEncryption {
+                let op = incoming == outgoing
+                    ? "未操作，跟随原状态"
+                    : (outgoing == .encrypted
+                        ? "已实际加密" : "已实际解密")
+                cryptoText = "进来\(incoming.label) → 出去"
+                    + "\(outgoing.label)；\(op)"
+                    + (session.saveEncryptionUserEdited
+                        ? "（手动选择）" : "（跟随进来状态）")
+            } else {
+                cryptoText = "新生成存档，出去"
+                    + "\(outgoing.label)；"
+                    + (outgoing == .encrypted
+                        ? "已实际加密" : "明文生成，未加密操作")
+            }
+        }
         return WCExportDoneCard(
             headline: headline,
             sourceLabel: "工坊所选歌",
@@ -4342,7 +4436,10 @@ struct UI2WorkshopView: View {
             targetSaveName: pendingCardTargetSaveName,
             growthBytes: growth,
             byteCount: receipt.byteCount,
-            noteCount: receipt.events)
+            noteCount: receipt.events,
+            formLabel: formLabel,
+            locationText: locationText,
+            cryptoText: cryptoText)
     }
 
     private func presentShare(_ receipt: WCReceipt) {
