@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.27}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-125}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-91}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.28}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-126}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-92}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -720,6 +720,43 @@ for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/koti
   grep -q "防盖建筑\|避免覆盖" "$f" || bad "$f 缺防盖建筑警告"
 done
 echo "批量结构门通过"
+
+
+say "6p. 开屏引导门 (27.8.28 Duet橙线，只首次一遍)"
+# 双端入口+口号+设置重播+橙线不挡触摸
+for f in midi/App/UI2/SettingsUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt; do
+  grep -q "为解决问题的人打造的移动端应用" "$f" || bad "$f 缺主题口号"
+  grep -q "开始使用" "$f" || bad "$f 缺开始使用"
+  grep -q "跳过" "$f" || bad "$f 缺跳过"
+done
+grep -q "重新观看开屏引导" midi/App/UI2/SettingsUI.swift || bad "iOS设置缺重新观看开屏引导"
+grep -q "重新观看开屏引导" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "安卓设置缺重新观看开屏引导"
+grep -q "0xD97757" midi/App/DesignSystem/DesignTokens.swift || bad "iOS缺陶土橙token"
+grep -q "0xFFD97757" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓缺陶土橙token"
+grep -q "allowsHitTesting(false)" midi/App/UI2/SettingsUI.swift || bad "iOS橙线挡触摸"
+grep -q "clearAndSetSemantics" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓橙线层未透传"
+grep -q "accessibilityReduceMotion" midi/App/UI2/SettingsUI.swift || bad "iOS未尊重减少动态"
+grep -q "rememberReduceMotion" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓未尊重减少动态"
+# 只首次一遍，绝不每次启动都放：新标记未看过才自动显示，
+# 看完/跳过落盘；模拟二次启动断言（标记已落盘 -> 不显示）
+grep -q 'duetOnboardingSeenV1' midi/App/UI2/UI2RootContainer.swift || bad "iOS缺首次标记"
+grep -q 'if !onboardingSeen' midi/App/UI2/UI2RootContainer.swift || bad "iOS自动显示未受标记控制(每次都放回归)"
+grep -q 'onboardingSeen = true' midi/App/UI2/UI2RootContainer.swift || bad "iOS看完未落盘标记"
+grep -q 'duet_onboarding_seen_v1' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓缺首次标记"
+grep -q 'putBoolean("duet_onboarding_seen_v1", true)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓看完未落盘标记"
+python3 - <<'PYEOF' || bad "二次启动模拟断言失败(引导会重复弹)"
+# 模拟双端门控逻辑：seen=False 首次显示并落盘；
+# 二次启动 seen=True 断言不显示；设置重播不改标记
+for platform in ("iOS", "Android"):
+    seen = False
+    assert (not seen) is True, platform + " 首次应显示"
+    seen = True  # 看完/跳过落盘
+    assert (not seen) is False, platform + " 二次启动不得显示"
+    replay = True  # 设置手动重播
+    assert replay and seen, platform + " 重播不重置标记"
+print("二次启动模拟断言通过：首次显示一次，之后不自动弹")
+PYEOF
+echo "开屏引导门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

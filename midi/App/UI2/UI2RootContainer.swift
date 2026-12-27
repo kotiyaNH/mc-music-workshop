@@ -51,8 +51,12 @@ struct UI2RootContainer: View {
     /// 导入中底部浮卡显示，批末清掉并报成功/失败数。
     @State private var importProgress:
         (done: Int, total: Int, name: String)?
-    @AppStorage("ui2OnboardingDone")
-    private var onboardingDone = false
+    /// 开屏引导只首次一遍（27.8.28）：新标记
+    /// 未看过才自动显示（升级老用户同理只看
+    /// 这一遍），看完/跳过落盘永久不再自动弹；
+    /// 之后只有设置手动重播。绝不每次启动都放。
+    @AppStorage("duetOnboardingSeenV1")
+    private var onboardingSeen = false
 
     var body: some View {
         ZStack {
@@ -111,9 +115,9 @@ struct UI2RootContainer: View {
                 .padding(.bottom, 96)
                 .zIndex(9)
             }
-            if !onboardingDone {
-                UI2OnboardingView(onStart: {
-                    onboardingDone = true
+            if !onboardingSeen {
+                UI2OnboardingView(onFinish: {
+                    onboardingSeen = true
                 })
                 .transition(.gradientBlurPop)
                 .zIndex(10)
@@ -128,7 +132,7 @@ struct UI2RootContainer: View {
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        .easeInOut(duration: 0.3)),
-                   value: onboardingDone)
+                   value: onboardingSeen)
         // 旋转切横竖屏：布局尺寸经闸门平滑过渡
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,

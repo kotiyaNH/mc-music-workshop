@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -77,6 +78,7 @@ import ci.kz.kotiya.midiplayer.ui2.Ui2FeaturesEntryButton
 import ci.kz.kotiya.midiplayer.ui2.Ui2HelpPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2LibraryPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2LicensePanel
+import ci.kz.kotiya.midiplayer.ui2.Ui2Onboarding
 import ci.kz.kotiya.midiplayer.ui2.Ui2MixerPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2RollPanel
 import ci.kz.kotiya.midiplayer.ui2.Ui2ScorePanel
@@ -589,6 +591,22 @@ private fun McApp(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var syncStatus by remember { mutableStateOf("") }
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
+    // 开屏引导只首次一遍（27.8.28）：新标记未看过才
+    // 自动显示（升级老用户同理只看这一遍），看完/跳过
+    // 落盘永久不再自动弹，绝不每次启动都放；之后只有
+    // 设置手动重播（replay 不落盘、关闭回设置）。
+    val onboardingPrefs = remember {
+        context.getSharedPreferences(
+            "midi_player", Context.MODE_PRIVATE,
+        )
+    }
+    var showOnboarding by remember {
+        mutableStateOf(
+            !onboardingPrefs.getBoolean(
+                "duet_onboarding_seen_v1", false,
+            ),
+        )
+    }
     // 多选批量导入进度（27.8.24）：已完成/总数+当前文件
     var importProgress by remember {
         mutableStateOf<Triple<Int, Int, String>?>(null)
@@ -1498,6 +1516,9 @@ private fun McApp(
                                 pickerMode = PickerMode.SYNC_IMPORT
                             },
                             onShareFile = { file, name -> shareFile(file, name) },
+                            onReplayOnboarding = {
+                                showOnboarding = true
+                            },
                         )
                     },
                     Win2Kind.ABOUT to { Ui2AboutPanel() },
@@ -1608,7 +1629,19 @@ private fun McApp(
                     role = MochiDialogActionRole.Primary,
                     onClick = { errorMessage = null },
                 ),
+
             ),
         )
+    }
+
+    // 开屏引导全屏层：首次自动一遍 / 设置手动重播。
+    // 完成即落盘标记，二次启动断言不显示。
+    if (showOnboarding) {
+        Ui2Onboarding(onFinish = {
+            onboardingPrefs.edit()
+                .putBoolean("duet_onboarding_seen_v1", true)
+                .apply()
+            showOnboarding = false
+        })
     }
 }

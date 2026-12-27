@@ -291,6 +291,7 @@ internal fun Ui2SettingsPanel(
     onExportSync: () -> Unit = {},
     onImportSync: () -> Unit = {},
     onShareFile: (File, String) -> Unit = { _, _ -> },
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { AppLog.install(context) }
@@ -324,6 +325,7 @@ internal fun Ui2SettingsPanel(
                         library, soundFonts, onOpenWindow,
                         onCloseWindow, syncStatus, onExportSync,
                         onImportSync, onShareFile,
+                        onReplayOnboarding,
                     )
                 }
             }
@@ -359,6 +361,7 @@ internal fun Ui2SettingsPanel(
                         library, soundFonts, onOpenWindow,
                         onCloseWindow, syncStatus, onExportSync,
                         onImportSync, onShareFile,
+                        onReplayOnboarding,
                     )
                 }
             }
@@ -468,6 +471,7 @@ private fun Ui2SettingsDetail(
     onExportSync: () -> Unit,
     onImportSync: () -> Unit,
     onShareFile: (File, String) -> Unit,
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1236,6 +1240,9 @@ private fun Ui2SettingsDetail(
                         }
                         Ui2GhostButton("许可证") {
                             onOpenWindow(Win2Kind.LICENSE)
+                        }
+                        Ui2GhostButton("重新观看开屏引导") {
+                            onReplayOnboarding()
                         }
                     }
                 } }

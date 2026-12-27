@@ -111,6 +111,27 @@ enum DesignTokens {
         dark: .black, light: .black)
     static let barSelectedInk = adaptive(
         dark: .white, light: .white)
+    /// Duet 风格 token（27.8.28 开屏引导，全面运用）：
+    /// 陶土橙只作线条与关键强调，选中/主操作保留
+    /// 黑白规矩；浅奶油纸+暖墨、深暖黑+暖白。
+    /// 对比：暖墨 #2D2520/奶油 #FAF9F5 ≈14.5:1，
+    /// 暖白 #F5F0E9/暖黑 #1A1613 ≈14.8:1，
+    /// 次级暖灰双态均 ≥7:1，橙线为图形元素 ≥3:1。
+    static let duetOrange = Color(hex: 0xD97757)
+    static let duetCanvas = adaptive(
+        dark: UIColor(rgb: 0x1A1613),
+        light: UIColor(rgb: 0xFAF9F5))
+    static let duetInk = adaptive(
+        dark: UIColor(rgb: 0xF5F0E9),
+        light: UIColor(rgb: 0x2D2520))
+    static let duetInkSecondary = adaptive(
+        dark: UIColor(rgb: 0xBEB2A6),
+        light: UIColor(rgb: 0x6E6258))
+    /// 大标题衬线感（系统 serif，中英同族）。
+    static func serifTitleFont(_ size: CGFloat) -> Font {
+        .system(size: size, weight: .semibold,
+                design: .serif)
+    }
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
     static let topBarScrim = adaptive(
@@ -287,6 +308,8 @@ struct MonetAccent: Identifiable, Hashable {
     }
 
     static let all: [MonetAccent] = [
+        .init(id: "duet", name: "陶土橙",
+              darkHex: 0xE08A6B, lightHex: 0xB44A24),
         .init(id: "lily", name: "睡莲青",
               darkHex: 0x5EC8B8, lightHex: 0x147D6E),
         .init(id: "iris", name: "鸢尾紫",

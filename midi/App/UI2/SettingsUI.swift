@@ -60,6 +60,7 @@ private enum SettingsPresentation: Identifiable {
     case clearLogs
     case clearStorage
     case help
+    case onboardingReplay
     case shareSync(URL)
     case shareLog(URL)
 
@@ -72,13 +73,15 @@ private enum SettingsPresentation: Identifiable {
         case .clearLogs: return "clearLogs"
         case .clearStorage: return "clearStorage"
         case .help: return "help"
+        case .onboardingReplay: return "onboardingReplay"
         case .shareSync(let u): return "shareSync-\(u.path)"
         case .shareLog(let u): return "shareLog-\(u.path)"
         }
     }
     var isSheet: Bool {
         switch self {
-        case .help, .shareSync, .shareLog: return true
+        case .help, .onboardingReplay, .shareSync,
+             .shareLog: return true
         default: return false
         }
     }
@@ -376,6 +379,13 @@ struct UI2SettingsSheet: View {
             switch item {
             case .help:
                 helpSheet.gradientBlurAppear()
+            case .onboardingReplay:
+                // 设置手动重播：关页回设置，
+                // 不落盘不重置业务状态
+                UI2OnboardingView(onFinish: {
+                    presentation = nil
+                })
+                .gradientBlurAppear()
             case .shareSync(let url), .shareLog(let url):
                 ShareSheet(items: [url])
             default:
@@ -1356,7 +1366,7 @@ struct UI2SettingsSheet: View {
 
     private var aboutGroup: some View {
         group("关于", icon: "info.circle",
-              color: DesignTokens.themed(hex: 0x7C5CD6)) {
+              color: DesignTokens.duetOrange) {
             HStack {
                 Text("MC音乐工坊")
                     .font(.system(size: 15, weight: .medium))
@@ -1382,6 +1392,10 @@ struct UI2SettingsSheet: View {
                 } else {
                     presentation = .help
                 }
+            }
+            actionRow("重新观看开屏引导",
+                      icon: "sparkles") {
+                presentation = .onboardingReplay
             }
             Text("版权与许可证：本项目原创代码、界面、文档、图标与"
                  + "自研音符盒合成配方版权归作者及贡献者所有；仓库未"
@@ -1561,159 +1575,219 @@ struct UI2SettingsSheet: View {
     }
 }
 
-// MARK: - 首次引导页
-// accent 顶部背光（单色自动中性）+ 不对称 Bento 网格（左高主卡
-// accent 描边，右/下 card 卡，每卡左上 ink 图标+左下粗体短文案）
-// + 底部主色胶囊「开始使用」。每卡可点：选中高亮并显示一句
-// 说明（真交互非摆设），开始使用回调父级并落盘已引导标记。
+// MARK: - 开屏引导欢迎页（27.8.28 Duet 风格）
+// 全屏一根陶土橙线随机游荡：伪随机平滑路径（正弦叠加，
+// 每页种子不同）打圈绕标题、串起五页，尾迹渐隐、线头
+// 光点。只首次一遍：根容器以 duetOnboardingSeenV1
+// 标记控制自动显示，看完/跳过落盘永久不再自动弹
+// （升级老用户新标记未看过也只自动看这一遍）；
+// 设置「重新观看开屏引导」手动重播，关闭回设置。
+// 线层 allowsHitTesting(false) 不挡触摸；减少动态
+// 效果时静态线；TimelineView 限 30fps 不卡顿。
 
 struct UI2OnboardingView: View {
-    var onStart: () -> Void
-    @ObservedObject private var themeStore = UI2ThemeStore.shared
+    /// 完成/跳过回调：首次由根容器落盘标记，
+    /// 设置重播只关页回设置，不重置业务状态。
+    var onFinish: () -> Void
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
+    @State private var page = 0
 
-    /// iPhone 横屏紧凑：Bento 磁贴压扁限宽居中，
-    /// 390pt 高内标题+磁贴+按钮一屏放下。
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    @AppStorage("ui2OnboardingDone") private var onboardingDone = false
-    @State private var selected = 0
 
-    private struct Tile: Identifiable {
-        let id: Int
-        let icon: String
+    private struct Page {
         let title: String
-        let detail: String
+        let body: String
     }
 
-    private let tiles: [Tile] = [
-        Tile(id: 0, icon: "music.note.list", title: "导入 MIDI",
-             detail: "左下角「…」导入曲目，封面按曲目内容自动生成。"),
-        Tile(id: 1, icon: "play.circle.fill", title: "播放",
-             detail: "右下圆形封面打开全屏播放、音轨、卷帘与混音。"),
-        Tile(id: 2, icon: "cube.box.fill", title: "MC 工坊",
-             detail: "把曲目导出成命令方块音乐，注入存档副本。"),
-        Tile(id: 3, icon: "waveform", title: "音色库",
-             detail: "音符盒合成或 SoundFont，支持导入 .sf2。"),
-        Tile(id: 4, icon: "pencil.and.ruler", title: "编辑草稿",
-             detail: "改音符自动存草稿，导出生成全新 MIDI 文件。"),
+    private let pages: [Page] = [
+        Page(title: "MC音乐工坊",
+             body: "把 MIDI 带进 Minecraft。"),
+        Page(title: "导入 MIDI",
+             body: "多选导入，重复的自动跳过。"),
+        Page(title: "先听，再导出",
+             body: "实时预览就是注入后的声音。"),
+        Page(title: "注入或导出",
+             body: "批量注入存档，或导出函数与结构。"),
+        Page(title: "为解决问题的人打造的移动端应用",
+             body: ""),
     ]
 
     var body: some View {
         ZStack {
-            DesignTokens.canvas.ignoresSafeArea()
-            // 青蓝顶部背光（引导页专属，非通用底）
-            RadialGradient(
-                colors: [themeStore.accentColor.opacity(0.38),
-                         themeStore.accentColor.opacity(0.16),
-                         Color.clear],
-                center: .top, startRadius: 0, endRadius: 520)
+            DesignTokens.duetCanvas.ignoresSafeArea()
+            DuetWanderingLine(seed: Double(page) * 1.7,
+                              reduceMotion: reduceMotion)
                 .ignoresSafeArea()
-            VStack(alignment: .leading,
-                   spacing: isLandscape ? 8 : 18) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("MC音乐工坊")
-                        .font(DesignTokens.titleFont(
-                            isLandscape ? 26 : 34))
-                        .foregroundStyle(DesignTokens.ink)
-                }
-                .padding(.top, 10)
-
-                if isLandscape {
-                    // 横屏五磁贴单行：原两行堆叠总高
-                    // 超 390 屏高会挤没按钮
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(tiles) { tile in
-                            tileView(tile, tall: true)
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: 12) {
-                        tileView(tiles[0], tall: true)
-                            .frame(maxWidth: .infinity)
-                        VStack(spacing: 12) {
-                            tileView(tiles[1], tall: false)
-                            tileView(tiles[2], tall: false)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    HStack(spacing: 12) {
-                        tileView(tiles[3], tall: false)
-                        tileView(tiles[4], tall: false)
+                .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Spacer()
+                    if page < pages.count - 1 {
+                        Button("跳过") { onFinish() }
+                            .font(.system(size: 16,
+                                          weight: .medium))
+                            .foregroundStyle(
+                                DesignTokens.duetInkSecondary)
+                            .frame(minWidth: 56, minHeight: 44)
+                            .accessibilityLabel("跳过开屏引导")
+                    } else {
+                        Color.clear.frame(width: 56, height: 44)
                     }
                 }
-
-                Text(tiles[selected].detail)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(DesignTokens.ink.opacity(0.85))
-                    .frame(minHeight: isLandscape ? 20 : 40,
-                           alignment: .topLeading)
-                    .id(selected)
-                    .transition(.gradientBlurPop)
-                    .animation(UI2Motion.resolve(
-                                   reduceMotion: reduceMotion,
-                                   .easeInOut(duration: 0.2)),
-                               value: selected)
-
                 Spacer(minLength: 0)
-                WhiteCapsuleButton(title: "开始使用") {
-                    onboardingDone = true
-                    onStart()
+                TabView(selection: $page) {
+                    ForEach(pages.indices, id: \.self) { i in
+                        VStack(alignment: .leading,
+                               spacing: DesignTokens.titleGap) {
+                            Text(pages[i].title)
+                                .font(DesignTokens.serifTitleFont(
+                                    isLandscape ? 30 : 40))
+                                .foregroundStyle(
+                                    DesignTokens.duetInk)
+                                .fixedSize(horizontal: false,
+                                           vertical: true)
+                            if !pages[i].body.isEmpty {
+                                Text(pages[i].body)
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(
+                                        DesignTokens
+                                            .duetInkSecondary)
+                            }
+                        }
+                        .frame(maxWidth: 560,
+                               alignment: .leading)
+                        .frame(maxWidth: .infinity,
+                               alignment: .leading)
+                        .tag(i)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: isLandscape ? 150 : 210)
+                HStack(spacing: 8) {
+                    ForEach(pages.indices, id: \.self) { i in
+                        Capsule()
+                            .fill(i == page
+                                  ? DesignTokens.duetOrange
+                                  : DesignTokens
+                                      .duetInkSecondary
+                                      .opacity(0.4))
+                            .frame(width: i == page ? 20 : 8,
+                                   height: 8)
+                    }
+                }
+                .padding(.vertical, DesignTokens.gap)
+                .accessibilityLabel(
+                    "第 \(page + 1) 页，共 \(pages.count) 页")
+                Button {
+                    if page < pages.count - 1 {
+                        withAnimation(UI2Motion.resolve(
+                            reduceMotion: reduceMotion,
+                            .easeInOut(duration: 0.35))) {
+                            page += 1
+                        }
+                    } else {
+                        onFinish()
+                    }
+                } label: {
+                    Text(page < pages.count - 1
+                         ? "下一步" : "开始使用")
+                        .font(.system(size: 17,
+                                      weight: .semibold))
+                        .foregroundStyle(
+                            DesignTokens.primaryInk)
+                        .frame(maxWidth: .infinity,
+                               minHeight: 56)
+                        .background(DesignTokens.primaryFill,
+                                    in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+            }
+            .frame(maxWidth: isLandscape ? 860 : 680)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.bottom, DesignTokens.margin)
+        }
+    }
+}
+
+/// 橙线游荡层：纯绘制不吃触摸。路径为多正弦叠加的
+/// 伪随机平滑曲线，线头沿全屏游荡并周期性打圈；
+/// 尾迹取过去采样点逐段降透明。动画可打断
+/// （切页换种子即接续新路径，无队列）。
+private struct DuetWanderingLine: View {
+    var seed: Double
+    var reduceMotion: Bool
+
+    var body: some View {
+        if reduceMotion {
+            Canvas { context, size in
+                draw(context: context, size: size, time: 6)
+            }
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
+                timeline in
+                Canvas { context, size in
+                    draw(context: context, size: size,
+                         time: timeline.date
+                             .timeIntervalSinceReferenceDate)
                 }
             }
-            .frame(maxWidth: isLandscape ? 860 : .infinity)
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, 12)
         }
     }
 
-    private func tileView(_ tile: Tile, tall: Bool) -> some View {
-        let isSelected = selected == tile.id
-        return Button {
-            withAnimation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.25))) {
-                selected = tile.id
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Image(systemName: tile.icon)
-                    .font(.system(size: isLandscape ? 20 : 24,
-                                  weight: .semibold))
-                    .foregroundStyle(DesignTokens.ink)
-                Spacer(minLength: isLandscape ? 8 : 14)
-                Text(tile.title)
-                    .font(DesignTokens.headingFont(
-                        isLandscape ? 16 : 18))
-                    .foregroundStyle(DesignTokens.ink)
-            }
-            .padding(isLandscape ? 12 : 18)
-            .frame(maxWidth: .infinity,
-                   minHeight: tall
-                       ? (isLandscape ? 118 : 220)
-                       : (isLandscape ? 62 : 110),
-                   alignment: .leading)
-            .background(isSelected ? DesignTokens.cardStrong
-                            : DesignTokens.card,
-                        in: RoundedRectangle(
-                            cornerRadius: DesignTokens.cardRadius,
-                            style: .continuous))
-            .overlay(RoundedRectangle(
-                cornerRadius: DesignTokens.cardRadius,
-                style: .continuous)
-                .stroke(isSelected ? DesignTokens.accent
-                            : DesignTokens.glassStroke,
-                        lineWidth: isSelected ? 1 : 0.5))
-            .contentShape(RoundedRectangle(
-                cornerRadius: DesignTokens.cardRadius,
-                style: .continuous))
+    private func point(at time: Double,
+                       size: CGSize) -> CGPoint {
+        let t = time * 0.55 + seed
+        let x = 0.5 + 0.40 * sin(t * 0.71)
+            + 0.07 * sin(t * 1.93 + 1.3)
+        let y = 0.48 + 0.40 * sin(t * 0.53 + 2.1)
+            + 0.08 * cos(t * 1.57)
+        return CGPoint(x: size.width * x,
+                       y: size.height * y)
+    }
+
+    private func draw(context: GraphicsContext,
+                      size: CGSize, time: Double) {
+        let steps = 110
+        var previous = point(at: time - Double(steps) * 0.045,
+                             size: size)
+        for i in 1...steps {
+            let p = point(
+                at: time - Double(steps - i) * 0.045,
+                size: size)
+            let ratio = Double(i) / Double(steps)
+            var path = Path()
+            path.move(to: previous)
+            path.addLine(to: p)
+            context.stroke(
+                path,
+                with: .color(DesignTokens.duetOrange
+                    .opacity(0.08 + 0.85 * ratio * ratio)),
+                style: StrokeStyle(
+                    lineWidth: 1 + 2.5 * ratio,
+                    lineCap: .round))
+            previous = p
         }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        // 线头光点
+        let head = point(at: time, size: size)
+        for (radius, alpha) in [(22.0, 0.10), (12.0, 0.18)] {
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: head.x - radius, y: head.y - radius,
+                    width: radius * 2, height: radius * 2)),
+                with: .color(DesignTokens.duetOrange
+                    .opacity(alpha)))
+        }
+        context.fill(
+            Path(ellipseIn: CGRect(
+                x: head.x - 4, y: head.y - 4,
+                width: 8, height: 8)),
+            with: .color(DesignTokens.duetOrange))
     }
 }

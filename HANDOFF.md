@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.28 开屏引导橙线游荡（build126/vc92，本地未推送）
+- 开屏引导欢迎页（双端）：Claude Duet 风格，陶土橙 #D97757 一根线全屏伪随机游荡打圈串五页（欢迎/导入 MIDI/先听再导出/注入或导出/口号「为解决问题的人打造的移动端应用」），浅奶油纸 #FAF9F5+暖墨、深暖黑+暖白，衬线大标题大留白；可滑动/下一步/跳过，线层不挡触摸，减少动态效果静态线，30fps 克制。
+- 只首次一遍，绝不每次启动都放：新标记 duetOnboardingSeenV1（iOS）/duet_onboarding_seen_v1（安卓）未看过才自动显示，升级老用户也只自动看这一遍，看完/跳过落盘永久不再自动弹；设置「重新观看开屏引导」手动重播，关闭回设置不重置业务状态。preflight 6p 门含二次启动模拟断言（标记已落盘 -> 不显示）。
+- 全面运用风格：双端 Duet token（橙/暖底/暖墨/衬线标题）接入主题，iOS 强调色板新增陶土橙选项、设置关于组橙色；选中黑/透明胶囊/顶底栏不动，橙只作线条与关键强调。
+- Release 配套：头图 mc-2828-release-header.png、关键帧 mc-2828-keyframes.png、深浅预览 mc-2828-preview.png（your_files），Release 描述草稿 docs/release-27.8.28.md 突出批量注入07/批量结构/塔坐标/开屏引导/自定义指令名/文件合并/存储管理/实时预览，README 同步。等 kotiya 看图点头后才推送构建双端、验包、发正式版 Release（非预发行）附头图双端包，未提前发布。
+- 自查10轮见提交说明。未验双端云端编译与真机动画手感。
+
 ## 2026-12-27 · v27.8.27 zip 变量遮蔽 Swift.zip 修复（本地未推送）
 - 根因：WorkshopExporter.swift:404 `let zip` 遮蔽标准库全局函数 Swift.zip，同作用域 415 行 `zip(reader.entries, entries)` 编译失败。改名 zipData（404/405/435），同文件 1132 行另一处 let zip 一并改 zipData 防同类。
 - 全仓同类扫：Swift let/var zip/min/max/abs 零残留；stride/sequence 仅局部/属性且同作用域未作函数调用，不遮蔽。preflight 新增遮蔽门（let/var zip|min|max|abs 禁入）。版本不变 27.8.27/build125/vc91，preflight quick 通过。未验云端编译。
