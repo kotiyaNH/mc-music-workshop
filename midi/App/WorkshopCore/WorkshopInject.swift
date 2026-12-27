@@ -37,7 +37,10 @@ enum WCInjector {
             manifestName: manifestName,
             liveTableCount: info.liveTables.count,
             warning: [level.warning, stateNote, walNote]
-                .compactMap { $0 }.joined(separator: "；"))
+                .compactMap { $0 }.joined(separator: "；"),
+            spawnX: level.spawn?.0,
+            spawnY: level.spawn?.1,
+            spawnZ: level.spawn?.2)
     }
 
     struct LevelProbe {
@@ -49,6 +52,8 @@ enum WCInjector {
         /// level.dat 存在但解析失败（一步注入据此
         /// 明示拒绝，不假装已开命令开关）。
         var parseFailed = false
+        /// 存档出生点 SpawnX/Y/Z（塔默认坐标用）。
+        var spawn: (Int, Int, Int)?
     }
 
     /// 命令开关字段名（根字段与嵌套 gamerule
@@ -260,6 +265,15 @@ enum WCInjector {
                 $0.0.hasPrefix("netease") || $0.0 == "prid"
             } ? .netease : .international
             let patched = try patchedLevelDatData(existing: raw)
+            func fieldInt(_ name: String) -> Int? {
+                fields.first { $0.0 == name }?.1.intValue
+            }
+            let spawn: (Int, Int, Int)? =
+                if let x = fieldInt("SpawnX"),
+                   let y = fieldInt("SpawnY"),
+                   let z = fieldInt("SpawnZ") {
+                    (x, y, z)
+                } else { nil }
             return LevelProbe(
                 syntax: syntax,
                 commandsEnabled: patched.originallyEnabled,
@@ -269,7 +283,8 @@ enum WCInjector {
                 warning: patched.originallyEnabled
                     ? nil
                     : "存档命令开关原为关/未声明，"
-                        + "已在副本打开（含嵌套 gamerule）")
+                        + "已在副本打开（含嵌套 gamerule）",
+                spawn: spawn)
         } catch {
             return LevelProbe(
                 syntax: nil, commandsEnabled: nil,
@@ -415,6 +430,29 @@ enum WCInjector {
             throw WCError("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。")
         }
+        // 塔生成坐标：自定义 XYZ 或默认出生点附近；
+        // 解析结果写进模板 structure_world_origin，
+        // 回执明示占地范围，加载前先确认无建筑防盖。
+        let origin = effectiveOpt.towerOrigin(
+            sizeX: estimate.sizeX, spawn: level.spawn)
+        effectiveOpt.towerOriginCustom = true
+        effectiveOpt.towerX = origin.0
+        effectiveOpt.towerY = origin.1
+        effectiveOpt.towerZ = origin.2
+        warnings.append(
+            "塔生成坐标（占地最小角）"
+            + " X \(origin.0) Y \(origin.1) Z \(origin.2)，"
+            + "占地 X \(origin.0).."
+            + "\(origin.0 + estimate.sizeX - 1)、"
+            + "Y \(origin.1).."
+            + "\(origin.1 + estimate.sizeY - 1)、"
+            + "Z \(origin.2).."
+            + "\(origin.2 + estimate.sizeZ - 1)；"
+            + (opt.towerOriginCustom
+               ? "自定义坐标。"
+               : "默认出生点附近。")
+            + "用结构方块在该坐标加载前，先确认"
+            + "占地范围内没有建筑，避免覆盖。")
         let template = try WCExporter.buildStructure(
             song: song, opt: effectiveOpt,
             onProgress: { p, stage in onProgress(p * 0.45, stage) },

@@ -336,6 +336,114 @@ enum WCExporter {
             sizeZ: estimate.sizeZ, warning: warning, verified: true)
     }
 
+
+    /// 批量结构导出（27.8.27）：01 勾选多首，每首独立
+    /// .mcstructure 打包一个 zip。任一首超限/无命令/
+    /// 校验失败整批抛错不落盘，不交半成品。结构方块
+    /// 一次只能加载一个结构，进游戏逐个加载。
+    static func exportBatchStructureToFile(
+        items: [(song: WCSong, opt: WCOptions)],
+        destination: URL, fileName: String,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        guard items.count >= 2 else {
+            throw WCError("批量结构至少勾选 2 首歌")
+        }
+        var entries: [WCZip.Entry] = []
+        var usedNames: Set<String> = []
+        var totalBlocks = 0
+        var totalEvents = 0
+        var maxSize = [0, 0, 0]
+        for (index, item) in items.enumerated() {
+            try cancel?.check()
+            let estimate = WCEngine.estimate(item.song, item.opt)
+            if let limitError = estimate.limitError {
+                throw WCError("《\(item.opt.title)》\(limitError)")
+            }
+            guard estimate.events > 0 else {
+                throw WCError("《\(item.opt.title)》"
+                    + "没有可导出的命令")
+            }
+            let base = Double(index) / Double(items.count)
+            let span = 1.0 / Double(items.count)
+            onProgress(base, "批量结构 \(index + 1)/"
+                + "\(items.count)《\(item.opt.title)》…")
+            let data = try buildStructure(
+                song: item.song, opt: item.opt,
+                onProgress: { fraction, _ in
+                    onProgress(base + fraction * span * 0.9,
+                               "批量结构 \(index + 1)/"
+                               + "\(items.count)"
+                               + "《\(item.opt.title)》…")
+                }, cancel: cancel)
+            try verifyStructure(
+                data, expectedBlocks: estimate.blocks,
+                expectedSize: [estimate.sizeX,
+                               estimate.sizeY,
+                               estimate.sizeZ])
+            let stem = WCEngine.sanitizeFileBase(
+                item.opt.title, fallback: "音乐")
+                + "-\(item.opt.syntax.label)"
+            var name = stem + ".mcstructure"
+            var suffix = 2
+            while usedNames.contains(name) {
+                name = stem + "-\(suffix).mcstructure"
+                suffix += 1
+            }
+            usedNames.insert(name)
+            entries.append(WCZip.Entry(name: name, data: data))
+            totalBlocks += estimate.blocks
+            totalEvents += estimate.events
+            maxSize = [max(maxSize[0], estimate.sizeX),
+                       max(maxSize[1], estimate.sizeY),
+                       max(maxSize[2], estimate.sizeZ)]
+        }
+        try cancel?.check()
+        onProgress(0.95, "打包 \(entries.count) 个结构文件…")
+        let zip = try WCZip.write(entries: entries)
+        try WCAtomicFile.write(zip, to: destination)
+        // 回读校验：zip 条目数/文件名与生成一致，
+        // 每条解出再验结构 size/实体数。
+        do {
+            let reader = try WCZipReader(url: destination)
+            defer { reader.close() }
+            guard reader.entries.count == entries.count else {
+                throw WCError("批量结构回读校验失败："
+                    + "文件数不一致")
+            }
+            for (meta, entry) in zip(reader.entries, entries) {
+                guard meta.name == entry.name else {
+                    throw WCError("批量结构回读校验失败："
+                        + "文件名不一致")
+                }
+                let data = try reader.entryData(
+                    meta, maxBytes: max(meta.rawSize, 1))
+                guard data == entry.data else {
+                    throw WCError("批量结构回读校验失败："
+                        + "\(meta.name) 内容不一致")
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        onProgress(1, "批量结构导出完成")
+        let names = entries.map(\.name).joined(separator: "、")
+        return WCReceipt(
+            kind: .structure, fileName: fileName,
+            url: destination, byteCount: zip.count,
+            syntax: items[0].opt.syntax,
+            blocks: totalBlocks, events: totalEvents,
+            sizeX: maxSize[0], sizeY: maxSize[1],
+            sizeZ: maxSize[2],
+            warning: "共 \(entries.count) 个结构文件："
+                + names + "。解压后逐个用结构方块"
+                + "加载进存档（一个结构方块一次加载"
+                + "一个结构）。",
+            verified: true)
+    }
+
     private static func verifyExportedFile(
         at url: URL, kind: WCExportKind,
         saveEncryption: WCSaveEncryption, expectedBytes: Int,
@@ -552,7 +660,10 @@ enum WCExporter {
         w.compoundEnd()
         w.compoundEnd()
         w.compoundEnd()
-        w.tListInt("structure_world_origin", [0, 0, 0])
+        w.tListInt("structure_world_origin",
+                   opt.towerOriginCustom
+                   ? [opt.towerX, opt.towerY, opt.towerZ]
+                   : [0, 0, 0])
         w.compoundEnd()
         prog(0.9, "回读校验结构…")
         let bytes = try w.finish()
@@ -819,9 +930,10 @@ enum WCExporter {
         try cancel?.check()
         onProgress(0.08, "布局命令方块塔…")
         let layout = try WCEngine.layout(blocks: blocks.count, opt: opt)
-        let originX = -layout.sizeX / 2
-        let originY = 10
-        let originZ = 4
+        let origin = opt.towerOrigin(sizeX: layout.sizeX)
+        let originX = origin.0
+        let originY = origin.1
+        let originZ = origin.2
         let buttonFacing = opt.layout == .dense ? 2 : 1
         let blockFacings = WCEngine.facings(
             positions: layout.positions)
@@ -870,7 +982,7 @@ enum WCExporter {
 
         let minChunkX = floorDiv(originX, 16) - 1
         let maxChunkX = floorDiv(originX + layout.sizeX - 1, 16) + 1
-        let minChunkZ = -1
+        let minChunkZ = floorDiv(originZ, 16) - 1
         let maxChunkZ = floorDiv(originZ + layout.sizeZ - 1, 16) + 1
         let chunkTotal = (maxChunkX - minChunkX + 1)
             * (maxChunkZ - minChunkZ + 1)

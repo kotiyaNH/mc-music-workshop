@@ -523,6 +523,14 @@ struct WCOptions: Equatable, Sendable {
     /// 每桶行数上限（27.8.25）：默认推荐最优 4000，
     /// 500...8000 可调；越大文件越少、每 tick 求值越重。
     var bucketLineCap: Int
+    /// 塔生成坐标（27.8.27）：custom=false 默认出生点
+    /// 附近（注入时按存档 Spawn 解析，世界导出用
+    /// 出生点 0,10,0 附近）；true 用 towerX/Y/Z
+    /// 作塔占地最小角。防盖建筑：预览显示占地范围。
+    var towerOriginCustom: Bool
+    var towerX: Int
+    var towerY: Int
+    var towerZ: Int
 
     init(title: String,
          commandName: String = "",
@@ -540,7 +548,10 @@ struct WCOptions: Equatable, Sendable {
          layerEnabled: Bool = false,
          layerSound: WCSound = .bell,
          saveEncryption: WCSaveEncryption = .decrypted,
-         bucketLineCap: Int = WCMcFolder.recommendedBucketLineCap) {
+         bucketLineCap: Int = WCMcFolder.recommendedBucketLineCap,
+         towerOriginCustom: Bool = false,
+         towerX: Int = 0, towerY: Int = 10,
+         towerZ: Int = 4) {
         self.title = String(title.prefix(256))
         self.commandName = commandName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.structureName = String(structureName.prefix(128))
@@ -563,6 +574,22 @@ struct WCOptions: Equatable, Sendable {
         self.layerSound = layerSound
         self.saveEncryption = saveEncryption
         self.bucketLineCap = min(max(bucketLineCap, 500), 8000)
+        self.towerOriginCustom = towerOriginCustom
+        self.towerX = min(max(towerX, -30_000_000), 30_000_000)
+        self.towerY = min(max(towerY, -64), 319)
+        self.towerZ = min(max(towerZ, -30_000_000), 30_000_000)
+    }
+
+    /// 塔占地最小角：自定义用 XYZ，默认出生点附近
+    /// （spawn 为 nil 时世界出生点 0,10,0 附近）。
+    func towerOrigin(sizeX: Int,
+                     spawn: (Int, Int, Int)? = nil)
+        -> (Int, Int, Int) {
+        if towerOriginCustom {
+            return (towerX, towerY, towerZ)
+        }
+        let s = spawn ?? (0, 10, 0)
+        return (s.0 - sizeX / 2, s.1, s.2 + 4)
     }
 
     func validated() -> WCOptions {
@@ -576,7 +603,10 @@ struct WCOptions: Equatable, Sendable {
                   inventoryPreset: inventoryPreset,
                   layerEnabled: layerEnabled, layerSound: layerSound,
                   saveEncryption: saveEncryption,
-                  bucketLineCap: bucketLineCap)
+                  bucketLineCap: bucketLineCap,
+                  towerOriginCustom: towerOriginCustom,
+                  towerX: towerX, towerY: towerY,
+                  towerZ: towerZ)
     }
 
     /// 设置指纹：警告确认/上次导出失效判定用。
@@ -604,7 +634,10 @@ struct WCOptions: Equatable, Sendable {
                 autoSide ? "auto" : String(side), muted,
                 String(transpose), String(speed), volumes,
                 overrides, syntax.rawValue, preset, layer,
-                encryption, String(bucketLineCap)]
+                encryption, String(bucketLineCap),
+                towerOriginCustom
+                    ? "\(towerX),\(towerY),\(towerZ)"
+                    : "spawn"]
             .joined(separator: "|")
     }
 }
@@ -699,6 +732,10 @@ struct WCProbeResult: Sendable {
     var manifestName: String
     var liveTableCount: Int
     var warning: String?
+    /// 存档出生点（level.dat SpawnX/Y/Z），无则 nil。
+    var spawnX: Int? = nil
+    var spawnY: Int? = nil
+    var spawnZ: Int? = nil
 }
 
 /// 导出记录（与旧版 UserDefaults JSON 格式兼容，同键同字段）。

@@ -584,6 +584,14 @@ internal fun Ui2WorkshopPanel(
     }
     val layerSound = Sound.entries.firstOrNull { it.name == layerSoundName }
         ?: Sound.BELL
+    // 塔生成坐标（27.8.27）：默认出生点附近，
+    // 自定义 XYZ 为占地最小角。
+    var towerOriginCustom by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var towerXText by rememberSaveable { mutableStateOf("0") }
+    var towerYText by rememberSaveable { mutableStateOf("10") }
+    var towerZText by rememberSaveable { mutableStateOf("4") }
     var presetEnabled by rememberSaveable {
         mutableStateOf(wsOptions.presetEnabled)
     }
@@ -1399,6 +1407,13 @@ internal fun Ui2WorkshopPanel(
             layerSound = layerSound,
             saveEncryption = effectiveSaveEncryption,
             bucketLineCap = bucketLineCap,
+            towerOriginCustom = towerOriginCustom,
+            towerX = towerXText.toIntOrNull()
+                ?.coerceIn(-30_000_000, 30_000_000) ?: 0,
+            towerY = towerYText.toIntOrNull()
+                ?.coerceIn(-64, 319) ?: 10,
+            towerZ = towerZText.toIntOrNull()
+                ?.coerceIn(-30_000_000, 30_000_000) ?: 4,
             syntax = previewSyntax,
             inventoryPreset = InventoryPreset(
                 enabled = presetEnabled,
@@ -1680,6 +1695,268 @@ internal fun Ui2WorkshopPanel(
                 statusError = true
             } finally {
                 temps.forEach { it.delete() }
+                exporting = false
+                exportJob = null
+            }
+        }
+        return true
+    }
+
+    /** 批量结构导出（27.8.27）：01 勾选多首，
+     * 每首独立 .mcstructure 打包一个 zip，共勾选
+     * 首数个文件；任一首失败整批不发布。结构方块
+     * 一次加载一个结构，进游戏逐个加载。 */
+    fun startBatchStructureExport(): Boolean {
+        val items = batchSongs()
+        if (items.size < 2) {
+            status = "批量结构至少勾选 2 首歌"
+            statusError = true
+            return false
+        }
+        if (exporting) return false
+        val kind = Ui2ExportKind.STRUCTURE
+        val mm = mismatch(kind)
+        val key = kind.name + ":batch:" +
+            effectiveSyntax(kind).name
+        if (mm != null && mismatchKey != key) {
+            mismatchKey = key
+            status = "警告：$mm。不会强制改你的选择；" +
+                "再点一次按所选语法继续，或回 02 换语法"
+            statusError = false
+            return false
+        }
+        val titles = items.map { batchTitle(it) }
+        val eff = effectiveSyntax(kind)
+        val tag = if (eff ==
+            CommandSyntax.INTERNATIONAL
+        ) {
+            "国际新语法"
+        } else {
+            "网易旧语法"
+        }
+        val fileName = "批量结构-${items.size}首-$tag.zip"
+        val sourceKey = "batch-structure:" +
+            items.joinToString(",") { it.id }
+        exporting = true
+        progress = 0f
+        stage = "批量结构准备…"
+        status = null
+        exportJob = scope.launch {
+            var pendingFile: File? = null
+            try {
+                val out = withContext(Dispatchers.Default) {
+                    val dir = File(
+                        context.cacheDir, "exports",
+                    ).apply { mkdirs() }
+                    val target = File.createTempFile(
+                        "ws-batch-structure-",
+                        "-$fileName", dir,
+                    )
+                    pendingFile = target
+                    val entries =
+                        mutableListOf<Pair<String, ByteArray>>()
+                    val usedNames = mutableSetOf<String>()
+                    var totalBlocks = 0
+                    var totalEvents = 0
+                    items.forEachIndexed { index, item ->
+                        val file = item.file
+                            ?: throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    "没有本地文件",
+                            )
+                        if (file.length() >
+                            CoreMidi.MAX_INPUT_BYTES
+                        ) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    "文件超过上限",
+                            )
+                        }
+                        stage = "批量结构 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》解析中…"
+                        progress =
+                            index.toFloat() / items.size
+                        val parsedSong =
+                            parseWorkshopSong(
+                                file.readBytes(), file.name,
+                            ).song
+                        val opts = optionsFor(16).copy(
+                            title = titles[index],
+                            mutedChannels = emptySet(),
+                            soundOverrides = emptyMap(),
+                            transpose = 0,
+                            channelVolumes = emptyMap(),
+                            layerEnabled = false,
+                            syntax = eff,
+                        )
+                        val est = MusicExporter.estimate(
+                            parsedSong, opts,
+                        )
+                        if (est.overLimit) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    (est.overLimitReason
+                                        ?: "导出超限"),
+                            )
+                        }
+                        if (est.events <= 0) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    "没有可导出的命令",
+                            )
+                        }
+                        stage = "批量结构 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》生成中…"
+                        val bytes =
+                            MusicExporter.buildStructure(
+                                parsedSong, opts,
+                                { fraction, _ ->
+                                    progress =
+                                        (index + fraction) /
+                                            items.size
+                                },
+                                {
+                                    if (exportJob
+                                            ?.isCancelled == true
+                                    ) {
+                                        throw CancellationException(
+                                            "导出已取消",
+                                        )
+                                    }
+                                },
+                            )
+                        val stem = MusicExporter
+                            .sanitizeFileBase(
+                                titles[index], "音乐",
+                            ) + "-$tag"
+                        var name = "$stem.mcstructure"
+                        var suffix = 2
+                        while (name in usedNames) {
+                            name =
+                                "$stem-$suffix.mcstructure"
+                            suffix++
+                        }
+                        usedNames += name
+                        entries += name to bytes
+                        totalBlocks += est.blocks
+                        totalEvents += est.events
+                    }
+                    stage = "打包 ${entries.size} 个结构文件…"
+                    val zipBytes =
+                        java.io.ByteArrayOutputStream()
+                            .also { buffer ->
+                                java.util.zip.ZipOutputStream(
+                                    buffer,
+                                ).use { zip ->
+                                    for ((name, bytes)
+                                        in entries) {
+                                        zip.putNextEntry(
+                                            java.util.zip
+                                                .ZipEntry(name),
+                                        )
+                                        zip.write(bytes)
+                                        zip.closeEntry()
+                                    }
+                                }
+                            }.toByteArray()
+                    val receipt =
+                        MusicExporter.writeAtomically(
+                            target, zipBytes,
+                        )
+                    // 回读校验：zip 条目数/文件名/内容
+                    // 与生成一致才发布。
+                    java.util.zip.ZipFile(target)
+                        .use { zip ->
+                            val metas =
+                                zip.entries().toList()
+                            require(
+                                metas.size == entries.size,
+                            ) {
+                                "批量结构回读校验失败：" +
+                                    "文件数不一致"
+                            }
+                            for ((meta, entry)
+                                in metas.zip(entries)) {
+                                require(
+                                    meta.name == entry.first,
+                                ) {
+                                    "批量结构回读校验失败：" +
+                                        "文件名不一致"
+                                }
+                                val data = zip
+                                    .getInputStream(meta)
+                                    .use { it.readBytes() }
+                                require(
+                                    data.contentEquals(
+                                        entry.second,
+                                    ),
+                                ) {
+                                    "批量结构回读校验失败：" +
+                                        "${meta.name} " +
+                                        "内容不一致"
+                                }
+                            }
+                        }
+                    Triple(
+                        target,
+                        entries.map { it.first },
+                        Triple(
+                            totalBlocks, totalEvents,
+                            receipt,
+                        ),
+                    )
+                }
+                val names = out.second
+                val detail = "批量结构导出完成：" +
+                    "${items.size} 首共 ${names.size} 个" +
+                    "结构文件（${names.joinToString("、")}），" +
+                    "${out.third.first} 块 · " +
+                    "${out.third.second} 命令 · " +
+                    "${out.first.length() / 1024} KB · " +
+                    "SHA ${out.third.third.shortSha}" +
+                    "（已回读校验）。解压后逐个用" +
+                    "结构方块加载进存档（一个结构" +
+                    "方块一次加载一个结构）。"
+                receipt = Ui2Receipt(
+                    sourceKey,
+                    "${items.size} 首歌批量结构",
+                    fileName,
+                    null,
+                    detail,
+                    sourceLabel = "批量结构 · " +
+                        titles.joinToString("、"),
+                    sizeText = "共 ${names.size} 个文件 · " +
+                        "${out.first.length() / 1024} KB",
+                    headline = "批量结构导出完成，未注入存档",
+                    method = "批量导出结构文件" +
+                        "（每首独立 .mcstructure 打包 zip）",
+                    inGame = "解压 zip 后逐个用结构方块" +
+                        "加载每个 .mcstructure，" +
+                        "按按钮播放各自曲目",
+                    exportedWhat = "结构批量包：$fileName" +
+                        "（内含 ${names.size} 个 " +
+                        ".mcstructure）",
+                    injectedWhat = "未注入任何存档",
+                )
+                retainExport(out.first, fileName, sourceKey)
+                pendingFile = null
+                progress = 1f
+                status = detail
+                statusError = false
+                handOffExport(out.first, fileName)
+            } catch (e: CancellationException) {
+                pendingFile?.delete()
+                status = "导出已取消"
+                statusError = false
+            } catch (e: Exception) {
+                pendingFile?.delete()
+                status = "批量结构导出失败：" +
+                    (e.message ?: "未知错误") +
+                    "（整批未发布）"
+                statusError = true
+            } finally {
                 exporting = false
                 exportJob = null
             }
@@ -2898,7 +3175,7 @@ internal fun Ui2WorkshopPanel(
                                 Alignment.CenterVertically,
                         ) {
                             Text(
-                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首（07 批量注入）",
+                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首（07 批量注入 / 06 批量结构）",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
@@ -3029,7 +3306,7 @@ internal fun Ui2WorkshopPanel(
                                                         contentDescription =
                                                             "勾选" +
                                                                 displayTitle(item) +
-                                                                "用于批量注入"
+                                                                "用于批量注入或批量结构导出"
                                                     },
                                             )
                                             Text(
@@ -3276,6 +3553,136 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    // 塔生成坐标（塔模块内选点）：默认
+                    // 出生点附近，自定义 XYZ 占地最小角，
+                    // 预览显示坐标与占地，防盖建筑。
+                    Ui2SwitchRow(
+                        "自定义塔生成坐标 XYZ",
+                        "关=默认出生点附近",
+                        towerOriginCustom,
+                    ) { towerOriginCustom = it }
+                    if (towerOriginCustom) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                        ) {
+                            for ((label, value, setter) in listOf(
+                                Triple("X", towerXText) {
+                                    v: String -> towerXText = v
+                                },
+                                Triple("Y", towerYText) {
+                                    v: String -> towerYText = v
+                                },
+                                Triple("Z", towerZText) {
+                                    v: String -> towerZText = v
+                                },
+                            )) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        label,
+                                        color = Color.White
+                                            .copy(alpha = 0.8f),
+                                        fontSize = 12.sp,
+                                        fontWeight =
+                                            FontWeight.Bold,
+                                    )
+                                    MochiTextField(
+                                        value = value,
+                                        onValueChange = { input ->
+                                            setter(
+                                                input.filter {
+                                                    it.isDigit() ||
+                                                        it == '-'
+                                                }.take(9),
+                                            )
+                                        },
+                                        modifier =
+                                            Modifier.fillMaxWidth(),
+                                        placeholder = label,
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                        ),
+                                        colors =
+                                            MochiTextFieldDefaults
+                                                .colors(
+                                                    container =
+                                                        Color.White
+                                                            .copy(
+                                                                alpha =
+                                                                    0.14f,
+                                                            ),
+                                                    content =
+                                                        Color.White,
+                                                    placeholder =
+                                                        Color.White
+                                                            .copy(
+                                                                alpha =
+                                                                    0.5f,
+                                                            ),
+                                                    cursor =
+                                                        Color.White,
+                                                    icon = Color.White
+                                                        .copy(
+                                                            alpha =
+                                                                0.7f,
+                                                        ),
+                                                    supporting =
+                                                        Color.White
+                                                            .copy(
+                                                                alpha =
+                                                                    0.65f,
+                                                            ),
+                                                ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (towerOriginCustom) {
+                            val x = towerXText.toIntOrNull() ?: 0
+                            val y = towerYText.toIntOrNull() ?: 10
+                            val z = towerZText.toIntOrNull() ?: 4
+                            val est2 = estimate
+                            if (est2 != null) {
+                                "生成坐标 X $x Y $y Z $z" +
+                                    "（占地最小角），占地" +
+                                    " X $x..${x + est2.sizeX - 1}、" +
+                                    "Y $y..${y + est2.sizeY - 1}、" +
+                                    "Z $z..${z + est2.sizeZ - 1}。"
+                            } else {
+                                "生成坐标 X $x Y $y Z $z" +
+                                    "（占地最小角）。"
+                            }
+                        } else {
+                            "生成坐标：默认出生点附近" +
+                                "（注入时按存档出生点解析" +
+                                (estimate?.let {
+                                    "，占地 ${it.sizeX}×" +
+                                        "${it.sizeY}×${it.sizeZ}"
+                                } ?: "") +
+                                "）；世界导出在出生点" +
+                                " 0,10,0 附近。"
+                        },
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "⚠ 加载/生成前先确认占地范围内" +
+                            "没有建筑，避免覆盖。默认坐标" +
+                            "在出生点附近（Z 向偏移 4 格，" +
+                            "不压出生点）。",
+                        color = Color(0xFFFFD166),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
                         "背包预置方块",
@@ -4472,6 +4879,11 @@ internal fun Ui2WorkshopPanel(
                                                     pendingInjectKind =
                                                         kind
                                                     onPickSave()
+                                                } else if (kind ==
+                                                    Ui2ExportKind.STRUCTURE &&
+                                                    batchSongs().size >= 2
+                                                ) {
+                                                    startBatchStructureExport()
                                                 } else {
                                                     startExport(kind)
                                                 }
@@ -4524,7 +4936,16 @@ internal fun Ui2WorkshopPanel(
                                                 Modifier.weight(1f),
                                             ) {
                                                 Text(
-                                                    kind.label,
+                                                    if (kind ==
+                                                        Ui2ExportKind.STRUCTURE &&
+                                                        batchSongs().size >= 2
+                                                    ) {
+                                                        "结构 .mcstructure" +
+                                                            "（批量 " +
+                                                            "${batchSongs().size} 首）"
+                                                    } else {
+                                                        kind.label
+                                                    },
                                                     color = Color.White,
                                                     fontSize = if (wide) {
                                                         15.sp
@@ -4535,7 +4956,18 @@ internal fun Ui2WorkshopPanel(
                                                         FontWeight.Bold,
                                                 )
                                                 Text(
-                                                    kind.desc,
+                                                    if (kind ==
+                                                        Ui2ExportKind.STRUCTURE &&
+                                                        batchSongs().size >= 2
+                                                    ) {
+                                                        "每首独立结构文件" +
+                                                            "打包 zip，共 " +
+                                                            "${batchSongs().size} 个" +
+                                                            "文件，逐个结构" +
+                                                            "方块加载"
+                                                    } else {
+                                                        kind.desc
+                                                    },
                                                     color = Color.White
                                                         .copy(
                                                             alpha = 0.75f,

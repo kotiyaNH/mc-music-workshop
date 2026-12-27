@@ -1234,7 +1234,14 @@ object MusicExporter {
         w.compoundEnd() // default
         w.compoundEnd() // palette
         w.compoundEnd() // structure
-        w.tListInt("structure_world_origin", intArrayOf(0, 0, 0))
+        w.tListInt(
+            "structure_world_origin",
+            if (opt.towerOriginCustom) {
+                intArrayOf(opt.towerX, opt.towerY, opt.towerZ)
+            } else {
+                intArrayOf(0, 0, 0)
+            },
+        )
         w.compoundEnd() // root
         prog(0.9f, "回读校验结构…")
         val bytes = w.bytes()
@@ -1745,9 +1752,10 @@ object MusicExporter {
         checkCancelled()
         onProgress(0.08f, "布局命令方块塔…")
         val (positions, button, size) = layoutPositions(blocks.size, effectiveOpt)
-        val originX = -size[0] / 2
-        val originY = 10
-        val originZ = 4
+        val origin = opt.towerOrigin(size[0])
+        val originX = origin.first
+        val originY = origin.second
+        val originZ = origin.third
         val buttonFacing = if (effectiveOpt.layout == LayoutKind.DENSE) 2 else 1
         val facingOf = mapOf(
             Triple(0, 1, 0) to 1, Triple(0, 0, -1) to 2, Triple(0, 0, 1) to 3,
@@ -1797,7 +1805,7 @@ object MusicExporter {
         // 区块范围：覆盖出生点与塔，并留一圈平坦地面
         val minChunkX = Math.floorDiv(originX, 16) - 1
         val maxChunkX = Math.floorDiv(originX + size[0] - 1, 16) + 1
-        val minChunkZ = -1
+        val minChunkZ = Math.floorDiv(originZ, 16) - 1
         val maxChunkZ = Math.floorDiv(originZ + size[2] - 1, 16) + 1
         val chunkTotal = (maxChunkX - minChunkX + 1) * (maxChunkZ - minChunkZ + 1)
         var chunkDone = 0
@@ -2369,6 +2377,7 @@ object MusicExporter {
             }
             // ---- 探测目标存档平台语法 + 命令开关（防成功但无声）----
             var detectedSyntax: CommandSyntax? = null
+            var spawn: Triple<Int, Int, Int>? = null
             var commandsPatched = false
             var patchedLevelDat: ByteArray? = null
             var levelDatEntryName: String? = null
@@ -2398,6 +2407,14 @@ object MusicExporter {
                         CommandSyntax.NETEASE
                     } else {
                         CommandSyntax.INTERNATIONAL
+                    }
+                    fun spawnInt(name: String): Int? =
+                        (fields[name] as? NbtValue.IntVal)?.value
+                    val sx = spawnInt("SpawnX")
+                    val sy = spawnInt("SpawnY")
+                    val sz = spawnInt("SpawnZ")
+                    if (sx != null && sy != null && sz != null) {
+                        spawn = Triple(sx, sy, sz)
                     }
                     fun flag(name: String): Int? = when (
                         val v = fields[name]
@@ -2470,11 +2487,37 @@ object MusicExporter {
                 opt.syntax
             }
             // 预置结构名强制跟随模板名，防背包结构方块指向不存在模板
+            val estForOrigin = estimate(song, opt)
+            val origin = opt.towerOrigin(
+                estForOrigin.sizeX, spawn,
+            )
+            addWarning(
+                "塔生成坐标（占地最小角）" +
+                    " X ${origin.first} Y ${origin.second}" +
+                    " Z ${origin.third}，占地" +
+                    " X ${origin.first}.." +
+                    "${origin.first + estForOrigin.sizeX - 1}、" +
+                    "Y ${origin.second}.." +
+                    "${origin.second + estForOrigin.sizeY - 1}、" +
+                    "Z ${origin.third}.." +
+                    "${origin.third + estForOrigin.sizeZ - 1}；" +
+                    if (opt.towerOriginCustom) {
+                        "自定义坐标。"
+                    } else {
+                        "默认出生点附近。"
+                    } +
+                    "用结构方块在该坐标加载前，先确认" +
+                    "占地范围内没有建筑，避免覆盖",
+            )
             val effectiveOpt = opt.copy(
                 syntax = effectiveSyntax,
                 inventoryPreset = opt.inventoryPreset.copy(
                     structureName = "",
                 ),
+                towerOriginCustom = true,
+                towerX = origin.first,
+                towerY = origin.second,
+                towerZ = origin.third,
             )
             val template = buildStructure(song, effectiveOpt, { p, stage ->
                 onProgress(p * 0.45f, stage)

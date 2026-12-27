@@ -2266,7 +2266,7 @@ struct UI2WorkshopView: View {
                                 style: .continuous))
                 HStack(spacing: 10) {
                     Text("已选 \(batchSelectedIDs.count) 首"
-                         + "（07 批量注入）")
+                         + "（07 批量注入 / 06 批量结构）")
                         .font(.system(size: 13,
                                       weight: .bold))
                         .foregroundStyle(.white)
@@ -2331,7 +2331,7 @@ struct UI2WorkshopView: View {
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel(
                         "勾选\(library.displayTitle(for: track))"
-                        + "用于批量注入")
+                        + "用于批量注入或批量结构导出")
                     .accessibilityAddTraits(
                         batchSelectedIDs.contains(track.id)
                         ? .isSelected : [])
@@ -2710,6 +2710,60 @@ struct UI2WorkshopView: View {
 
     // MARK: 04 布局
 
+    /// 塔坐标预览：自定义显示 XYZ 与占地终点，
+    /// 默认显示出生点附近（注入时按存档出生点解析）。
+    private var towerOriginPreviewText: String {
+        let size = session.estimate.map {
+            ($0.sizeX, $0.sizeY, $0.sizeZ)
+        }
+        if session.towerOriginCustom {
+            let x = session.towerX
+            let y = session.towerY
+            let z = session.towerZ
+            if let size {
+                return "生成坐标 X \(x) Y \(y) Z \(z)"
+                    + "（占地最小角），占地 X \(x).."
+                    + "\(x + size.0 - 1)、Y \(y).."
+                    + "\(y + size.1 - 1)、Z \(z).."
+                    + "\(z + size.2 - 1)。"
+            }
+            return "生成坐标 X \(x) Y \(y) Z \(z)"
+                + "（占地最小角，选曲后显示占地范围）。"
+        }
+        if let size {
+            return "生成坐标：默认出生点附近"
+                + "（注入时按存档出生点解析，"
+                + "占地 \(size.0)×\(size.1)×\(size.2)）；"
+                + "世界导出在出生点 0,10,0 附近。"
+        }
+        return "生成坐标：默认出生点附近"
+            + "（注入时按存档出生点解析）。"
+    }
+
+    private func towerCoordField(
+        _ label: String, value: Binding<Int>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white.opacity(0.8))
+            TextField(label, value: value,
+                      format: .number)
+                .keyboardType(.numbersAndPunctuation)
+                .font(.system(size: 15))
+                .foregroundStyle(.white)
+                .tint(DesignTokens.accentOnDark)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.28),
+                            in: RoundedRectangle(
+                                cornerRadius: DesignTokens.smallCardRadius,
+                                style: .continuous))
+                .accessibilityLabel("塔生成坐标\(label)")
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var layoutContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -2787,6 +2841,31 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.7))
             }
+            Divider().overlay(Color.white.opacity(0.18))
+            // 塔生成坐标（27.8.27，塔模块内选点）：
+            // 默认出生点附近，自定义 XYZ 为占地最小角；
+            // 预览显示坐标与占地范围，防盖建筑。
+            Toggle("自定义塔生成坐标 XYZ",
+                   isOn: $session.towerOriginCustom)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .tint(DesignTokens.accentOnDark)
+            if session.towerOriginCustom {
+                HStack(spacing: 8) {
+                    towerCoordField("X", value: $session.towerX)
+                    towerCoordField("Y", value: $session.towerY)
+                    towerCoordField("Z", value: $session.towerZ)
+                }
+            }
+            Text(towerOriginPreviewText)
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.8))
+            Text("⚠ 加载/生成前先确认占地范围内没有"
+                 + "建筑，避免覆盖。默认坐标在出生点"
+                 + "附近（Z 向偏移 4 格，不压出生点）。")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    DesignTokens.themed(hex: 0xFFD166))
             Divider().overlay(Color.white.opacity(0.18))
             // 曲名只在顶部统一面板一处填，不在这里重复
             workshopField(
@@ -3664,7 +3743,10 @@ struct UI2WorkshopView: View {
                 Text("所选歌的其它格式，曲名用顶部面板"
                      + "填的「\(effectiveExportTitle)」；"
                      + "注入所选歌和导出行为包在顶部面板；"
-                     + "第 07 种批量注入在 07 步，不在这里混排。"
+                     + "第 07 种批量注入在 07 步，不在这里混排；"
+                     + "01 勾选 2 首以上时，结构文件自动"
+                     + "批量导出（每首独立 .mcstructure "
+                     + "打包，共勾选首数个文件）。"
                      + "存出成功才记记录。")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.75))
@@ -3808,7 +3890,11 @@ struct UI2WorkshopView: View {
     private func exportDisabled(
         _ kind: WCExportKind
     ) -> Bool {
-        session.isExporting || session.song == nil || isParsing
+        if kind == .structure,
+           batchSelectedTracks.count >= 2 {
+            return session.isExporting || batchPreparing
+        }
+        return session.isExporting || session.song == nil || isParsing
             || session.estimate == nil
             || (!kind.isFunctionKind
                 && session.estimate?.isOverLimit == true)
@@ -3865,7 +3951,11 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(primary ? .black : .white)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
-                        Text(kind.label)
+                        Text(kind == .structure
+                             && batchSelectedTracks.count >= 2
+                             ? "结构文件 .mcstructure"
+                               + "（批量 \(batchSelectedTracks.count) 首）"
+                             : kind.label)
                             .font(.system(size: 15, weight: .bold))
                         if primary {
                             Text("主路")
@@ -3881,8 +3971,19 @@ struct UI2WorkshopView: View {
                     }
                         .foregroundStyle(primary ? .black : .white)
                         .multilineTextAlignment(.leading)
-                    Text(kind.detail(style: session.commandStyle)
-                        + functionPreviewSuffix(kind))
+                    Text(kind == .structure
+                         && batchSelectedTracks.count >= 2
+                         ? "01 已勾选 \(batchSelectedTracks.count) 首，"
+                           + "每首独立结构文件打包成 zip，"
+                           + "共 \(batchSelectedTracks.count) 个 "
+                           + ".mcstructure 文件；解压后逐个"
+                           + "用结构方块加载进存档。声部/移调"
+                           + "按原曲，不带当前混音。本次按"
+                           + session.commandStyle.resolve(
+                               suggested: kind.suggestedSyntax)
+                               .label + "导出。"
+                         : kind.detail(style: session.commandStyle)
+                           + functionPreviewSuffix(kind))
                         .font(.system(size: 11))
                         .foregroundStyle(primary
                                          ? Color.black.opacity(0.65)
@@ -3918,6 +4019,11 @@ struct UI2WorkshopView: View {
     }
 
     private func startExport(_ kind: WCExportKind) {
+        if kind == .structure,
+           batchSelectedTracks.count >= 2 {
+            startBatchStructure()
+            return
+        }
         if kind.isFunctionKind,
            let error = session.commandNameError {
             session.setStatus(error, .error); return
@@ -3960,6 +4066,71 @@ struct UI2WorkshopView: View {
                     ? session.commandName + ".mcpack"
                     : kind.fileName(
                         base: base, syntax: syntax)))
+    }
+
+    /// 批量结构导出：01 勾选多首，每首独立
+    /// .mcstructure 打包 zip，共勾选首数个文件。
+    private func startBatchStructure() {
+        let tracks = batchSelectedTracks
+        guard tracks.count >= 2 else {
+            session.setStatus(
+                "批量结构至少勾选 2 首歌", .warning)
+            return
+        }
+        if session.interceptSyntaxWarning(
+            kind: .structure) { return }
+        guard !session.isExporting, !batchPreparing else {
+            return
+        }
+        batchPreparing = true
+        pendingCardTitle =
+            "\(tracks.count) 首歌批量结构"
+        pendingCardDurationTicks = nil
+        pendingCardOriginalBytes = nil
+        pendingCardTargetSaveName = nil
+        let titles = tracks.map { batchTitle($0) }
+        let baseOpt = session.options(for: .structure)
+        let syntax = baseOpt.syntax
+        let fileName = "批量结构-\(tracks.count)首-"
+            + "\(syntax.label).zip"
+        let destination = exportDestination(
+            fileName: fileName)
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                () -> [(song: WCSong, opt: WCOptions)] in
+                try zip(tracks, titles).map { track, title in
+                    let parsed = try CoreLibrary.parse(
+                        track: track)
+                    let song = WCWorkshopSongFactory.make(
+                        track: track, title: title,
+                        parsed: parsed)
+                    var opt = baseOpt
+                    opt.title = title
+                    opt.commandName = ""
+                    opt.mutedChannels = []
+                    opt.soundOverrides = [:]
+                    opt.channelVolumes = [:]
+                    opt.transpose = 0
+                    opt.layerEnabled = false
+                    return (song: song, opt: opt)
+                }
+            }
+            await MainActor.run {
+                batchPreparing = false
+                switch result {
+                case .failure(let error):
+                    session.setStatus(
+                        "批量结构解析失败："
+                            + error.localizedDescription,
+                        .error)
+                case .success(let items):
+                    session.exportBatchStructure(
+                        items: items,
+                        destination: destination,
+                        fileName: fileName)
+                }
+            }
+        }
     }
 
     /// 混音台警告拦截：第一次点展示警告，同 kind+同设置
@@ -4153,10 +4324,21 @@ struct UI2WorkshopView: View {
             inGame = "把世界导入游戏，进世界按塔下按钮"
                 + "播放，活动栏显示「\(title)」和进度。"
         case .structure:
-            headline = "导出完成"
-            method = "导出结构文件"
-            inGame = "在已有存档里用结构方块加载，"
-                + "按按钮播放「\(title)」。"
+            if receipt.fileName.hasSuffix(".zip") {
+                headline = "批量结构导出完成"
+                method = "批量导出结构文件（每首独立"
+                    + " .mcstructure 打包 zip）"
+                inGame = "解压 zip 后，在已有存档里"
+                    + "逐个用结构方块加载每个 "
+                    + ".mcstructure（一个结构方块一次"
+                    + "加载一个结构），按按钮播放。"
+                    + (receipt.warning.map { $0 } ?? "")
+            } else {
+                headline = "导出完成"
+                method = "导出结构文件"
+                inGame = "在已有存档里用结构方块加载，"
+                    + "按按钮播放「\(title)」。"
+            }
         }
         let ext = (receipt.fileName as NSString)
             .pathExtension.lowercased()
@@ -4166,9 +4348,12 @@ struct UI2WorkshopView: View {
         case "mcworld": fileType = "存档 .mcworld"
         case "mcstructure": fileType = "结构文件 .mcstructure"
         case "zip":
-            fileType = receipt.kind == .injectFunctionSave
-                || receipt.kind == .injectSave
-                ? "存档副本 .zip" : "世界存档 .zip"
+            fileType = receipt.kind == .structure
+                ? "结构批量包 .zip（内含多个 .mcstructure）"
+                : receipt.kind == .injectFunctionSave
+                  || receipt.kind == .injectSave
+                  || receipt.kind == .batchInjectFunctionSave
+                  ? "存档副本 .zip" : "世界存档 .zip"
         default: fileType = ext.isEmpty ? "文件" : ".\(ext) 文件"
         }
         let growth = pendingCardOriginalBytes.map {

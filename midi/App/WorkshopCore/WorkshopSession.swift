@@ -159,6 +159,20 @@ final class WCWorkshopSession: ObservableObject {
             confirmedWarningKey = nil
         }
     }
+    /// 塔生成坐标（27.8.27）：默认出生点附近，
+    /// 自定义 XYZ 为塔占地最小角。
+    @Published var towerOriginCustom = false {
+        didSet { confirmedWarningKey = nil }
+    }
+    @Published var towerX = 0 {
+        didSet { confirmedWarningKey = nil }
+    }
+    @Published var towerY = 10 {
+        didSet { confirmedWarningKey = nil }
+    }
+    @Published var towerZ = 4 {
+        didSet { confirmedWarningKey = nil }
+    }
     @Published var structureName: String = "mystructure:音乐" {
         didSet { refreshDerived() }
     }
@@ -274,7 +288,10 @@ final class WCWorkshopSession: ObservableObject {
             inventoryPreset: inventoryPreset,
             layerEnabled: layerEnabled, layerSound: layerSound,
             saveEncryption: saveEncryption,
-            bucketLineCap: bucketLineCap)
+            bucketLineCap: bucketLineCap,
+            towerOriginCustom: towerOriginCustom,
+            towerX: towerX, towerY: towerY,
+            towerZ: towerZ)
     }
 
     /// 实时预览音符：与注入/导出同一批
@@ -525,6 +542,27 @@ final class WCWorkshopSession: ObservableObject {
             named.fileName = ext == "zip" ? zipName
                 : String(zipName.dropLast(4)) + ".mcworld"
             return named
+        }
+    }
+
+
+    /// 批量结构导出：items 已解析，每首各自 title，
+    /// 声部/移调按原曲（调用方已清混音设置）。
+    func exportBatchStructure(
+        items: [(song: WCSong, opt: WCOptions)],
+        destination: URL, fileName: String
+    ) {
+        if isExporting { return }
+        guard items.count >= 2 else {
+            setStatus("批量结构至少勾选 2 首歌", .warning)
+            return
+        }
+        if interceptSyntaxWarning(kind: .structure) { return }
+        runExport { token, progress in
+            try WCExporter.exportBatchStructureToFile(
+                items: items, destination: destination,
+                fileName: fileName, onProgress: progress,
+                cancel: token)
         }
     }
 

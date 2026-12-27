@@ -92,7 +92,25 @@ data class ExportOptions(
     val saveEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
     /** 每桶行数（27.8.25）：默认推荐最优 4000，500..8000。 */
     val bucketLineCap: Int = McPlaysoundScan.RECOMMENDED_BUCKET_LINE_CAP,
+    /** 塔生成坐标（27.8.27）：false 默认出生点附近，
+     * true 用 towerX/Y/Z 作占地最小角。 */
+    val towerOriginCustom: Boolean = false,
+    val towerX: Int = 0,
+    val towerY: Int = 10,
+    val towerZ: Int = 4,
 ) {
+    /** 塔占地最小角：自定义 XYZ 或出生点附近。 */
+    fun towerOrigin(
+        sizeX: Int,
+        spawn: Triple<Int, Int, Int>? = null,
+    ): Triple<Int, Int, Int> {
+        if (towerOriginCustom) {
+            return Triple(towerX, towerY, towerZ)
+        }
+        val s = spawn ?: Triple(0, 10, 0)
+        return Triple(s.first - sizeX / 2, s.second, s.third + 4)
+    }
+
     init {
         // 模型层全字段校验：坏值不许直达导出器（无声/坏档/命令注入）
         require(title.length <= 512 &&
@@ -109,6 +127,13 @@ data class ExportOptions(
         require(transpose in -48..48) { "移调异常（$transpose）" }
         require(speed.isFinite() && speed in 0.05..20.0) {
             "变速异常（$speed）"
+        }
+        require(towerX in -30_000_000..30_000_000 &&
+            towerZ in -30_000_000..30_000_000) {
+            "塔生成坐标 XZ 超出范围"
+        }
+        require(towerY in -64..319) {
+            "塔生成坐标 Y 超出 -64..319"
         }
         require(bucketLineCap in 500..8000) {
             "每桶行数异常（$bucketLineCap）"

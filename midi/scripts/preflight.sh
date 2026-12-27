@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.26}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-124}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-90}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.27}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-125}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-91}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -654,6 +654,27 @@ grep -q "expanded = -1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/u
 if grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift; then bad "iOS负间距层叠跳位回归"; fi
 if grep -q "scaleX = lift" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; then bad "安卓卡片缩放跳位回归"; fi
 echo "07批量/多选/全折叠门通过"
+
+say "6o. 批量结构门 (27.8.27)"
+grep -q "exportBatchStructureToFile" midi/App/WorkshopCore/WorkshopExporter.swift || bad "iOS缺批量结构核心"
+grep -q "exportBatchStructure" midi/App/WorkshopCore/WorkshopSession.swift || bad "iOS缺批量结构session"
+grep -q "startBatchStructure" midi/App/UI2/WorkshopUI.swift || bad "iOS缺批量结构入口"
+grep -q "startBatchStructureExport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺批量结构入口"
+for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
+  grep -q "批量结构" "$f" || bad "$f 缺批量结构文案"
+  grep -q "每首独立" "$f" || bad "$f 缺每首独立结构文案"
+  grep -q "逐个" "$f" || bad "$f 缺逐个加载文案"
+done
+grep -q "towerOrigin" midi/App/WorkshopCore/WorkshopModels.swift || bad "iOS缺塔坐标选项"
+grep -q "SpawnX" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS注入未解析出生点"
+grep -q "towerOrigin" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/ExportModels.kt || bad "安卓缺塔坐标选项"
+grep -q "SpawnX" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/MusicExporter.kt || bad "安卓注入未解析出生点"
+for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
+  grep -q "自定义塔生成坐标" "$f" || bad "$f 缺塔坐标选择"
+  grep -q "出生点附近" "$f" || bad "$f 缺默认出生点附近"
+  grep -q "防盖建筑\|避免覆盖" "$f" || bad "$f 缺防盖建筑警告"
+done
+echo "批量结构门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
