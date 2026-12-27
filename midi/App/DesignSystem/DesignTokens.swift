@@ -92,15 +92,14 @@ enum DesignTokens {
     static let selectionBottom = adaptive(
         dark: UIColor.white.withAlphaComponent(0.14),
         light: UIColor.black.withAlphaComponent(0.06))
-    /// 悬浮栏玻璃底衬 tint（27.8.12 重做）：regular
-    /// 玻璃在纯黑/近白画布上没身体，底衬先垫半
-    /// 不透明 tint 再上玻璃折射——深白 10% 托出
-    /// 轮廓、浅白 55% 保悬浮感；不全实底，内容
-    /// 仍模糊透出。禁 clear 玻璃（不自适应明暗）。
+    /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
+    /// 同透明同材质——圆钮是纯 glassEffect 无底色，
+    /// 胶囊旧垫深#1C1C1E@88%太不透（真机截图）。
+    /// 只留白6%/浅10%微光托轮廓，内容透出折射；
+    /// 选中滑块实心浅灰保留可辨。
     static let barGlassTint = adaptive(
-        dark: UIColor(red: 28 / 255, green: 28 / 255,
-                      blue: 30 / 255, alpha: 0.88),
-        light: UIColor.white.withAlphaComponent(0.72))
+        dark: UIColor.white.withAlphaComponent(0.06),
+        light: UIColor.white.withAlphaComponent(0.10))
     /// 顶/底栏选中块（27.8.17 回旧图）：深浅灰
     /// #66666B + 白字，非纯白刺眼；浅 #D9D9DE+黑字。
     /// 与 primaryFill（主操作键）分开，顶底同源。

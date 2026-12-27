@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.20 胶囊透玻璃（build118/vc84，本地未推送）
+- 根因：左右圆钮 NativeCircleLabel 纯 glassEffect 无底色透明，顶/底胶囊 GlassPlatter 垫 barGlassTint 深#1C1C1E@88% 太不透（真机截图流水线/记录+底胶囊）。barGlassTint 改白6%/浅10%微光，与圆钮同透明同材质，内容透出折射；选中滑块 #66666B 实心保留可辨。
+- 扫全App胶囊：GlassSegmentedBar（曲库/搜索/工坊顶+底Dock）共用 GlassPlatter 一处改全透；GlassSegmented/liquidGlassSurface 胶囊本无底色已透；Features 选中黑72%/主钮实心为选中/操作非栏体保留。安卓 Dock GlassTint alpha 0.74→0.18 同步透，选中#66666B保留，升vc84。
+- 自查10轮：1截图对照 2圆钮/胶囊材质grep 3全胶囊扫 4选中滑块保留grep 5安卓alpha同步 6版本27.8.20/118/vc84+preflight期望 7预览真实内容读回 8旧88%/0.74清零 9 preflight quick 10 diff压仓不入。未验双端编译真机透度。
+
 ## 2026-12-27 · v27.8.19 顶栏胶囊全对齐56（build117/vc83，本地未推送）
 - 根因：搜索曲库搜索/音色库、工坊流水线/记录走 FloatingTopSegmented 系统 segmented Picker，框高56但控件本体小一号，与圆钮56一大一小；曲库单曲胶囊是 GlassSegmentedBar 真56。FloatingTopSegmented 改同款 GlassSegmentedBar：高=barHeight56（横×0.85=48）、段字17（横15）、选中浅灰滑块同源、点已选中震动保留。
 - 段宽：搜索/工坊双段100×2、筛选三段66×3，胶囊总宽均210，402标尺 边24+圆56+隙16+胶囊210+隙16+圆56+边24=402，三页与曲库第一张对齐。

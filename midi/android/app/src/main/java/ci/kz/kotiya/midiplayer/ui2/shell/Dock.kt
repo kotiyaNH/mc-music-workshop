@@ -342,7 +342,7 @@ fun ShellDock(
             // tint 无模糊，与窗口/开始菜单不一致）；有模糊垫底
             // tint 略降透出环境光，API<31 自动降级纯 tint。
             .windowGlassBlur(ambient, ShellTokens.DockCorner.value) { false }
-            .background(ShellTokens.GlassTint.copy(alpha = 0.74f))
+            .background(ShellTokens.GlassTint.copy(alpha = 0.18f)) // 27.8.20 同iOS胶囊透玻璃
             .padding(horizontal = ShellTokens.TitleGap),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
