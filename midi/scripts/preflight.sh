@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.11}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-109}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-75}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.12}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-110}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-76}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -285,46 +285,45 @@ if "struct FloatingTopTitle:" not in glass:
 if not gate_bad:
     ok(gate, "无标题胶囊残留，纯标题走 FloatingTopTitle")
 
-# 门8 曲库顶栏结构（27.8.6 原生组件重构，kotiya 否决
-# 去玻璃朴素条）：分段须 UISegmentedControl、左右钮须
-# 原生玻璃 UIButton/UIMenu，玻璃全系统原生，不许自研
-# 玻璃模拟层（liquidGlassSurface/GlassEffectContainer）
-# 回顶栏，也不许 safeAreaBar+入场 offset 组合。
+# 门8 曲库顶栏结构（27.8.12 全部重做）：玻璃底衬
+# GlassSegmentedBar/GlassCircleLabel + SwiftUI Menu，
+# 平色 UISegmentedControl/裸玻璃钮桥接禁回归；
+# 不许 safeAreaBar+入场 offset 组合。
 gate = "曲库顶栏结构"
 gate_bad = 0
 explore = read("midi/App/UI2/UI2Explore.swift")
 explore_code = "\n".join(l for _, l in code_lines(explore))
 if ".safeAreaBar(edge: .top" in explore_code:
     fail(gate, "UI2Explore 顶栏又走 safeAreaBar，须 overlay 贴顶"); gate_bad = 1
-for needle in ("UISegmentedControl", "UIButton.Configuration.glass()",
-               "UIMenu", "collectionBinding.wrappedValue",
+for needle in ("GlassSegmentedBar", "GlassCircleLabel",
+               "collectionBinding.wrappedValue",
                "topBarHaptic()"):
     if needle not in explore_code:
-        fail(gate, f"UI2Explore 原生顶栏缺 {needle}"); gate_bad = 1
-top_region = explore_code.split("private var topBar", 1)[-1] \
-    .split("private var timbreLabel", 1)[0]
-for banned in ("liquidGlassSurface", "PressScaleButtonStyle",
-               "matchedGeometryEffect", "plainTopCircle",
-               "Color.black.opacity(0.72)"):
-    if banned in top_region:
-        fail(gate, f"UI2Explore 顶栏区残留 {banned}，须原生组件"); gate_bad = 1
+        fail(gate, f"UI2Explore 玻璃顶栏缺 {needle}"); gate_bad = 1
+for banned in ("UISegmentedControl", "NativeTopSegmented",
+               "NativeGlassCircleButton"):
+    if banned in explore_code:
+        fail(gate, f"UI2Explore 顶栏旧桥接残留 {banned}"); gate_bad = 1
 if "explore-topbar" in explore_code:
     fail(gate, "UI2Explore 顶栏又挂入场 stagger offset"); gate_bad = 1
-# 关于页须显构建号：同营销版多包靠构建号分辨装的哪包
 theme_code = read("midi/App/Theme.swift")
 if "CFBundleVersion" not in theme_code:
     fail(gate, "AppInfo.version 未读 CFBundleVersion，关于页分不清同版多包"); gate_bad = 1
 if not gate_bad:
-    ok(gate, "曲库顶栏 overlay+原生分段/玻璃钮/菜单，无自研玻璃层，关于页显构建号")
+    ok(gate, "曲库顶栏 overlay+玻璃底衬分段/圆钮/菜单，关于页显构建号")
 
-# 门9 顶栏玻璃容器：曲库顶栏不许 GlassEffectContainer
-# 包整条 HStack（27.8.4 真机仍点不动，三路审计唯一
-# 剩余差异，工坊/搜索裸 HStack 能点）。
-gate = "顶栏玻璃容器"
-if "GlassEffectContainer" in explore_code:
-    fail(gate, "UI2Explore 顶栏又包 GlassEffectContainer，须裸 HStack 同工坊")
+# 门9 玻璃容器分组：顶/底栏三件玻璃底衬同进
+# GlassEffectContainer 共享采样（27.8.12 重做；
+# 旧禁令针对 interactive 玻璃罩按钮组，新结构
+# 底衬关命中、控件坐玻璃上，不在此列）。
+gate = "玻璃容器分组"
+shell_code = read("midi/App/UI2/UI2Shell.swift")
+if "GlassEffectContainer" not in explore_code:
+    fail(gate, "UI2Explore 顶栏缺 GlassEffectContainer 分组")
+elif "GlassEffectContainer" not in shell_code:
+    fail(gate, "UI2Shell 底栏缺 GlassEffectContainer 分组")
 else:
-    ok(gate, "曲库顶栏裸 HStack，无玻璃容器包裹")
+    ok(gate, "顶/底栏玻璃底衬容器分组齐")
 
 # 门10 间距体系（2026-12-26 kotiya 提示词）：4 倍数层级
 # 页边距24/卡间16/标题说明8/文字图标4，真实视觉间距
@@ -538,18 +537,26 @@ grep -q "toggleGamePreview" midi/android/app/src/main/java/ci/kz/kotiya/midiplay
 grep -q "56" midi/App/UI2/UI2Shell.swift || bad "左下三点热区 56 丢失"
 echo "全音域/声像/预览/热区门通过"
 
-say "6i. 底栏原生/预览真实音色门 (27.8.11)"
-# iOS 底栏禁 GlassEffectContainer/interactive glass 回归（整层吞触摸嫌疑，kotiya 真机全无反馈）
-if grep -n "GlassEffectContainer(" midi/App/UI2/UI2Shell.swift | grep -q .; then
-  bad "iOS 底栏 GlassEffectContainer 回归"
-fi
-grep -q "UISegmentedControl" midi/App/UI2/UI2Shell.swift || bad "iOS 底栏原生分段丢失"
-grep -q "UIButton.Configuration.glass" midi/App/UI2/UI2Shell.swift || bad "iOS 底栏原生玻璃钮丢失"
+say "6i. 预览真实音色门 (27.8.11)"
 grep -q "DockNativeButton" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓底栏原生钮丢失"
 grep -q "LocalHapticFeedback" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓底栏震动丢失"
 grep -q "真实音色" midi/App/Core/CorePlayer.swift || bad "iOS 预览真实音色标注丢失"
 grep -q "真实音色" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓预览真实音色标注丢失"
-echo "底栏原生/预览音色门通过"
+echo "预览音色门通过"
+
+say "6j. 顶/底栏玻璃底衬重做门 (27.8.12)"
+# 平色分段/裸玻璃钮桥接禁回归（静息无反光、底栏透明真机实证）
+if grep -rn "NativeTopSegmented\|NativeGlassCircleButton\|NativeDock" midi/App --include='*.swift' | grep -q .; then
+  bad "旧顶/底栏桥接回归 NativeTopSegmented/NativeGlassCircleButton/NativeDock"
+fi
+grep -q "struct GlassPlatter" midi/App/DesignSystem/GlassComponents.swift || bad "玻璃底衬 GlassPlatter 丢失"
+grep -q "struct GlassSegmentedBar" midi/App/DesignSystem/GlassComponents.swift || bad "玻璃分段 GlassSegmentedBar 丢失"
+grep -q "GlassEffectContainer" midi/App/UI2/UI2Shell.swift || bad "底栏玻璃容器分组丢失"
+grep -q "GlassEffectContainer" midi/App/UI2/UI2Explore.swift || bad "顶栏玻璃容器分组丢失"
+grep -q "barGlassTint" midi/App/DesignSystem/DesignTokens.swift || bad "玻璃底衬 tint 丢失"
+# 底衬必须关命中（兄弟层非祖先层，整栏点不动结构性排除）
+grep -A2 "shadow(color: DesignTokens.shadow" midi/App/DesignSystem/GlassComponents.swift | grep -q "allowsHitTesting(false)" || bad "GlassPlatter 未关命中"
+echo "顶/底栏玻璃重做门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

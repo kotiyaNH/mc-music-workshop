@@ -518,20 +518,21 @@ extension UI2ExploreView {
         // （27.8.2 截图实证：选中歌单切不走）。
         // 两侧圆钮等宽（48/横 41），单层排布
         // 分段天然真居中，且上方再无任何覆盖层。
-        // 27.8.6 原生组件重构（kotiya 指示）：分段
-        // UISegmentedControl、左右钮原生玻璃
-        // UIButton（左钮挂 UIMenu），玻璃质感全由
-        // 系统原生提供，不再自研玻璃模拟层/朴素
-        // 深色条。命中/状态全走 UIKit 原生控件，
-        // 点中震动保留。
-        HStack(spacing: 0) {
-            menuCircle
-            Spacer(minLength: 0)
-                .allowsHitTesting(false)
-            collectionSegment
-            Spacer(minLength: 0)
-                .allowsHitTesting(false)
-            hideChromeButton
+        // 27.8.12 全部重做：三件玻璃底衬同进
+        // GlassEffectContainer 共享采样（spacing 8
+        // 小于件间隙 16.5，静息不粘连）；底衬关
+        // 命中、控件坐玻璃上，旧平色分段/裸玻璃
+        // 钮全删。单层 HStack 排布不变。
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 0) {
+                menuCircle
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+                collectionSegment
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+                hideChromeButton
+            }
         }
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
@@ -549,17 +550,19 @@ extension UI2ExploreView {
     /// 隐藏后顶部小胶囊恢复（不靠手势猜）。
     /// 原生玻璃 UIButton，命中/按压全系统行为。
     private var hideChromeButton: some View {
-        NativeGlassCircleButton(
-            systemImage: chromeHidden
-                ? "chevron.down" : "chevron.up",
-            label: chromeHidden ? "显示转盘" : "隐藏转盘",
-            landscape: isLandscape,
-            menuProvider: nil) {
+        Button {
             topBarHaptic()
             chromeHidden.toggle()
+        } label: {
+            GlassCircleLabel(
+                systemImage: chromeHidden
+                    ? "chevron.down" : "chevron.up",
+                diameter: chromeButtonSize,
+                iconSize: isLandscape ? 15 : 17)
         }
-        .frame(width: max(chromeButtonSize, 44),
-               height: max(chromeButtonSize, 44))
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(
+            chromeHidden ? "显示转盘" : "隐藏转盘")
     }
 
     /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具，
@@ -567,53 +570,58 @@ extension UI2ExploreView {
     /// 功能一项不少：排序三档带勾选/歌单工具/
     /// 音色/视图）。
     private var menuCircle: some View {
-        NativeGlassCircleButton(
-            systemImage: "line.3.horizontal",
-            label: "排序与视图，当前\(sort.label)",
-            landscape: isLandscape,
-            menuProvider: { topMenu() }) {
-            topBarHaptic()
-        }
-        .frame(width: max(chromeButtonSize, 44),
-               height: max(chromeButtonSize, 44))
-    }
-
-    /// 左钮原生菜单：每次状态变化由
-    /// updateUIView 重建，勾选态/文案恒最新。
-    private func topMenu() -> UIMenu {
-        let sortActions = UI2ExploreSort.allCases.map { item in
-            UIAction(title: item.label,
-                     state: sort == item ? .on : .off) { _ in
-                topBarHaptic()
-                sortRaw = item.rawValue
+        Menu {
+            Menu("排序") {
+                ForEach(UI2ExploreSort.allCases,
+                        id: \.self) { item in
+                    Button {
+                        topBarHaptic()
+                        sortRaw = item.rawValue
+                    } label: {
+                        if sort == item {
+                            Label(item.label,
+                                  systemImage: "checkmark")
+                        } else {
+                            Text(item.label)
+                        }
+                    }
+                }
             }
+            Button {
+                topBarHaptic()
+                showFeatures = true
+            } label: {
+                Label("歌单 · 工具",
+                      systemImage: "music.note.list")
+            }
+            Button {
+                topBarHaptic()
+                tapTimbre()
+            } label: {
+                Label(timbreLabel,
+                      systemImage: "headphones")
+            }
+            Button {
+                topBarHaptic()
+                viewModeRaw = (viewMode == .gallery
+                    ? UI2ExploreViewMode.list
+                    : UI2ExploreViewMode.gallery).rawValue
+            } label: {
+                Label(viewMode == .gallery
+                        ? "列表视图" : "画廊视图",
+                      systemImage: viewMode == .gallery
+                        ? "list.bullet"
+                        : "rectangle.stack")
+            }
+        } label: {
+            GlassCircleLabel(
+                systemImage: "line.3.horizontal",
+                diameter: chromeButtonSize,
+                iconSize: isLandscape ? 15 : 17)
         }
-        let sortMenu = UIMenu(title: "排序",
-                              options: .singleSelection,
-                              children: sortActions)
-        let features = UIAction(
-            title: "歌单 · 工具",
-            image: UIImage(systemName: "music.note.list")) { _ in
-            topBarHaptic()
-            showFeatures = true
-        }
-        let timbre = UIAction(
-            title: timbreLabel,
-            image: UIImage(systemName: "headphones")) { _ in
-            topBarHaptic()
-            tapTimbre()
-        }
-        let viewModeAction = UIAction(
-            title: viewMode == .gallery ? "列表视图" : "画廊视图",
-            image: UIImage(systemName: viewMode == .gallery
-                           ? "list.bullet" : "rectangle.stack")) { _ in
-            topBarHaptic()
-            viewModeRaw = (viewMode == .gallery
-                           ? UI2ExploreViewMode.list
-                           : UI2ExploreViewMode.gallery).rawValue
-        }
-        return UIMenu(children: [sortMenu, features,
-                                 timbre, viewModeAction])
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(
+            "排序与视图，当前\(sort.label)")
     }
 
     /// 单曲/歌单/专辑原生三段恒显（真机要求：
@@ -625,8 +633,8 @@ extension UI2ExploreView {
     }
 
     /// 分段选择桥接：set 时清歌单选中，再写
-    /// 唯一状态源 collectionRaw（原生分段
-    /// valueChanged 写此桥，瞬时切换）。
+    /// 唯一状态源 collectionRaw（玻璃分段
+    /// 写此桥，瞬时切换）。
     private var collectionBinding: Binding<UI2CollectionMode> {
         Binding(
             get: { collectionMode },
@@ -638,37 +646,27 @@ extension UI2ExploreView {
             })
     }
 
-    /// 原生三段：UISegmentedControl 桥接，
-    /// iOS 26 系统液态玻璃质感、全段原生命中，
-    /// 不自研玻璃/滑块。27.8.7 放大与两侧圆钮
-    /// 同高同量级：高 = 圆钮高（竖 48/横 41），
-    /// 段宽 72×3=216（横 61×3=183），字号
-    /// 17（横 15）。393 宽真实视觉间距：
-    /// 页边距 24×2 + 圆钮 48×2 + 分段 216
-    /// = 360，余 33 两组间隙各 16.5 ≈ 不同组
-    /// 档 16，不溢出；窄屏段宽自适应压缩
-    /// （maxWidth + sizeThatFits 钳提案），
-    /// 圆钮与页边距不让位。旧版框高 48 但
-    /// 控件只按固有高 32 绘制（真机量：圆钮
-    /// 144px=48pt、分段 96px=32pt，约 2/3），
-    /// 靠 NativeTopSegmented.sizeThatFits
-    /// 把提案高真交给控件才撑满。
+    /// 三段恒显玻璃胶囊：高与圆钮齐（竖 48/横 41），
+    /// 段宽约 72×3，393 宽组间隙约 16.5 不溢出。
     private var collectionSegment: some View {
-        NativeTopSegmented(
-            titles: segmentModes.map(\.label),
-            selectedIndex: segmentModes.firstIndex(
-                of: collectionMode) ?? 0,
-            landscape: isLandscape,
+        // 玻璃底衬胶囊 + plain 段（GlassSegmentedBar）：
+        // 静息即有反光折射，选中滑块实心反色；
+        // 点已选中段震动。段宽 72×3、高与圆钮齐。
+        GlassSegmentedBar(
+            options: segmentModes.map {
+                .init(value: $0, title: $0.label)
+            },
+            selection: Binding(
+                get: { collectionMode },
+                set: { mode in
+                    topBarHaptic()
+                    collectionBinding.wrappedValue = mode
+                }),
+            height: chromeButtonSize,
             segmentWidth: DesignTokens.scaled(
-                72, landscape: isLandscape) * 3,
-            segmentHeight: chromeButtonSize) { index in
-            topBarHaptic()
-            collectionBinding.wrappedValue =
-                segmentModes[index]
-        }
-        .frame(maxWidth: DesignTokens.scaled(
-            72, landscape: isLandscape) * 3)
-        .frame(height: chromeButtonSize)
+                72, landscape: isLandscape) - 4,
+            fontSize: isLandscape ? 15 : 17,
+            onReselect: { topBarHaptic() })
     }
 
     private var timbreLabel: String {
@@ -685,142 +683,6 @@ extension UI2ExploreView {
             engine.setSoundMode(engine.soundMode == .noteBlock
                                 ? .soundFont : .noteBlock)
         }
-    }
-}
-
-// MARK: - 顶栏原生组件桥接（27.8.6）
-
-/// 原生分段控件：UISegmentedControl 全权负责
-/// 玻璃质感/命中/选中动画，SwiftUI 只同步
-/// 选中下标与回调。下标外部变化时仅同步不
-/// 回调（防状态回写环）。
-private struct NativeTopSegmented: UIViewRepresentable {
-    let titles: [String]
-    let selectedIndex: Int
-    let landscape: Bool
-    /// 目标段宽/高（与两侧圆钮同高）：sizeThatFits
-    /// 以此钳提案，窄屏只压宽不压高。
-    let segmentWidth: CGFloat
-    let segmentHeight: CGFloat
-    let onSelect: (Int) -> Void
-
-    /// 关键：不实现时 SwiftUI 按控件固有高
-    /// （约 32）居中绘制，外层 frame 高 48
-    /// 只是透明框，真机分段只有圆钮 2/3 高。
-    /// 返回提案尺寸（宽钳目标宽、高取提案），
-    /// 控件 bounds 真撑到圆钮高，玻璃底与
-    /// 选中滑块随之拉满。
-    func sizeThatFits(
-        _ proposal: ProposedViewSize,
-        uiView: UISegmentedControl,
-        context: Context) -> CGSize? {
-        CGSize(
-            width: min(proposal.width ?? segmentWidth,
-                       segmentWidth),
-            height: proposal.height ?? segmentHeight)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect)
-    }
-
-    func makeUIView(context: Context) -> UISegmentedControl {
-        let control = UISegmentedControl(items: titles)
-        control.selectedSegmentIndex = selectedIndex
-        control.apportionsSegmentWidthsByContent = false
-        applyFont(control)
-        control.addTarget(
-            context.coordinator,
-            action: #selector(Coordinator.valueChanged(_:)),
-            for: .valueChanged)
-        return control
-    }
-
-    func updateUIView(_ control: UISegmentedControl,
-                      context: Context) {
-        context.coordinator.onSelect = onSelect
-        if control.selectedSegmentIndex != selectedIndex {
-            control.selectedSegmentIndex = selectedIndex
-        }
-        applyFont(control)
-    }
-
-    private func applyFont(_ control: UISegmentedControl) {
-        let size: CGFloat = landscape ? 15 : 17
-        control.setTitleTextAttributes(
-            [.font: UIFont.systemFont(
-                ofSize: size, weight: .semibold)],
-            for: .normal)
-        control.setTitleTextAttributes(
-            [.font: UIFont.systemFont(
-                ofSize: size, weight: .bold)],
-            for: .selected)
-    }
-
-    final class Coordinator: NSObject {
-        var onSelect: (Int) -> Void
-        init(onSelect: @escaping (Int) -> Void) {
-            self.onSelect = onSelect
-        }
-        @objc func valueChanged(
-            _ sender: UISegmentedControl) {
-            onSelect(sender.selectedSegmentIndex)
-        }
-    }
-}
-
-/// 原生玻璃圆钮：UIButton + 系统玻璃
-/// configuration（iOS 26 液态玻璃），可挂
-/// UIMenu 作主动作。命中/按压/菜单呈现
-/// 全系统行为，不自研玻璃模拟层。
-private struct NativeGlassCircleButton: UIViewRepresentable {
-    let systemImage: String
-    let label: String
-    let landscape: Bool
-    let menuProvider: (() -> UIMenu)?
-    let action: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(action: action)
-    }
-
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
-        button.addTarget(
-            context.coordinator,
-            action: #selector(Coordinator.tapped),
-            for: .touchUpInside)
-        return button
-    }
-
-    func updateUIView(_ button: UIButton,
-                      context: Context) {
-        context.coordinator.action = action
-        var config = UIButton.Configuration.glass()
-        config.cornerStyle = .capsule
-        let symbol = UIImage.SymbolConfiguration(
-            pointSize: landscape ? 15 : 17,
-            weight: .semibold)
-        config.image = UIImage(
-            systemName: systemImage,
-            withConfiguration: symbol)
-        button.configuration = config
-        button.accessibilityLabel = label
-        if let menuProvider {
-            button.menu = menuProvider()
-            button.showsMenuAsPrimaryAction = true
-        } else {
-            button.menu = nil
-            button.showsMenuAsPrimaryAction = false
-        }
-    }
-
-    final class Coordinator: NSObject {
-        var action: () -> Void
-        init(action: @escaping () -> Void) {
-            self.action = action
-        }
-        @objc func tapped() { action() }
     }
 }
 

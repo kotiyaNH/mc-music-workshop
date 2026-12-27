@@ -3,6 +3,15 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.12 顶/底栏全部重做（vc76/build110，本地提交，未推送、真机未验）
+
+- 背景：kotiya 真机 27.8.11「上面没有原生那液态玻璃反光效果、下面怎么变成透明的了、还是点不动」+「全部重做呀」。
+- 根因定性（三线并行审计）：UISegmentedControl 静息态本来就是深灰平色轨道（内容层控件，玻璃只在按压拖动时短暂成透镜），指望它静息有反光永远等不到，注释「系统液态玻璃质感」是错误假设；UIButton glass 在纯黑画布上没内容可折射只剩暗色；27.8.11 删 GlassEffectContainer 时把三件玻璃底衬一并删了，底栏只剩裸控件必然透明；旧 clear 玻璃不自适应明暗、纯黑下近全透明。点不动：三代控件（SwiftUI Button+interactive glass→原生 UIButton/UISegmentedControl）全死在同一容器结构，interactive 玻璃罩按钮组+入场变换+负 padding 热区叠加是结构性嫌疑，换控件没动过容器。
+- 重做（不在旧结构打补丁）：新共享组件 GlassPlatter（tint 身体 barGlassTint 深白10%/浅白55% + regular 玻璃折射 + 高光渐变描边 + 投影，non-interactive + allowsHitTesting(false) 关死，兄弟层非祖先层）/GlassSegmentedBar（胶囊底衬+plain Button 段+实心反色选中滑块液态滑动，文字/图标段共用，点已选中震动）/GlassCircleLabel。顶栏三件与底栏三件各进 GlassEffectContainer(spacing 8<件间隙) 共享采样；左菜单改 SwiftUI Menu（排序勾选/歌单工具/音色/视图一项不少）；底栏三件同高 56、整圆/整段命中、按压缩放+震动；FloatingTopSegmented/CircleLabel 同步换新芯（全 App 顶栏受益）；NativeTopSegmented/NativeGlassCircleButton/NativeDock* 桥接全删。功能对照：导入三项+取消、四 tab 隐藏增删、封面进度环/准备指示/无障碍、顶栏菜单四项、隐藏转盘，全保留。安卓仅版本号对齐 vc76（Colab 构建 27.8.11 进行中不动车，底栏 27.8.11 原生点按已验逻辑不变）。
+- 预览 ~/workspace/your_files/mc-glass-bar-redo-preview.png（深色底顶部反光/底部玻璃底/选中滑块）。
+- 自查 10 轮：1 三线并行审计（命中层/玻璃姿势/功能清点）2 翻车清单逐项对照 3 旧桥接 grep 清零 4 底衬关命中断言 5 功能对照表逐项 6 深浅 tint token 双态 7 Swift parse 改动文件过 8 preflight quick（新增 6j 门）9 版本双端断言 27.8.12/110/vc76 10 git diff 终检压仓 workflow 不入。
+- 未验：真机顶/底栏逐钮响应与震动、玻璃反光观感（纯黑/彩色/浅色三背景）、Menu 呈现、双端编译。真机一测定性：点任一钮先听震——震了没切是状态问题，没震是命中问题。
+
 ## 2026-12-27 · v27.8.11 底栏原生化+预览真实音色包（vc75/build109，本地提交，未推送、未构建、真机未验）
 
 - 背景：kotiya「底下也用原生的、全都没有反馈、点开也没功能」+「实时预览不应该用真实音色包吗、实时预览也可以有问题」。

@@ -92,6 +92,14 @@ enum DesignTokens {
     static let selectionBottom = adaptive(
         dark: UIColor.white.withAlphaComponent(0.14),
         light: UIColor.black.withAlphaComponent(0.06))
+    /// 悬浮栏玻璃底衬 tint（27.8.12 重做）：regular
+    /// 玻璃在纯黑/近白画布上没身体，底衬先垫半
+    /// 不透明 tint 再上玻璃折射——深白 10% 托出
+    /// 轮廓、浅白 55% 保悬浮感；不全实底，内容
+    /// 仍模糊透出。禁 clear 玻璃（不自适应明暗）。
+    static let barGlassTint = adaptive(
+        dark: UIColor.white.withAlphaComponent(0.10),
+        light: UIColor.white.withAlphaComponent(0.55))
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
         dark: UIColor.white.withAlphaComponent(0.35),
