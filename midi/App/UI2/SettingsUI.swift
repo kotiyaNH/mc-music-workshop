@@ -1608,6 +1608,12 @@ struct UI2OnboardingView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     @State private var page = 0
+    /// 页高随 Dynamic Type 缩放：正文 scaledFont
+    /// 在 AX 字号下涨高，固定 210/150 会裁底部
+    @ScaledMetric(relativeTo: .headline)
+    private var pageHeight: CGFloat = 210
+    @ScaledMetric(relativeTo: .headline)
+    private var pageHeightLandscape: CGFloat = 150
 
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
@@ -1699,7 +1705,8 @@ struct UI2OnboardingView: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: isLandscape ? 150 : 210)
+                .frame(height: isLandscape
+                       ? pageHeightLandscape : pageHeight)
                 HStack(spacing: 8) {
                     ForEach(pages.indices, id: \.self) { i in
                         Capsule()

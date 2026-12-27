@@ -3,6 +3,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import android.media.AudioAttributes
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Base64
@@ -267,10 +269,15 @@ internal fun Ui2FeaturesPanel(
             )
         }
         Spacer(Modifier.height(16.dp))
+        val motion = ui2MotionEnabled()
         AnimatedContent(
             targetState = tab,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
+                if (!motion) {
+                    EnterTransition.None togetherWith
+                        ExitTransition.None
+                } else {
                 val dir = if (
                     targetState.ordinal > initialState.ordinal
                 ) {
@@ -284,6 +291,7 @@ internal fun Ui2FeaturesPanel(
                     (fadeOut(tween(150)) + slideOutHorizontally(
                         spring(dampingRatio = 0.95f, stiffness = 520f),
                     ) { -dir * it / 16 })
+                }
             },
             label = "featureTab",
         ) { currentTab ->

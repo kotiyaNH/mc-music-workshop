@@ -63,10 +63,18 @@ fun AmbientBackdrop(
     modifier: Modifier = Modifier,
     motionEnabled: Boolean = true,
 ) {
-    // 优雅动画开关真控制极光过渡：关 = 切歌主色直接切换
+    // 动画总闸真控制极光过渡：优雅动画关或系统
+    // 减动效 = 切歌主色直接切换
     val glow by animateColorAsState(
         targetValue = glowColor,
-        animationSpec = if (motionEnabled) tween(300) else snap(),
+        animationSpec = if (
+            motionEnabled &&
+            !ci.kz.kotiya.midiplayer.rememberReduceMotion()
+        ) {
+            tween(300)
+        } else {
+            snap()
+        },
         label = "ambientGlow",
     )
     val layer = rememberGraphicsLayer()

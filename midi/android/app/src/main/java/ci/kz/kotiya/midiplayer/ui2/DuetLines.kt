@@ -1,5 +1,6 @@
 package ci.kz.kotiya.midiplayer.ui2
 
+import ci.kz.kotiya.midiplayer.rememberReduceMotion
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,7 +26,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import ci.kz.kotiya.midiplayer.Win
-import ci.kz.kotiya.midiplayer.rememberReduceMotion
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -47,7 +47,9 @@ internal fun DuetMultiLines(
     progress: Float = 0f,
     intensity: Float = 1f,
 ) {
-    val reduceMotion = rememberReduceMotion()
+    // 动画总闸：优雅动画关同减动效静态（同 iOS）
+    val reduceMotion = rememberReduceMotion() ||
+        !ui2MotionEnabled()
     // 不 by 委托：State 本体传进 draw 阶段才读 .value
     val progressState = animateFloatAsState(
         targetValue = progress,

@@ -23,7 +23,10 @@ struct DuetMultiLinesView: View {
 
     var body: some View {
         Group {
-            if reduceMotion || scenePhase != .active {
+            // 动画总闸：减弱动态/优雅动画关/非活跃
+            // 均静态一帧（旧版只看减弱动态）
+            if reduceMotion || !UI2Motion.elegantEnabled
+                || scenePhase != .active {
                 canvas(time: 7)
             } else {
                 TimelineView(
@@ -39,7 +42,7 @@ struct DuetMultiLinesView: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .animation(
-            reduceMotion
+            (reduceMotion || !UI2Motion.elegantEnabled)
                 ? nil
                 : .spring(response: 0.55, dampingFraction: 0.82),
             value: progress)

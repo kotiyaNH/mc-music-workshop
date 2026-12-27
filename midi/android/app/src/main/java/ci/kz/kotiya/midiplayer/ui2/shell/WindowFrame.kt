@@ -238,7 +238,13 @@ fun Win2Frame(
         // 封顶 12（聚焦 12 / 非聚焦 8）；0.7.0 无公开
         // drawMochiShadow，保留 Modifier.shadow 但降柔
         targetValue = if (focused) 12f else 8f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        animationSpec = if (
+            ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
+        ) {
+            tween(200, easing = FastOutSlowInEasing)
+        } else {
+            snap()
+        },
         label = "winElevation",
     )
     if (!visible && visibilityProgress <= 0.001f) return
@@ -587,7 +593,13 @@ private fun TrafficLight(
     val hovered by interaction.collectIsHoveredAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.82f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
+        animationSpec = if (
+            ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
+        ) {
+            spring(dampingRatio = 0.6f, stiffness = 600f)
+        } else {
+            snap()
+        },
         label = "trafficScale",
     )
     // 布局宽 20、可见圆点 13dp、中心距 22dp、点间隙 9dp，

@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import android.content.ClipData
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -6235,7 +6237,14 @@ internal fun Ui2WorkshopPanel(
                     if (exporting) {
                         Spacer(Modifier.height(12.dp))
                         val animated by animateFloatAsState(
-                            progress, tween(200), label = "wsProg",
+                            progress,
+                            if (ui2MotionEnabled()) {
+                                tween(200)
+                            } else {
+                                androidx.compose.animation
+                                    .core.snap()
+                            },
+                            label = "wsProg",
                         )
                         // 波形进度（完成/减弱动态自动拉直）
                         MochiWavyProgressBar(
@@ -6403,10 +6412,15 @@ internal fun Ui2WorkshopPanel(
             }
 
             // 页签按左右位置横滑：记录在右、流水线在左
+            val motionTab = ui2MotionEnabled()
             AnimatedContent(
                 targetState = tab,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 transitionSpec = {
+                    if (!motionTab) {
+                        EnterTransition.None togetherWith
+                            ExitTransition.None
+                    } else {
                     val dir = if (targetState > initialState) 1 else -1
                     (fadeIn(tween(200)) + slideInHorizontally(
                         spring(dampingRatio = 0.9f, stiffness = 380f),
@@ -6414,6 +6428,7 @@ internal fun Ui2WorkshopPanel(
                         (fadeOut(tween(150)) + slideOutHorizontally(
                             spring(dampingRatio = 0.95f, stiffness = 520f),
                         ) { -dir * it / 16 })
+                    }
                 },
                 label = "workshopTab",
             ) { currentTab ->
@@ -6485,9 +6500,14 @@ internal fun Ui2WorkshopPanel(
                                 fontSize = 13.sp,
                             )
                         }
+                        val motionStep = ui2MotionEnabled()
                         AnimatedContent(
                             targetState = detail ?: -1,
                             transitionSpec = {
+                                if (!motionStep) {
+                                    EnterTransition.None togetherWith
+                                        ExitTransition.None
+                                } else {
                                 val dir = if (
                                     targetState > initialState
                                 ) {
@@ -6510,6 +6530,7 @@ internal fun Ui2WorkshopPanel(
                                                     FastOutSlowInEasing,
                                             ),
                                         ) { -dir * it / 16 })
+                                }
                             },
                             label = "workshopStep",
                         ) { current ->

@@ -1,6 +1,7 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -483,16 +484,24 @@ private fun DockNativeButton(
     val pressed by interaction.collectIsPressedAsState()
     // 27.8.21 液态形变：压到 0.88 弹簧过冲弹回，
     // 旧 tween110 缩 0.92 真机看不出动效
+    val motion = ci.kz.kotiya.midiplayer.ui2
+        .ui2MotionEnabled()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.55f, stiffness = 400f),
+        animationSpec = if (motion) {
+            spring(dampingRatio = 0.55f, stiffness = 400f)
+        } else {
+            snap()
+        },
         label = "dockPressScale",
     )
     val bg by animateColorAsState(
         targetValue = if (pressed) pressedContainer else container,
-        animationSpec = spring(
-            dampingRatio = 0.7f, stiffness = 400f),
+        animationSpec = if (motion) {
+            spring(dampingRatio = 0.7f, stiffness = 400f)
+        } else {
+            snap()
+        },
         label = "dockPressBg",
     )
     Box(

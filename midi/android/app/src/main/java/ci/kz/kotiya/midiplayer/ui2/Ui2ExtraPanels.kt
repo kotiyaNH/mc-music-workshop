@@ -430,10 +430,17 @@ private fun TrackRowIconButton(
             size = 44.dp,
         ) {
             // 收藏星标状态切换交叉淡入，不硬切
+            val motionGlyph = ui2MotionEnabled()
             AnimatedContent(
                 targetState = glyph,
                 transitionSpec = {
-                    fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                    if (motionGlyph) {
+                        fadeIn(tween(160)) togetherWith
+                            fadeOut(tween(120))
+                    } else {
+                        EnterTransition.None togetherWith
+                            ExitTransition.None
+                    }
                 },
                 label = "trackRowGlyph",
             ) { currentGlyph ->
@@ -1674,10 +1681,15 @@ internal fun Ui2SearchPanel(
 
         // 分段切换按 chip 左右位置横滑：去音色库向左进、
         // 回搜索向右进，内容不再瞬间互换。
+        val motionSegment = ui2MotionEnabled()
         AnimatedContent(
             targetState = segment,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
+                if (!motionSegment) {
+                    EnterTransition.None togetherWith
+                        ExitTransition.None
+                } else {
                 val dir = if (targetState > initialState) 1 else -1
                 (fadeIn(tween(200)) + slideInHorizontally(
                     spring(dampingRatio = 0.9f, stiffness = 380f),
@@ -1685,6 +1697,7 @@ internal fun Ui2SearchPanel(
                     (fadeOut(tween(150)) + slideOutHorizontally(
                         spring(dampingRatio = 0.95f, stiffness = 520f),
                     ) { -dir * it / 16 })
+                }
             },
             label = "searchSegment",
         ) { seg ->

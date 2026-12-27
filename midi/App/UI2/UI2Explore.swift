@@ -928,7 +928,10 @@ extension UI2ExploreView {
                 // 方法（opacity/scaleEffect/offset/
                 // rotation3DEffect），不挂 ViewModifier
                 // /shadow。数值显式定型防推断超时。
-                let distance: Double = abs(phase.value)
+                // 动画总闸关时整卡恒等（旧版只闸翻转角，
+                // 缩放/下沉/透明照动，与减动效语义冲突）
+                let distance: Double = flipEnabled
+                    ? abs(phase.value) : 0
                 let opacity: Double = 1 - distance * 0.28
                 let scale: CGFloat = CGFloat(1 - distance * 0.045)
                 let offsetY: CGFloat = CGFloat(distance * 16)
@@ -1094,8 +1097,12 @@ extension UI2ExploreView {
                             .foregroundStyle(DesignTokens.isMono
                                              ? Color.white
                                              : Color.yellow)
-                            .transition(.scale(scale: 0.4)
-                                .combined(with: .opacity))
+                            .transition(
+                                (reduceMotion
+                                 || !UI2Motion.elegantEnabled)
+                                ? .opacity
+                                : .scale(scale: 0.4)
+                                    .combined(with: .opacity))
                     }
                     if isCurrent {
                         Text(engine.isPreparingPlayback
@@ -2814,7 +2821,12 @@ extension UI2ExploreView {
             }
         } label: {
             Image(systemName: "shuffle")
-                .symbolEffect(.bounce, value: on)
+                // 动画总闸关时 value 恒定不弹跳
+                .symbolEffect(
+                    .bounce,
+                    value: (reduceMotion
+                            || !UI2Motion.elegantEnabled)
+                        ? false : on)
                 .font(.system(size: size * 0.36, weight: .bold))
                 .foregroundStyle(on ? DesignTokens.accent
                                      : Color.white)

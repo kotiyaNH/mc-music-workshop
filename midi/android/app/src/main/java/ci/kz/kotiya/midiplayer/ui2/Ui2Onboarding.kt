@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -161,10 +163,17 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                 }
             }
             Spacer(Modifier.weight(1f))
+            val motion = ui2MotionEnabled()
             AnimatedContent(
                 targetState = page,
                 transitionSpec = {
-                    fadeIn(tween(300)) togetherWith fadeOut(tween(200))
+                    if (motion) {
+                        fadeIn(tween(300)) togetherWith
+                            fadeOut(tween(200))
+                    } else {
+                        EnterTransition.None togetherWith
+                            ExitTransition.None
+                    }
                 },
                 label = "onboardingPage",
             ) { current ->

@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -95,10 +97,17 @@ internal fun MochiBridgeButton(
         ),
     ) {
         // 状态文案（播放/暂停、导出中/完成等）交叉淡入，不硬切
+        val motion = ui2MotionEnabled()
         AnimatedContent(
             targetState = text,
             transitionSpec = {
-                fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                if (motion) {
+                    fadeIn(tween(140)) togetherWith
+                        fadeOut(tween(100))
+                } else {
+                    EnterTransition.None togetherWith
+                        ExitTransition.None
+                }
             },
             label = "bridgeButtonText",
         ) { label ->

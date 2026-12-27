@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import android.content.Context
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -677,10 +679,15 @@ private fun Ui2SettingsDetail(
     // 短卡下方整块留空、宽窗也只有固定两列，浪费空间。
     // 分类切换按侧栏顺序横滑：选下面的分类内容从右进、
     // 选上面的从左进，不再瞬间互换。
+    val motion = ui2MotionEnabled()
     AnimatedContent(
         targetState = category,
         modifier = Modifier.fillMaxSize(),
         transitionSpec = {
+            if (!motion) {
+                EnterTransition.None togetherWith
+                    ExitTransition.None
+            } else {
             val dir = if (targetState.ordinal > initialState.ordinal) {
                 1
             } else {
@@ -692,6 +699,7 @@ private fun Ui2SettingsDetail(
                 (fadeOut(tween(150)) + slideOutHorizontally(
                     spring(dampingRatio = 0.95f, stiffness = 520f),
                 ) { -dir * it / 16 })
+            }
         },
         label = "settingsCategory",
     ) { cat ->

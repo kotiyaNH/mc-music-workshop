@@ -435,6 +435,28 @@ struct UI2StaggerAppear: ViewModifier {
     }
 }
 
+/// 卡片滚动变换实现体：减弱动态/优雅动画关时
+/// 恒等变换（旧版无条件缩放下沉，绕过动画总闸）。
+struct UI2CardScrollTransition: ViewModifier {
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let motion = UI2Motion.elegantEnabled
+            && !reduceMotion
+        content.scrollTransition(
+            .animated, axis: .vertical) { view, phase in
+            view
+                .opacity(motion
+                         ? 1 - abs(phase.value) * 0.45 : 1)
+                .scaleEffect(motion
+                             ? 1 - abs(phase.value) * 0.05 : 1)
+                .offset(y: motion
+                        ? abs(phase.value) * 22 : 0)
+        }
+    }
+}
+
 extension View {
     /// 入场错峰（见 UI2StaggerAppear），index 越大越晚。
     func ui2StaggerAppear(_ index: Int,
@@ -447,13 +469,7 @@ extension View {
     /// 即动画，不靠逐卡状态（无重渲染、无离屏模糊，
     /// 变换/透明度 GPU 直走不卡滚动）。
     func ui2CardScrollTransition() -> some View {
-        scrollTransition(.animated, axis: .vertical) {
-            content, phase in
-            content
-                .opacity(1 - abs(phase.value) * 0.45)
-                .scaleEffect(1 - abs(phase.value) * 0.05)
-                .offset(y: abs(phase.value) * 22)
-        }
+        modifier(UI2CardScrollTransition())
     }
 }
 

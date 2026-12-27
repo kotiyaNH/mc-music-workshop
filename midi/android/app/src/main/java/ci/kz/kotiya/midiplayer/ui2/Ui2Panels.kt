@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -265,10 +267,17 @@ private fun Ui2ToolButton(
         minHeight = height,
     ) {
         // 播放/暂停、全屏/还原等状态文案交叉淡入，不硬切
+        val motion = ui2MotionEnabled()
         AnimatedContent(
             targetState = text,
             transitionSpec = {
-                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                if (motion) {
+                    fadeIn(tween(160)) togetherWith
+                        fadeOut(tween(120))
+                } else {
+                    EnterTransition.None togetherWith
+                        ExitTransition.None
+                }
             },
             label = "toolButtonText",
         ) { label ->
