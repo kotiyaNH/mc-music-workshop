@@ -410,11 +410,14 @@ final class WCMcFolderStore: ObservableObject {
     func injectAndExport() {
         guard let save = selectedSave,
               let scanResult else { return }
-        guard let gen = beginOperation() else { return }
+        // 指令名校验在 beginOperation 前：旧版置
+        // isBusy 后直接 return 不复位，存档区永久
+        // 「处理中」全禁用只能杀 App（夜审P1）
         if let customCommandNameError {
             setStatus(customCommandNameError, error: true)
             return
         }
+        guard let gen = beginOperation() else { return }
         let name = outputName
         let custom = customCommandName
         let disp = activityBarTitle(outputName: name)
@@ -919,11 +922,14 @@ final class WCMcFolderStore: ObservableObject {
     /// 生成到沙盒临时目录并分享。
     func generateAndShare() {
         guard let scanResult else { return }
-        guard let gen = beginOperation() else { return }
+        // 指令名校验在 beginOperation 前：旧版置
+        // isBusy 后直接 return 不复位，存档区永久
+        // 「处理中」全禁用只能杀 App（夜审P1）
         if let customCommandNameError {
             setStatus(customCommandNameError, error: true)
             return
         }
+        guard let gen = beginOperation() else { return }
         let name = outputName
         let custom = customCommandName
         let disp = activityBarTitle(outputName: name)
@@ -1701,7 +1707,10 @@ struct WCMcFolderSection: View {
                 ?? sanitized)
             : sanitized
         let playCommand = "/function \(base)"
+        // 0 音不生成空函数包（安卓 sourceReady
+        // 同口径要求 playsoundCount>0，夜审P3）
         let ready = store.scanResult != nil && !store.isBusy
+            && (store.scanResult?.playsoundCount ?? 0) > 0
             && store.customCommandNameError == nil
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {

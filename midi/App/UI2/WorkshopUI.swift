@@ -430,6 +430,11 @@ struct UI2WorkshopView: View {
     private var methodRaw =
         UI2PipelineMethod.functionSingle.rawValue
     @State private var showMethodPicker = false
+    /// 勾多首自动切批量前的方式（单首/行为包）：
+    /// 勾回 1 首回切它，行为包意图不被改成注入
+    @AppStorage("ui2WorkshopPreBatchMethod")
+    private var preBatchMethodRaw =
+        UI2PipelineMethod.functionSingle.rawValue
     private var method: UI2PipelineMethod {
         UI2PipelineMethod(rawValue: methodRaw)
             ?? .functionSingle
@@ -459,6 +464,19 @@ struct UI2WorkshopView: View {
                 "多首批量：在 01 勾选 2 首以上，"
                     + "06 自动切批量控件。",
                 .info)
+        }
+        if next == .functionSingle
+            || next == .functionPack {
+            preBatchMethodRaw = next.rawValue
+            if batchSelectedTracks.count >= 2 {
+                // 显式选单首/行为包不静默吞勾选
+                session.setStatus(
+                    "已勾选 \(batchSelectedTracks.count) 首，"
+                        + "当前「\(next.title)」只处理所选"
+                        + " 1 首，其余勾选不会处理；要批量"
+                        + "请切「多首批量函数注入」。",
+                    .info)
+            }
         }
     }
     /// 每首歌折叠管理展开态（默认展开当前歌）
@@ -580,14 +598,19 @@ struct UI2WorkshopView: View {
             ?? .selectedSong
     }
 
-    /// 自动选来源：有选曲→工坊所选歌；无选曲
-    /// →存档已有音乐（并引导选曲）。用户对
-    /// 当前曲手动选过来源则不抢回；换曲后
-    /// 手动标记失效，重新自动。
+    /// 自动选来源按方式定死（夜审P1）：存档已有
+    /// 音乐方式恒存档来源，其余恒所选歌——旧版
+    /// 只看有无选曲，存档方式下播放曲变化会把
+    /// 来源抢回所选歌成无主按钮死局，空库单首
+    /// 方式又冒出存档识别区。用户对当前曲手动
+    /// 选过来源（07 选择器）则不抢回；换曲后
+    /// 手动标记失效，重新自动。无选曲只靠引导
+    /// 文案，不切来源。
     private func syncAutoExportSource() {
         if library.isLoading { return }
         let trackID = effectiveTrack?.id ?? ""
-        if !trackID.isEmpty,
+        if method != .archiveMusic,
+           !trackID.isEmpty,
            exportSourceManualTrackID == trackID {
             return
         }
@@ -595,7 +618,7 @@ struct UI2WorkshopView: View {
             exportSourceManualTrackID = ""
         }
         let target: WCExportSource =
-            effectiveTrack == nil ? .saveMusic
+            method == .archiveMusic ? .saveMusic
             : .selectedSong
         if exportSource != target {
             exportSourceRaw = target.rawValue
@@ -1698,12 +1721,19 @@ struct UI2WorkshopView: View {
            let card = receiptCard,
            let receipt = session.lastReceipt,
            card.fileName == receipt.fileName {
+            // 批量卡标题是「N首歌…」快照，不拿单曲
+            // 标题/指令名比过期（生成完立刻误报）
+            let isBatchCard =
+                receipt.kind == .batchInjectFunctionSave
+                || (receipt.kind == .structure
+                    && receipt.fileName.hasSuffix(".zip"))
             doneCardView(
                 card,
-                stale: effectiveExportTitle != card.title
+                stale: !isBatchCard
+                    && (effectiveExportTitle != card.title
                     || (session.commandNameEdited
                         && session.commandName
-                            != card.functionName)
+                            != card.functionName))
                     || (card.functionName != nil
                         && session.commandStyle != .follow
                         && session.commandStyle.resolve(
@@ -1895,14 +1925,19 @@ struct UI2WorkshopView: View {
         if checked.count >= 2,
            method == .functionSingle
             || method == .functionPack {
+            preBatchMethodRaw = method.rawValue
             methodRaw =
                 UI2PipelineMethod.functionMulti.rawValue
             receiptCard = nil
         } else if checked.count <= 1,
                   !showMethodPicker,
                   method == .functionMulti {
+            // 回切进批量前的方式：行为包勾回 1 首
+            // 仍是行为包，不被改成注入存档（夜审P1）
             methodRaw =
-                UI2PipelineMethod.functionSingle.rawValue
+                (UI2PipelineMethod(
+                    rawValue: preBatchMethodRaw)
+                 ?? .functionSingle).rawValue
             receiptCard = nil
         }
     }
@@ -1987,7 +2022,8 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 14, weight: .bold))
                     .lineLimit(1)
                 Spacer()
-                Text("换方式")
+                Text(session.isExporting || batchPreparing
+                     ? "导出中" : "换方式")
                     .font(.system(size: 12, weight: .bold))
                     .opacity(0.75)
             }
@@ -1999,6 +2035,10 @@ struct UI2WorkshopView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
+        // 导出中换方式会让回执串进新方式（夜审P1）
+        .disabled(session.isExporting || batchPreparing)
+        .opacity(session.isExporting || batchPreparing
+                 ? 0.6 : 1)
         .accessibilityLabel("当前方式\(method.title)，换方式")
     }
 
@@ -2587,7 +2627,7 @@ struct UI2WorkshopView: View {
                                       weight: .bold))
                         .foregroundStyle(onCard)
                     Spacer()
-                    Button("全选") {
+                    Button("全选当前列表") {
                         setBatchSelected(
                             batchSelectedIDs.union(
                                 songListTracks.map(\.id)))
@@ -2595,7 +2635,7 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
                     .textButtonHitTarget()
-                    Button("反选") {
+                    Button("反选当前列表") {
                         var ids = batchSelectedIDs
                         for track in songListTracks {
                             if ids.contains(track.id) {
@@ -2656,6 +2696,10 @@ struct UI2WorkshopView: View {
                     .accessibilityAddTraits(
                         batchSelectedIDs.contains(track.id)
                         ? .isSelected : [])
+                    // 导出中改勾选/选曲会静默取消导出
+                    // 或触发方式切换（夜审P1）
+                    .disabled(session.isExporting
+                              || batchPreparing)
                     }
                     Button {
                         selectedTrackID = track.id
@@ -2692,6 +2736,8 @@ struct UI2WorkshopView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
+                    .disabled(session.isExporting
+                              || batchPreparing)
                     }
                 }
                 }
@@ -3815,6 +3861,9 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(onCard(0.75))
             }
             statusLine
+            // 批量完成卡此前无挂载点：分享取消后
+            // 无再次分享入口只能整批重跑（夜审P1）
+            doneCardArea
         }
     }
 
@@ -4857,8 +4906,13 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(DesignTokens.ink)
                         Button {
                             tab = 0
+                            // 落当前方式主操作步：塔/世界/
+                            // 结构方式没有 06（夜审P2）
+                            if let last = method.steps.last {
+                                stepRaw = last.rawValue
+                            }
                         } label: {
-                            Text("去 06 步导出")
+                            Text("去导出")
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(DesignTokens.primaryInk)
                                 .padding(.horizontal, 20)

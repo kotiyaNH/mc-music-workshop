@@ -246,6 +246,7 @@ internal fun DuetTextButton(
 internal fun DuetCheckToggle(
     checked: Boolean,
     description: String,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     // 外层 toggleable 承接 48 热区（旧版只撑尺寸，
@@ -254,6 +255,7 @@ internal fun DuetCheckToggle(
         Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 interactionSource = remember {
                     MutableInteractionSource()
                 },
@@ -268,7 +270,9 @@ internal fun DuetCheckToggle(
     ) {
         ui.feice.mochi.basic.MochiCheckbox(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = {
+                if (enabled) onCheckedChange(it)
+            },
             colors = ui.feice.mochi.basic.MochiCheckboxDefaults.colors(
                 checked = DuetTokens.Orange,
                 ring = Win.TextDim,

@@ -571,6 +571,18 @@ internal fun Ui2WorkshopPanel(
     var showMethodPicker by rememberSaveable {
         mutableStateOf(true)
     }
+    // 勾多首自动切批量前的方式：勾回1首回切它，
+    // 行为包意图不被改成注入（夜审P1）
+    var preBatchMethodName by rememberSaveable {
+        mutableStateOf(
+            Ui2PipelineMethod.FUNCTION_SINGLE.name,
+        )
+    }
+    fun persistMethod(name: String) {
+        context.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        ).edit().putString("pipelineMethod", name).apply()
+    }
 
     val wsOptions = remember { WorkshopPrefs.loadOptions(context) }
     var pickedId by rememberSaveable { mutableStateOf(wsOptions.pickedSongId) }
@@ -811,7 +823,9 @@ internal fun Ui2WorkshopPanel(
     }
     var applyMixer by rememberSaveable { mutableStateOf(false) }
     var mixerConfirmed by remember { mutableStateOf(false) }
-    LaunchedEffect(mutedChannels, soloChannels, channelUserVolumes, applyMixer) {
+    // 移调也重置混音警告确认：确认后改移调不再警告
+    // 会让整首变调静默进包（夜审P2）
+    LaunchedEffect(mutedChannels, soloChannels, channelUserVolumes, applyMixer, transpose) {
         mixerConfirmed = false
     }
     LaunchedEffect(
@@ -911,6 +925,20 @@ internal fun Ui2WorkshopPanel(
             status = "多首批量：在 01 勾选 2 首以上，" +
                 "06 自动切批量控件。"
         }
+        if (next == Ui2PipelineMethod.FUNCTION_SINGLE ||
+            next == Ui2PipelineMethod.FUNCTION_PACK
+        ) {
+            preBatchMethodName = next.name
+            val checkedCount =
+                songs.count { it.id in batchIds }
+            if (checkedCount >= 2) {
+                status = "已勾选 $checkedCount 首，当前" +
+                    "「${next.title}」只处理所选 1 首，" +
+                    "其余勾选不会处理；要批量请切" +
+                    "「多首批量函数注入」。"
+                statusError = false
+            }
+        }
     }
     // 自动识别单选/多选 + 勾 1 首同步单选：
     // 函数方式内勾多首切批量、勾回 1 首切单首。
@@ -925,16 +953,21 @@ internal fun Ui2WorkshopPanel(
             (method == Ui2PipelineMethod.FUNCTION_SINGLE ||
                 method == Ui2PipelineMethod.FUNCTION_PACK)
         ) {
+            preBatchMethodName = method.name
             methodName =
                 Ui2PipelineMethod.FUNCTION_MULTI.name
+            persistMethod(methodName)
             receipt = null
             lastExport = null
         } else if (checked.size <= 1 &&
             !showMethodPicker &&
             method == Ui2PipelineMethod.FUNCTION_MULTI
         ) {
-            methodName =
-                Ui2PipelineMethod.FUNCTION_SINGLE.name
+            methodName = Ui2PipelineMethod.entries
+                .firstOrNull { it.name == preBatchMethodName }
+                ?.name
+                ?: Ui2PipelineMethod.FUNCTION_SINGLE.name
+            persistMethod(methodName)
             receipt = null
             lastExport = null
         }
@@ -1001,13 +1034,18 @@ internal fun Ui2WorkshopPanel(
         sourceCommandEdits[currentSourceKey()]?.let {
             McPlaysoundScan.customCommandNameError(it)
         }
+    // 批量结构 sourceKey 是 batch-structure: 前缀，
+    // 旧判断只认 batch: 致其完成卡永不显示（夜审P1）
+    fun isBatchKey(key: String?): Boolean =
+        key?.startsWith("batch:") == true ||
+            key?.startsWith("batch-structure:") == true
     val visibleReceipt = receipt?.takeIf {
         it.sourceKey == currentSourceKey() ||
-            it.sourceKey.startsWith("batch:")
+            isBatchKey(it.sourceKey)
     }
     val visibleLastExport = lastExport?.takeIf {
         it.third == currentSourceKey() ||
-            it.third?.startsWith("batch:") == true
+            isBatchKey(it.third)
     }
     fun batchSongs(): List<Song> =
         songs.filter { it.id in batchIds }
@@ -1061,6 +1099,36 @@ internal fun Ui2WorkshopPanel(
             else -> null
         }
     }
+    // 分享保留件（完成卡与批量紧凑卡共用）
+    fun shareExportFile(file: File, name: String) {
+        if (!file.isFile || file.length() <= 0) {
+            lastExport = null
+            status = "导出缓存已不存在，请重新生成"
+            statusError = true
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "ci.kz.kotiya.midiplayer.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TITLE, name)
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            context.startActivity(
+                Intent.createChooser(intent, "分享 $name"),
+            )
+        } catch (e: Exception) {
+            status = "分享失败：" + (e.message ?: "未知错误")
+            statusError = true
+        }
+    }
     // 交保存框的是保留件的副本：副本被主界面删除不影响
     // 再次保存。两来源共用同一条交接/回执通道。
     fun handOffExport(
@@ -1111,8 +1179,17 @@ internal fun Ui2WorkshopPanel(
             previous.delete()
         }
     }
+    // 已消费守卫同 savePick：面板重组不重复导入
+    // 同一压缩包清掉扫描结果与改名（夜审P2）
+    var consumedArchivePick by rememberSaveable {
+        mutableStateOf(0L)
+    }
     LaunchedEffect(archivePick) {
         val pick = archivePick ?: return@LaunchedEffect
+        if (pick.second == consumedArchivePick) {
+            return@LaunchedEffect
+        }
+        consumedArchivePick = pick.second
         archiveBusy = true
         try {
             val result = withContext(Dispatchers.IO) {
@@ -3270,7 +3347,9 @@ internal fun Ui2WorkshopPanel(
                     pendingInject = null
                     val batch = pendingInjectKind ==
                         Ui2ExportKind.BATCH_INJECT_FUNCTION
-                    expanded = 5
+                    // 落到当前方式主操作步：塔方式无06，
+                    // 写死5会无卡展开藏进度/取消入口
+                    expanded = method.steps.last()
                     val started = if (batch) {
                         startBatchExport(saveFile)
                     } else {
@@ -3588,7 +3667,7 @@ internal fun Ui2WorkshopPanel(
                     } else if (song == null) {
                         Text(
                             "曲库为空：先导入一首 MIDI 再来工坊，" +
-                                "或切到「存档里已有的歌」来源。",
+                                "或在方式条切到「存档已有音乐」。",
                             color = WsOrangeText,
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
@@ -3695,7 +3774,7 @@ internal fun Ui2WorkshopPanel(
                                 modifier = Modifier.weight(1f),
                             )
                             DuetTextButton(
-                                text = "全选",
+                                text = "全选当前列表",
                                 color = WsInk,
                             ) { setBatchIds(
                                         batchIds +
@@ -3703,7 +3782,7 @@ internal fun Ui2WorkshopPanel(
                                                 .map { it.id },
                                     ) }
                             DuetTextButton(
-                                text = "反选",
+                                text = "反选当前列表",
                                 color = WsInk,
                             ) { val ids = batchIds
                                         .toMutableSet()
@@ -3790,6 +3869,7 @@ internal fun Ui2WorkshopPanel(
                                             DuetCheckToggle(
                                 checked = item.id in batchIds,
                                 description = "勾选" + displayTitle(item),
+                                enabled = !exporting,
                                 onCheckedChange = { setBatchIds(
                                                             if (item.id in batchIds) {
                                                                 batchIds - item.id
@@ -4329,6 +4409,7 @@ internal fun Ui2WorkshopPanel(
                                     DuetCheckToggle(
                                 checked = true,
                                 description = "取消勾选" + batchTitle(item),
+                                enabled = !exporting,
                                 onCheckedChange = { setBatchIds(
                                                     batchIds - item.id,
                                                 ) },
@@ -4500,6 +4581,53 @@ internal fun Ui2WorkshopPanel(
                             color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
+                        // 批量完成紧凑卡：此前多选分支无
+                        // 回执挂载，保存框取消后无再次
+                        // 分享/保存入口只能整批重跑（夜审P1）
+                        visibleReceipt?.let { done ->
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                done.headline,
+                                color = WsInk,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text(
+                                done.detail,
+                                color = wsInk(0.75f),
+                                fontSize = 12.sp,
+                            )
+                            visibleLastExport?.let {
+                                (file, name, _) ->
+                                Spacer(Modifier.height(8.dp))
+                                Ui2PrimaryButton(
+                                    "分享 $name",
+                                    Modifier.fillMaxWidth(),
+                                    enabled = !exporting &&
+                                        !archiveBusy,
+                                ) {
+                                    shareExportFile(file, name)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Ui2GhostButton(
+                                    "再次保存 $name",
+                                    Modifier.fillMaxWidth(),
+                                    enabled = !exporting &&
+                                        !archiveBusy,
+                                ) {
+                                    if (file.isFile &&
+                                        file.length() > 0
+                                    ) {
+                                        handOffExport(file, name)
+                                    } else {
+                                        lastExport = null
+                                        status = "导出缓存已" +
+                                            "不存在，请重新生成"
+                                        statusError = true
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 else -> {
@@ -5624,53 +5752,7 @@ internal fun Ui2WorkshopPanel(
                                         enabled = !exporting &&
                                             !archiveBusy,
                                     ) {
-                                        if (!file.isFile ||
-                                            file.length() <= 0
-                                        ) {
-                                            lastExport = null
-                                            status = "导出缓存已" +
-                                                "不存在，请重新生成"
-                                            statusError = true
-                                        } else {
-                                            try {
-                                                val uri =
-                                                    FileProvider
-                                                        .getUriForFile(
-                                                            context,
-                                                            "ci.kz.kotiya.midiplayer" +
-                                                                ".fileprovider",
-                                                            file,
-                                                        )
-                                                val intent = Intent(
-                                                    Intent.ACTION_SEND,
-                                                ).apply {
-                                                    type = "*/*"
-                                                    putExtra(
-                                                        Intent.EXTRA_STREAM,
-                                                        uri,
-                                                    )
-                                                    putExtra(
-                                                        Intent.EXTRA_TITLE,
-                                                        name,
-                                                    )
-                                                    addFlags(
-                                                        Intent
-                                                            .FLAG_GRANT_READ_URI_PERMISSION,
-                                                    )
-                                                }
-                                                context.startActivity(
-                                                    Intent.createChooser(
-                                                        intent,
-                                                        "分享 $name",
-                                                    ),
-                                                )
-                                            } catch (e: Exception) {
-                                                status = "分享失败：" +
-                                                    (e.message
-                                                        ?: "未知错误")
-                                                statusError = true
-                                            }
-                                        }
+                                        shareExportFile(file, name)
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Ui2GhostButton(
@@ -6218,7 +6300,10 @@ internal fun Ui2WorkshopPanel(
                 Ui2ExportRecords(
                     wide = wide,
                     cols = recordCols,
-                    onGoExport = { tab = 0; expanded = 5 },
+                    onGoExport = {
+                        tab = 0
+                        expanded = method.steps.last()
+                    },
                 )
             } else if (wide) {
                 // 宽窗双栏：左步骤轨选步，右详情常开当前步
@@ -6235,8 +6320,13 @@ internal fun Ui2WorkshopPanel(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Ui2PrimaryButton(
-                            "方式 · ${method.title} · 换方式",
+                            if (exporting) {
+                                "方式 · ${method.title} · 导出中"
+                            } else {
+                                "方式 · ${method.title} · 换方式"
+                            },
                             Modifier.fillMaxWidth(),
+                            enabled = !exporting,
                         ) { showMethodPicker = true }
                         for (index in method.steps) {
                             val step = Ui2Steps[index]
@@ -6332,8 +6422,13 @@ internal fun Ui2WorkshopPanel(
                         Arrangement.spacedBy((-8).dp),
                 ) {
                     Ui2PrimaryButton(
-                        "方式 · ${method.title} · 换方式",
+                        if (exporting) {
+                            "方式 · ${method.title} · 导出中"
+                        } else {
+                            "方式 · ${method.title} · 换方式"
+                        },
                         Modifier.fillMaxWidth(),
+                        enabled = !exporting,
                     ) { showMethodPicker = true }
                     Spacer(Modifier.height(20.dp))
                     for (index in method.steps) {
