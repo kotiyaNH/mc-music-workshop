@@ -2964,7 +2964,7 @@ struct LibrarySyncCorruptRecoveryView: View {
             if isActive {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("本机同步状态已损坏")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(
                             pal?.text ?? DesignTokens.ink)
                     Text("为防空状态覆盖另一台设备，导出/导入/"
@@ -2973,25 +2973,23 @@ struct LibrarySyncCorruptRecoveryView: View {
                          + "（丢本机播放列表与删除记录，收藏/"
                          + "别名/断点不受影响，导出时会重新"
                          + "生成）。")
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(
                             pal?.secondary
                                 ?? DesignTokens.inkSecondary)
                     HStack(spacing: 10) {
                         Button("从备份恢复") { recover() }
-                            .font(.system(
-                                size: 13, weight: .semibold))
+                            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                             .textButtonHitTarget()
                         Button("确认重置", role: .destructive) {
                             confirmingReset = true
                         }
-                        .font(.system(
-                            size: 13, weight: .semibold))
+                        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .textButtonHitTarget()
                     }
                     if !statusText.isEmpty {
                         Text(statusText)
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, relativeTo: .footnote)
                             .foregroundStyle(
                                 pal?.secondary
                                     ?? DesignTokens.inkSecondary)

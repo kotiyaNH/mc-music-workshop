@@ -51,7 +51,7 @@ struct ScoreView: View {
             .overlay(alignment: .top) {
                 if parsed.channels.isEmpty {
                     Text("这首曲目没有音符通道，换一首播放。")
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(pal.secondary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -295,7 +295,7 @@ private struct ScoreContent: View, Equatable {
             .opacity(page <= 0 ? 0.4 : 1)
             .accessibilityLabel("上一页")
             Text("第 \(page + 1)/\(totalPages) 页")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .scaledFont(size: 11, relativeTo: .caption).foregroundStyle(pal.secondary)
                 .keyText().fixedSize()
                 .contentTransition(.numericText())
                 .animation(UI2Motion.resolve(
@@ -321,7 +321,7 @@ private struct ScoreContent: View, Equatable {
                 .frame(width: flexible ? nil : 80)
                 .frame(maxWidth: flexible ? .infinity : nil)
             Text("\(Int(zoom * 100))%")
-                .font(.system(size: 11)).foregroundStyle(pal.secondary)
+                .scaledFont(size: 11, relativeTo: .caption).foregroundStyle(pal.secondary)
                 .frame(width: 38, alignment: .leading)
         }
     }

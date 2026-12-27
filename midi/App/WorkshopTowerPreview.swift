@@ -203,7 +203,7 @@ struct WorkshopTowerPreview: View {
                      ? "选曲解析后显示"
                      : "\(sizeX)×\(sizeY)×\(sizeZ) 格 · \(blocks.formatted()) 块"
                         + (layerEnabled ? " · 叠加开" : ""))
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -230,7 +230,7 @@ struct WorkshopTowerPreview: View {
                 .fill(color)
                 .frame(width: 9, height: 9)
             Text(label)
-                .font(.system(size: 11))
+                .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(pal.secondary)
         }
     }
@@ -241,11 +241,11 @@ struct WorkshopTowerPreview: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                     .foregroundStyle(pal.text)
                 Spacer()
                 Text(dim)
-                    .font(.system(size: 10, design: .monospaced))
+                    .scaledFont(size: 10, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.faint)
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -317,7 +317,7 @@ struct WorkshopTowerPreview: View {
             .overlay {
                 if estimate == nil && preview == nil {
                     Text("待解析")
-                        .font(.system(size: 11))
+                        .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(pal.faint)
                 }
             }

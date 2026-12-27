@@ -278,12 +278,12 @@ struct UI2WallpaperSettingsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("桌面壁纸")
-                .font(.system(size: 15, weight: .medium))
+                .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
             preview
             HStack(spacing: 10) {
                 Button("从相册选择") { showPicker = true }
-                    .font(.system(size: 14, weight: .semibold))
+                    .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, DesignTokens.margin)
                     .padding(.vertical, 9)
@@ -294,7 +294,7 @@ struct UI2WallpaperSettingsSection: View {
                     store.reset()
                     status = "已恢复默认"
                 }
-                .font(.system(size: 14, weight: .semibold))
+                .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.vertical, 9)
@@ -320,7 +320,7 @@ struct UI2WallpaperSettingsSection: View {
             }
             if let status {
                 Text(status)
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
         }
@@ -365,7 +365,7 @@ struct UI2WallpaperSettingsSection: View {
                         store.dimPercent / 100 * 0.85))
             } else {
                 Text("未设置壁纸")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
         }
@@ -385,11 +385,11 @@ struct UI2WallpaperSettingsSection: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .scaledFont(size: 14, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text("\(Int(value.rounded()))%")
-                    .font(.system(size: 13, design: .monospaced))
+                    .scaledFont(size: 13, design: .monospaced, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             Slider(value: Binding(get: { value }, set: set),

@@ -772,7 +772,7 @@ struct LyricsChordsView: View {
                     .accessibilityLabel("当前和弦 \(chord?.symbol ?? "无")")
                 Text(chordDetail(chord: chord, previous: previous,
                                  keyFifths: keyFifths))
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(pal.secondary)
                     .keyText()
                 // chips 换行 + 预留行高：长和弦名双
@@ -801,14 +801,14 @@ struct LyricsChordsView: View {
                     .foregroundStyle(pal.text)
                     .keyText()
                 Text("小节.拍")
-                    .font(.system(size: 10))
+                    .scaledFont(size: 10, relativeTo: .caption)
                     .tracking(1.5)
                     .foregroundStyle(pal.faint)
                 beatDots(beatsPerBar: analysis.beatsPerBar,
                          currentBeat: segment?.beat)
                 Text(chord.map { "置信度 \(Int($0.confidence * 100))%" }
                      ?? "置信度 —")
-                    .font(.system(size: 11, design: .monospaced))
+                    .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
                     .keyText()
             }
@@ -834,7 +834,7 @@ struct LyricsChordsView: View {
 
     private func chip(_ text: String, highlighted: Bool) -> some View {
         Text(text)
-            .font(.system(size: 11, weight: highlighted ? .bold : .regular))
+            .scaledFont(size: 11, weight: highlighted ? .bold : .regular, relativeTo: .caption)
             .foregroundStyle(highlighted ? pal.onAccent : pal.secondary)
             .keyText(minScale: 0.7)
             .padding(.horizontal, 8)
@@ -897,7 +897,7 @@ struct LyricsChordsView: View {
                     : "此曲无歌词事件")
                  : "共 \(analysis.lines.count) 行" +
                    (currentLine >= 0 ? " · 第 \(currentLine + 1) 行" : " · 前奏"))
-                .font(.system(size: 11))
+                .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(pal.secondary)
                 .keyText()
             Spacer(minLength: 0)
@@ -905,7 +905,7 @@ struct LyricsChordsView: View {
                 follow.toggle()
             } label: {
                 Text(follow ? "跟随中" : "跟随")
-                    .font(.system(size: 11, weight: .bold))
+                    .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                     .foregroundStyle(follow ? pal.onAccent : pal.secondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -927,7 +927,7 @@ struct LyricsChordsView: View {
             Text(isAnalyzing
                  ? "分析完成后，歌词会跟着播放滚动"
                  : "导入带歌词的 MIDI 后，这里会跟着播放滚动")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(pal.faint)
                 .frame(maxWidth: .infinity,
                        minHeight: compactHeight ? 36 : 44,
@@ -1011,7 +1011,7 @@ struct LyricsChordsView: View {
                         .frame(height: 3)
                 }
                 Text(formatTime(line.start))
-                    .font(.system(size: 10, design: .monospaced))
+                    .scaledFont(size: 10, design: .monospaced, relativeTo: .caption)
                     .foregroundStyle(isCurrent ? pal.secondary : pal.faint)
                     .keyText()
             }
@@ -1064,7 +1064,7 @@ struct LyricsChordsView: View {
             Text(isAnalyzing
                  ? "正在分析…"
                  : "无可识别和弦（纯打击乐或音符过少）")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(pal.faint)
                 .frame(height: stripHeight)
                 .frame(maxWidth: .infinity,
@@ -1091,7 +1091,7 @@ struct LyricsChordsView: View {
                                                          : pal.text)
                                         .keyText(minScale: 0.7)
                                     Text("第\(seg.bar)小节·\(seg.beat)拍")
-                                        .font(.system(size: 10))
+                                        .scaledFont(size: 10, relativeTo: .caption)
                                         .foregroundStyle(isCurrent
                                             ? pal.onAccent.opacity(0.75)
                                             : pal.faint)
