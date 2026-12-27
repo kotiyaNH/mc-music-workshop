@@ -303,7 +303,8 @@ enum WCExporter {
                     ? ""
                     : built.report.warnings
                         .joined(separator: "；"))
-        case .injectSave, .injectFunctionSave:
+        case .injectSave, .injectFunctionSave,
+             .batchInjectFunctionSave:
             throw WCError("注入存档请走 WCInjector")
         }
         try cancel?.check()
@@ -362,7 +363,7 @@ enum WCExporter {
                 expectedUUID: functionReport.packUUID.isEmpty
                     ? nil : functionReport.packUUID,
                 expectedVersion: functionReport.packVersion)
-        case .injectFunctionSave:
+        case .injectFunctionSave, .batchInjectFunctionSave:
             // 注入产物由 WCInjector 自带回校验，
             // 不走 exportToFile。
             throw WCError("注入存档请走 WCInjector")

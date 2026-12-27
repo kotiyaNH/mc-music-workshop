@@ -272,6 +272,8 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
     case mcworld
     case functionPack
     case injectFunctionSave
+    /// 第 07 种导出方式：多首歌一次批量注入同一存档副本。
+    case batchInjectFunctionSave
 
     var id: String { rawValue }
 
@@ -283,6 +285,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .mcworld: return "国际版世界 .mcworld"
         case .functionPack: return "导出函数行为包 .mcpack"
         case .injectFunctionSave: return "选存档文件，注入所选歌…"
+        case .batchInjectFunctionSave: return "07 批量注入存档（多首歌一次注入）…"
         }
     }
 
@@ -294,6 +297,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         case .mcworld: return "globe"
         case .functionPack: return "function"
         case .injectFunctionSave: return "archivebox"
+        case .batchInjectFunctionSave: return "archivebox.fill"
         }
     }
 
@@ -301,6 +305,7 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
     /// 函数类不建塔，不受塔布局上限约束。
     var isFunctionKind: Bool {
         self == .functionPack || self == .injectFunctionSave
+            || self == .batchInjectFunctionSave
     }
 
     var suggestedSyntax: WCCommandSyntax {
@@ -326,6 +331,11 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
                 + "所选歌的存档副本；把副本导入游戏，"
                 + "进世界输入 /function 函数名播放，"
                 + "不用再单独导入行为包；"
+        case .batchInjectFunctionSave:
+            head = "先在 01 勾选多首歌，再选一个存档文件，"
+                + "把勾选的歌一次批量注入同一份存档副本；"
+                + "每首各自曲名、指令名和文件拆分，"
+                + "进世界分别输入 /function 指令名播放；"
         }
         head += "本次按\(actual.label)导出"
         head += style == .follow ? "（自动档按格式建议）。" : "（按你的语法选择）。"
@@ -351,6 +361,8 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
                 + ".mcpack"
         case .injectFunctionSave:
             return "\(base)-注入函数-\(syntax.label).zip"
+        case .batchInjectFunctionSave:
+            return "\(base)-批量注入函数-\(syntax.label).zip"
         }
     }
 }

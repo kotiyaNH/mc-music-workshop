@@ -371,7 +371,8 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         guard kind != .injectSave,
-              kind != .injectFunctionSave else {
+              kind != .injectFunctionSave,
+              kind != .batchInjectFunctionSave else {
             setStatus("注入存档请先选择存档文件", .warning)
             return
         }
@@ -475,6 +476,52 @@ final class WCWorkshopSession: ObservableObject {
             var named = receipt
             let zipName = kind.fileName(
                 base: base, syntax: receipt.syntax)
+            named.fileName = ext == "zip" ? zipName
+                : String(zipName.dropLast(4)) + ".mcworld"
+            return named
+        }
+    }
+
+
+    /// 07 批量注入存档：items 已解析好，每首各自
+    /// title/commandName/bucketLineCap 在 opt 内。
+    func injectBatch(
+        saveURL: URL, destination: URL,
+        items: [(song: WCSong, opt: WCOptions)],
+        outputExtension: String = "zip"
+    ) {
+        if isExporting { return }
+        guard items.count >= 2 else {
+            setStatus("07 批量注入至少勾选 2 首歌", .warning)
+            return
+        }
+        for item in items where !item.opt.commandName.isEmpty {
+            if let error = WCMcFolder
+                .customCommandNameError(item.opt.commandName) {
+                setStatus("《\(item.opt.title)》\(error)", .error)
+                return
+            }
+        }
+        if interceptSyntaxWarning(
+            kind: .batchInjectFunctionSave) { return }
+        let ext = outputExtension.lowercased() == "mcworld"
+            ? "mcworld" : "zip"
+        let base = WCEngine.sanitizeFileBase(
+            saveURL.deletingPathExtension().lastPathComponent,
+            fallback: "存档")
+        let style = commandStyle
+        runExport(onSuccess: { [weak self] in
+            self?.saveEncryptionUserEdited = false
+        }) { token, progress in
+            let receipt = try WCInjector.injectFunctionBatch(
+                saveURL: saveURL, outputURL: destination,
+                items: items, commandStyle: style,
+                fileName: "", onProgress: progress,
+                cancel: token)
+            var named = receipt
+            let zipName = WCExportKind
+                .batchInjectFunctionSave.fileName(
+                    base: base, syntax: receipt.syntax)
             named.fileName = ext == "zip" ? zipName
                 : String(zipName.dropLast(4)) + ".mcworld"
             return named

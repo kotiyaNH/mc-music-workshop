@@ -156,6 +156,11 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
     INJECT("注入存档副本", "原存档不动"),
     FUNCTION_PACK("函数行为包 .mcpack", "当前曲目直导，进世界 /function 播放"),
     INJECT_FUNCTION("选存档注入函数", "函数直接注入存档副本"),
+    // 第 07 种导出方式：多首歌一次批量注入同一存档副本
+    BATCH_INJECT_FUNCTION(
+        "07 批量注入存档",
+        "01 勾选多首歌一次注入同一存档副本",
+    ),
 }
 
 /**
@@ -203,6 +208,7 @@ private val Ui2Steps = listOf(
     Ui2Step("04", "布局占地", Color(0xFF274B8F)),
     Ui2Step("05", "模拟器预览", Color(0xFF5B3A8E)),
     Ui2Step("06", "导出与注入", Color(0xFF1E6B4A)),
+    Ui2Step("07", "批量注入", Color(0xFF0E4D4A)),
 )
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
@@ -477,6 +483,26 @@ internal fun Ui2WorkshopPanel(
         ).edit().putInt("bucketLineCap", bucketLineCap)
             .apply()
     }
+    // 01 多选勾选（供 07 批量注入）：与单选当前歌
+    // 分开，勾选不切歌；持久化换行分隔 id。
+    var batchIds by remember {
+        mutableStateOf(
+            context.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getString("batchSongIds", "")
+                ?.split("\n")?.filter { it.isNotBlank() }
+                ?.toSet() ?: emptySet(),
+        )
+    }
+    fun setBatchIds(ids: Set<String>) {
+        batchIds = ids
+        context.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        ).edit().putString(
+            "batchSongIds", ids.joinToString("\n"),
+        ).apply()
+    }
+    var batchSearch by rememberSaveable { mutableStateOf("") }
     var selectedArchivePath by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -765,10 +791,64 @@ internal fun Ui2WorkshopPanel(
             McPlaysoundScan.customCommandNameError(it)
         }
     val visibleReceipt = receipt?.takeIf {
-        it.sourceKey == currentSourceKey()
+        it.sourceKey == currentSourceKey() ||
+            it.sourceKey.startsWith("batch:")
     }
     val visibleLastExport = lastExport?.takeIf {
-        it.third == currentSourceKey()
+        it.third == currentSourceKey() ||
+            it.third?.startsWith("batch:") == true
+    }
+    fun batchSongs(): List<Song> =
+        songs.filter { it.id in batchIds }
+    fun batchTitle(item: Song): String =
+        sourceNameEdits["song:" + item.id]?.trim()
+            ?.ifBlank { null } ?: displayTitle(item)
+    fun batchStoredCommand(item: Song): String? =
+        sourceCommandEdits["song:" + item.id]
+            ?: context.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getString("trackCommand:" + item.id, null)
+    fun batchCommand(item: Song): String =
+        batchStoredCommand(item)
+            ?: McPlaysoundScan.sanitizeOutputName(
+                batchTitle(item), "playsound",
+            )
+    fun batchSplit(item: Song) =
+        McPlaysoundScan.splitEstimate(
+            item.noteCount,
+            (item.duration * 20).toInt(),
+            bucketLineCap = bucketLineCap,
+        )
+    fun batchTotalFiles(): Int =
+        batchSongs().sumOf { batchSplit(it).fileCount }
+    fun batchWarning(): String? {
+        val customs = batchSongs()
+            .mapNotNull { batchStoredCommand(it) }
+        if (customs.size != customs.toSet().size) {
+            return "指令名有重复：每首歌的 /function " +
+                "名字必须不同，先改掉重复的。"
+        }
+        for (item in batchSongs()) {
+            val custom = batchStoredCommand(item)
+                ?: continue
+            McPlaysoundScan.customCommandNameError(custom)
+                ?.let {
+                    return "《${batchTitle(item)}》$it"
+                }
+        }
+        val total = batchTotalFiles()
+        return when {
+            total > 150 ->
+                "总文件数 $total 个偏多：第一次进游戏" +
+                    "加载会很慢（几百个文件可能卡在" +
+                    "加载）。建议减少勾选，或把每桶" +
+                    "行数调大到推荐 4000 以上。"
+            total > 60 ->
+                "总文件数 $total 个：第一次进游戏" +
+                    "加载会变慢，文件越多越慢；" +
+                    "可调大每桶行数减少文件。"
+            else -> null
+        }
     }
     // 交保存框的是保留件的副本：副本被主界面删除不影响
     // 再次保存。两来源共用同一条交接/回执通道。
@@ -1380,6 +1460,233 @@ internal fun Ui2WorkshopPanel(
         }
     }
 
+
+    /** 07 批量注入（第 07 种导出方式）：勾选多首歌
+     * 依次注入同一存档副本链，每首各自曲名/指令名/
+     * 文件拆分；任一首失败整批不发布。 */
+    fun startBatchExport(saveFile: File): Boolean {
+        val items = batchSongs()
+        if (items.size < 2) {
+            status = "07 批量注入至少勾选 2 首歌"
+            statusError = true
+            return false
+        }
+        batchWarning()?.let { warning ->
+            if ("重复" in warning ||
+                ("指令名" in warning && "文件" !in warning)
+            ) {
+                status = warning
+                statusError = true
+                return false
+            }
+        }
+        if (exporting) return false
+        val kind = Ui2ExportKind.BATCH_INJECT_FUNCTION
+        val mm = mismatch(kind)
+        val key = kind.name + ":" + effectiveSyntax(kind).name
+        if (mm != null && mismatchKey != key) {
+            mismatchKey = key
+            status = "警告：$mm。不会强制改你的选择；" +
+                "再点一次按所选语法继续，或回 02 换语法"
+            statusError = false
+            return false
+        }
+        val titles = items.map { batchTitle(it) }
+        val customs = items.map { batchStoredCommand(it) }
+        val eff = effectiveSyntax(kind)
+        val cap = bucketLineCap
+        val totalFiles = batchTotalFiles()
+        val sourceKey = "batch:" +
+            items.joinToString(",") { it.id }
+        exporting = true
+        progress = 0f
+        stage = "07 批量注入准备…"
+        status = null
+        exportJob = scope.launch {
+            var pendingFile: File? = null
+            val temps = mutableListOf<File>()
+            try {
+                val out = withContext(Dispatchers.Default) {
+                    val dir = File(context.cacheDir, "exports")
+                        .apply { mkdirs() }
+                    val base = MusicExporter
+                        .sanitizeFileBase(
+                            saveFile.nameWithoutExtension,
+                            "存档",
+                        )
+                    val target = File.createTempFile(
+                        "ws-batch-",
+                        "-$base-批量注入函数.zip", dir,
+                    )
+                    pendingFile = target
+                    var currentSave = saveFile
+                    val bases = mutableListOf<String>()
+                    var totalNotes = 0
+                    var totalBuckets = 0
+                    var lastSyntax = eff
+                    items.forEachIndexed { index, item ->
+                        val file = item.file
+                            ?: throw IllegalArgumentException(
+                                "《${titles[index]}》没有本地文件",
+                            )
+                        if (file.length() >
+                            CoreMidi.MAX_INPUT_BYTES
+                        ) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》文件超过上限",
+                            )
+                        }
+                        stage = "07 批量注入 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》解析中…"
+                        progress = index.toFloat() / items.size
+                        val parsedSong = parseWorkshopSong(
+                            file.readBytes(), file.name,
+                        ).song
+                        val opts = optionsFor(16).copy(
+                            title = titles[index],
+                            mutedChannels = emptySet(),
+                            soundOverrides = emptyMap(),
+                            transpose = 0,
+                            channelVolumes = emptyMap(),
+                            layerEnabled = false,
+                            syntax = eff,
+                            bucketLineCap = cap,
+                        )
+                        val (events, dropped) = MusicExporter
+                            .functionEventsWithStats(
+                                parsedSong, opts,
+                            )
+                        if (events.isEmpty()) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》没有可生成的音符",
+                            )
+                        }
+                        val result = McPlaysoundScan
+                            .songResult(
+                                titles[index], events,
+                                originalDurationTicks =
+                                    if (parsedSong.durationSec > 0) {
+                                        5 + kotlin.math.round(
+                                            parsedSong.durationSec *
+                                                20.0 / opts.speed,
+                                        ).toInt()
+                                    } else {
+                                        0
+                                    },
+                            ).copy(droppedZeroVolume = dropped)
+                        val isLast = index == items.lastIndex
+                        val stepOut = if (isLast) {
+                            target
+                        } else {
+                            File.createTempFile(
+                                "ws-batch-step-", ".zip", dir,
+                            ).also { temps += it }
+                        }
+                        stage = "07 批量注入 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》注入中…"
+                        val injected = McPlaysoundScan
+                            .injectFunctionIntoSaveZip(
+                                currentSave, stepOut, result,
+                                titles[index],
+                                syntax = eff,
+                                syntaxAutoDetect =
+                                    commandStyle ==
+                                    CommandStyle.FOLLOW,
+                                displayName = titles[index],
+                                customCommandName =
+                                    customs[index],
+                                bucketLineCap = cap,
+                            )
+                        if (injected.base in bases) {
+                            throw IllegalArgumentException(
+                                "批量注入函数名重复：" +
+                                    injected.playCommand +
+                                    "，请改曲名或指令名",
+                            )
+                        }
+                        bases += injected.base
+                        totalNotes += injected.noteCount
+                        totalBuckets += injected.bucketCount
+                        lastSyntax = injected.syntax
+                        currentSave = stepOut
+                        progress =
+                            (index + 1).toFloat() / items.size
+                    }
+                    Triple(
+                        target,
+                        bases.toList(),
+                        Triple(totalNotes, totalBuckets, lastSyntax),
+                    )
+                }
+                val fileName = MusicExporter
+                    .sanitizeFileBase(
+                        saveFile.nameWithoutExtension, "存档",
+                    ) + "-批量注入函数-" +
+                    if (out.third.third ==
+                        CommandSyntax.INTERNATIONAL
+                    ) {
+                        "国际新语法"
+                    } else {
+                        "网易旧语法"
+                    } + ".zip"
+                val commands = out.second.map {
+                    "/function $it"
+                }
+                val detail = "07 批量注入完成：${items.size} 首" +
+                    "一次注入同一存档副本，共 " +
+                    "${out.third.first} 音 · " +
+                    "${out.third.second} 桶 · 约 $totalFiles 个文件。" +
+                    "进世界分别输入 " +
+                    commands.joinToString("、") +
+                    " 播放，原存档不动。"
+                receipt = Ui2Receipt(
+                    sourceKey,
+                    "${items.size} 首歌批量注入",
+                    fileName,
+                    commands.firstOrNull(),
+                    detail,
+                    sourceLabel = "07 批量注入 · " +
+                        items.joinToString("、") {
+                            batchTitle(it)
+                        },
+                    sizeText = "共 ${out.first.length() / 1024} KB",
+                    headline = "07 批量注入完成，已导出副本",
+                    method = "07 批量注入多首歌到同一存档副本",
+                    inGame = "进副本世界分别输入 " +
+                        commands.joinToString("、") +
+                        " 播放，活动栏显示各自曲名；" +
+                        "原存档不动",
+                    exportedWhat = "批量注入后的存档副本：$fileName",
+                    injectedWhat = "${items.size} 个函数行为包" +
+                        "（共 ${out.third.first} 音 · " +
+                        "${out.third.second} 桶，双写注册" +
+                        "+命令开关）",
+                )
+                retainExport(out.first, fileName, sourceKey)
+                pendingFile = null
+                status = detail
+                statusError = false
+                handOffExport(out.first, fileName)
+            } catch (e: CancellationException) {
+                pendingFile?.delete()
+                throw e
+            } catch (e: Exception) {
+                pendingFile?.delete()
+                status = "07 批量注入失败：" +
+                    (e.message ?: "未知错误") +
+                    "（整批未发布，原存档不动）"
+                statusError = true
+            } finally {
+                temps.forEach { it.delete() }
+                exporting = false
+                exportJob = null
+            }
+        }
+        return true
+    }
+
     fun startExport(kind: Ui2ExportKind, saveFile: File? = null): Boolean {
         if (sourceKind != Ui2SourceKind.SONG) {
             status = "当前来源是存档里已有的歌，" +
@@ -1468,6 +1775,10 @@ internal fun Ui2WorkshopPanel(
                 MusicExporter.sanitizeFileBase(
                     saveFile?.nameWithoutExtension ?: title, "存档",
                 ) + "-注入函数-$tag.zip"
+            Ui2ExportKind.BATCH_INJECT_FUNCTION ->
+                MusicExporter.sanitizeFileBase(
+                    saveFile?.nameWithoutExtension ?: title, "存档",
+                ) + "-批量注入函数-$tag.zip"
         }
         val options = optionsFor(side).copy(
             syntax = eff,
@@ -1932,11 +2243,17 @@ internal fun Ui2WorkshopPanel(
     LaunchedEffect(savePick?.second) {
         val pick = savePick ?: return@LaunchedEffect
         if (pick.second == consumedSavePick) return@LaunchedEffect
-        if (sourceKind != Ui2SourceKind.SONG) {
+        if (pendingInjectKind !=
+            Ui2ExportKind.BATCH_INJECT_FUNCTION &&
+            sourceKind != Ui2SourceKind.SONG
+        ) {
             consumedSavePick = pick.second
             return@LaunchedEffect
         }
-        if (parsed == null) {
+        if (pendingInjectKind !=
+            Ui2ExportKind.BATCH_INJECT_FUNCTION &&
+            parsed == null
+        ) {
             consumedSavePick = pick.second
             status = "先选一首曲目并等解析完成，再注入"
             statusError = true
@@ -2078,7 +2395,9 @@ internal fun Ui2WorkshopPanel(
     // onDismissRequest，其赋值与动作内重复赋值同值无害。
     // 点外面关闭保留原 Dialog 行为（dismissOnOutsideTap）。
     pendingInject?.takeIf {
-        sourceKind == Ui2SourceKind.SONG
+        sourceKind == Ui2SourceKind.SONG ||
+            pendingInjectKind ==
+            Ui2ExportKind.BATCH_INJECT_FUNCTION
     }?.let { pick ->
         val saveFile = pick.first
         MochiDialog(
@@ -2087,11 +2406,32 @@ internal fun Ui2WorkshopPanel(
                 consumedSavePick = pick.second
                 pendingInject = null
             },
-            title = "注入存档副本？",
+            title = if (pendingInjectKind ==
+                Ui2ExportKind.BATCH_INJECT_FUNCTION
+            ) {
+                "07 批量注入存档副本？"
+            } else {
+                "注入存档副本？"
+            },
             message =
                 "存档：${saveFile.name}\n" +
-                    "来源：所选歌\n" +
-                    "曲目：${songExportTitle()}\n" +
+                    if (pendingInjectKind ==
+                        Ui2ExportKind.BATCH_INJECT_FUNCTION
+                    ) {
+                        "方式：07 批量注入（第 07 种" +
+                            "导出方式）\n已选 " +
+                            "${batchSongs().size} 首 · 约 " +
+                            "${batchTotalFiles()} 个文件\n" +
+                            batchSongs().joinToString("\n") {
+                                "《${batchTitle(it)}》" +
+                                    "/function ${batchCommand(it)}"
+                            } + "\n" +
+                            (batchWarning()?.let { "$it\n" }
+                                ?: "")
+                    } else {
+                        "来源：所选歌\n" +
+                            "曲目：${songExportTitle()}\n"
+                    } +
                     if (pendingInjectKind ==
                         Ui2ExportKind.INJECT_FUNCTION
                     ) {
@@ -2153,8 +2493,15 @@ internal fun Ui2WorkshopPanel(
                 ) {
                     consumedSavePick = pick.second
                     pendingInject = null
-                    expanded = 5
-                    if (!startExport(pendingInjectKind, saveFile)) {
+                    val batch = pendingInjectKind ==
+                        Ui2ExportKind.BATCH_INJECT_FUNCTION
+                    expanded = if (batch) 6 else 5
+                    val started = if (batch) {
+                        startBatchExport(saveFile)
+                    } else {
+                        startExport(pendingInjectKind, saveFile)
+                    }
+                    if (!started) {
                         // 语法/混音警告拦截：保留重试入口，
                         // 看完警告点"按警告继续注入"免重选存档
                         injectRetry = saveFile
@@ -2220,6 +2567,12 @@ internal fun Ui2WorkshopPanel(
                             "国际新语法"
                     }
                     2, 3, 4 -> "存档来源不参与"
+                    6 -> if (batchSongs().isEmpty()) {
+                        "01 勾选多首歌后一次注入"
+                    } else {
+                        "已选 ${batchSongs().size} 首 · 约 " +
+                            "${batchTotalFiles()} 个文件"
+                    }
                     else -> visibleReceipt?.fileName
                         ?: currentSourceName()
                 }
@@ -2251,6 +2604,12 @@ internal fun Ui2WorkshopPanel(
                 4 -> estimate?.let {
                     "${it.events} 条命令"
                 } ?: "—"
+                6 -> if (batchSongs().isEmpty()) {
+                    "01 勾选多首歌后一次注入"
+                } else {
+                    "已选 ${batchSongs().size} 首 · 约 " +
+                        "${batchTotalFiles()} 个文件"
+                }
                 else -> visibleReceipt?.fileName
                     ?: songExportTitle()
             }
@@ -2491,6 +2850,113 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
+                        // 01 多选：搜索过滤 + 全选/反选 +
+                        // 已选数，勾选供 07 批量注入，
+                        // 不切当前歌。
+                        val filteredSongs =
+                            if (batchSearch.isBlank()) {
+                                songs
+                            } else {
+                                songs.filter {
+                                    displayTitle(it).contains(
+                                        batchSearch.trim(),
+                                        ignoreCase = true,
+                                    ) || it.id.contains(
+                                        batchSearch.trim(),
+                                        ignoreCase = true,
+                                    )
+                                }
+                            }
+                        MochiTextField(
+                            value = batchSearch,
+                            onValueChange = { batchSearch = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "搜索歌曲",
+                            singleLine = true,
+                            clearButton = batchSearch.isNotEmpty(),
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 14.sp,
+                            ),
+                            colors = MochiTextFieldDefaults.colors(
+                                container = Color.White
+                                    .copy(alpha = 0.14f),
+                                content = Color.White,
+                                placeholder = Color.White
+                                    .copy(alpha = 0.5f),
+                                cursor = Color.White,
+                                icon = Color.White
+                                    .copy(alpha = 0.7f),
+                                supporting = Color.White
+                                    .copy(alpha = 0.65f),
+                            ),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首（07 批量注入）",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "全选",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    setBatchIds(
+                                        batchIds +
+                                            filteredSongs
+                                                .map { it.id },
+                                    )
+                                }.padding(8.dp),
+                            )
+                            Text(
+                                "反选",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    val ids = batchIds
+                                        .toMutableSet()
+                                    filteredSongs.forEach {
+                                        if (it.id in ids) {
+                                            ids.remove(it.id)
+                                        } else {
+                                            ids.add(it.id)
+                                        }
+                                    }
+                                    setBatchIds(ids)
+                                }.padding(8.dp),
+                            )
+                            if (batchIds.isNotEmpty()) {
+                                Text(
+                                    "清空",
+                                    color = Color.White
+                                        .copy(alpha = 0.8f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        setBatchIds(emptySet())
+                                    }.padding(8.dp),
+                                )
+                            }
+                        }
+                        if (filteredSongs.isEmpty()) {
+                            Text(
+                                "没有匹配「$batchSearch」的歌",
+                                color = Color.White
+                                    .copy(alpha = 0.7f),
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                         val songCols = detailCols
                         Column(
                             Modifier.fillMaxWidth()
@@ -2499,7 +2965,7 @@ internal fun Ui2WorkshopPanel(
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
-                            for (row in songs.chunked(songCols)) {
+                            for (row in filteredSongs.chunked(songCols)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement =
@@ -2535,6 +3001,37 @@ internal fun Ui2WorkshopPanel(
                                             verticalAlignment =
                                                 Alignment.CenterVertically,
                                         ) {
+                                            Text(
+                                                if (item.id in batchIds) {
+                                                    "☑"
+                                                } else {
+                                                    "☐"
+                                                },
+                                                color = if (sel) {
+                                                    Color.Black
+                                                } else {
+                                                    Color.White
+                                                },
+                                                fontSize = 20.sp,
+                                                fontWeight =
+                                                    FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        setBatchIds(
+                                                            if (item.id in batchIds) {
+                                                                batchIds - item.id
+                                                            } else {
+                                                                batchIds + item.id
+                                                            },
+                                                        )
+                                                    }.padding(8.dp)
+                                                    .semantics {
+                                                        contentDescription =
+                                                            "勾选" +
+                                                                displayTitle(item) +
+                                                                "用于批量注入"
+                                                    },
+                                            )
                                             Text(
                                                 displayTitle(item),
                                                 color = if (sel) {
@@ -2863,6 +3360,312 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                     }
+                    }
+                }
+
+                6 -> {
+                    // 07 批量注入（第 07 种导出方式，
+                    // 不置顶）：01 勾选多首歌一次注入
+                    // 同一存档副本。
+                    Text(
+                        "第 07 种导出方式：01 勾选多首歌，" +
+                            "一次注入同一份存档副本。每首" +
+                            "各自曲名、指令名和文件拆分；" +
+                            "声部/移调按原曲，不带当前混音。",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (batchSongs().size < 2) {
+                        Text(
+                            "已选 ${batchSongs().size} 首，" +
+                                "至少勾选 2 首。去 01 勾选，" +
+                                "可搜索、全选、反选。",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Ui2PrimaryButton(
+                            "去 01 勾选",
+                            Modifier.fillMaxWidth(),
+                        ) { expanded = 0 }
+                    } else {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(
+                                "已选 ${batchSongs().size} 首",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "共约 ${batchTotalFiles()} 个文件",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        batchWarning()?.let { warning ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                warning,
+                                color = Color(0xFFFFD166),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "每桶 $bucketLineCap 行",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Slider(
+                                value = bucketLineCap.toFloat(),
+                                onValueChange = {
+                                    setBucketLineCap(
+                                        (it / 500).toInt() * 500,
+                                    )
+                                },
+                                valueRange = 500f..8000f,
+                                steps = 14,
+                                modifier = Modifier.weight(1f)
+                                    .semantics {
+                                        contentDescription =
+                                            "每桶行数"
+                                    },
+                            )
+                            Text(
+                                "推荐",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    setBucketLineCap(
+                                        McPlaysoundScan
+                                            .RECOMMENDED_BUCKET_LINE_CAP,
+                                    )
+                                }.padding(8.dp),
+                            )
+                        }
+                        for (item in batchSongs()) {
+                            val split = batchSplit(item)
+                            Spacer(Modifier.height(8.dp))
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .background(
+                                        Color.White
+                                            .copy(alpha = 0.08f),
+                                        Ui2CardShape,
+                                    ).padding(12.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "☑",
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable {
+                                                setBatchIds(
+                                                    batchIds - item.id,
+                                                )
+                                            }.padding(8.dp)
+                                            .semantics {
+                                                contentDescription =
+                                                    "取消勾选" +
+                                                        batchTitle(item)
+                                            },
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            batchTitle(item),
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight =
+                                                FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow =
+                                                TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            item.subtitleFor(
+                                                displayTitle(item),
+                                            ) + " · 约 " +
+                                                "${split.fileCount} 个文件" +
+                                                "（${split.bucketCount} 桶）",
+                                            color = Color.White
+                                                .copy(alpha = 0.65f),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "曲名（活动栏显示）",
+                                    color = Color.White
+                                        .copy(alpha = 0.8f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                MochiTextField(
+                                    value = batchTitle(item),
+                                    onValueChange = { value ->
+                                        val key = "song:" + item.id
+                                        sourceNameEdits =
+                                            if (value ==
+                                                displayTitle(item)
+                                            ) {
+                                                sourceNameEdits - key
+                                            } else {
+                                                sourceNameEdits +
+                                                    (key to value)
+                                            }
+                                    },
+                                    modifier =
+                                        Modifier.fillMaxWidth(),
+                                    placeholder = displayTitle(item),
+                                    singleLine = true,
+                                    clearButton = false,
+                                    textStyle = TextStyle(
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                    ),
+                                    colors =
+                                        MochiTextFieldDefaults.colors(
+                                            container = Color.White
+                                                .copy(alpha = 0.14f),
+                                            content = Color.White,
+                                            placeholder = Color.White
+                                                .copy(alpha = 0.5f),
+                                            cursor = Color.White,
+                                            icon = Color.White
+                                                .copy(alpha = 0.7f),
+                                            supporting = Color.White
+                                                .copy(alpha = 0.65f),
+                                        ),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "指令名（/function 后面填这个）",
+                                    color = Color.White
+                                        .copy(alpha = 0.8f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                MochiTextField(
+                                    value = batchCommand(item),
+                                    onValueChange = { value ->
+                                        val key = "song:" + item.id
+                                        sourceCommandEdits =
+                                            sourceCommandEdits +
+                                                (key to value)
+                                        if (McPlaysoundScan
+                                                .customCommandNameError(
+                                                    value,
+                                                ) == null
+                                        ) {
+                                            context
+                                                .getSharedPreferences(
+                                                    "workshop",
+                                                    Context.MODE_PRIVATE,
+                                                ).edit().putString(
+                                                    "trackCommand:" +
+                                                        item.id,
+                                                    value,
+                                                ).apply()
+                                        }
+                                    },
+                                    modifier =
+                                        Modifier.fillMaxWidth(),
+                                    placeholder =
+                                        McPlaysoundScan
+                                            .sanitizeOutputName(
+                                                batchTitle(item),
+                                                "playsound",
+                                            ),
+                                    singleLine = true,
+                                    clearButton = false,
+                                    textStyle = TextStyle(
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                    ),
+                                    colors =
+                                        MochiTextFieldDefaults.colors(
+                                            container = Color.White
+                                                .copy(alpha = 0.14f),
+                                            content = Color.White,
+                                            placeholder = Color.White
+                                                .copy(alpha = 0.5f),
+                                            cursor = Color.White,
+                                            icon = Color.White
+                                                .copy(alpha = 0.7f),
+                                            supporting = Color.White
+                                                .copy(alpha = 0.65f),
+                                        ),
+                                )
+                                Text(
+                                    batchStoredCommand(item)?.let {
+                                        McPlaysoundScan
+                                            .customCommandNameError(it)
+                                            ?: "将原样生成 /function " +
+                                                batchCommand(item)
+                                    } ?: "已自动填好；不改带内容哈希防同名",
+                                    color = Color.White
+                                        .copy(alpha = 0.65f),
+                                    fontSize = 11.sp,
+                                )
+                                split.warning?.let { warning ->
+                                    Text(
+                                        warning,
+                                        color = Color(0xFFFFD166),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (exporting) {
+                            Text(
+                                stage,
+                                color = Color.White
+                                    .copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Ui2PrimaryButton(
+                            "07 批量注入 ${batchSongs().size} 首到存档",
+                            Modifier.fillMaxWidth(),
+                            enabled = !exporting &&
+                                batchWarning()?.let {
+                                    "重复" !in it &&
+                                        !("指令名" in it &&
+                                            "文件" !in it)
+                                } != false,
+                        ) {
+                            pendingInjectKind =
+                                Ui2ExportKind.BATCH_INJECT_FUNCTION
+                            onPickSave()
+                        }
+                        Text(
+                            "点按钮选一个存档 → 确认 → 自动" +
+                                "把勾选的歌全部注入生成一份" +
+                                "副本，原存档不动。进世界分别" +
+                                "输入每首的 /function 指令名播放。",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 11.sp,
+                        )
                     }
                 }
                 else -> {
@@ -4570,7 +5373,11 @@ internal fun Ui2WorkshopPanel(
                 )
             } else if (wide) {
                 // 宽窗双栏：左步骤轨选步，右详情常开当前步
-                val detail = expanded.coerceIn(0, Ui2Steps.lastIndex)
+                // 可全部折叠：expanded=-1 时右栏空态，
+                // 不再强制展开一个。
+                val detail = expanded.takeIf {
+                    it in Ui2Steps.indices
+                }
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(railW).fillMaxHeight()
@@ -4586,7 +5393,14 @@ internal fun Ui2WorkshopPanel(
                                 index = index,
                                 selected = detail == index,
                                 large = true,
-                                onToggle = { expanded = index },
+                                onToggle = {
+                                    expanded =
+                                        if (detail == index) {
+                                            -1
+                                        } else {
+                                            index
+                                        }
+                                },
                             )
                         }
                         status?.let { Ui2StatusLine(it, statusError) }
@@ -4599,8 +5413,15 @@ internal fun Ui2WorkshopPanel(
                     ) {
                         // 详情按步骤轨上下顺序纵滑：选下面的步
                         // 内容从下进、选上面的从上进。
+                        if (detail == null) {
+                            Text(
+                                "全部已折叠，点左侧任一步展开",
+                                color = Win.TextDim,
+                                fontSize = 13.sp,
+                            )
+                        }
                         AnimatedContent(
-                            targetState = detail,
+                            targetState = detail ?: -1,
                             transitionSpec = {
                                 val dir = if (
                                     targetState > initialState
@@ -4627,17 +5448,19 @@ internal fun Ui2WorkshopPanel(
                             },
                             label = "workshopStep",
                         ) { current ->
-                            Ui2StepCard(
-                                step = Ui2Steps[current],
-                                summary = summaryFor(current),
-                                expanded = true,
-                                index = current,
-                                selected = true,
-                                collapsible = false,
-                                large = true,
-                                animateEnter = false,
-                                onToggle = { expanded = current },
-                            ) { stepContent(current) }
+                            if (current in Ui2Steps.indices) {
+                                Ui2StepCard(
+                                    step = Ui2Steps[current],
+                                    summary = summaryFor(current),
+                                    expanded = true,
+                                    index = current,
+                                    selected = true,
+                                    collapsible = true,
+                                    large = true,
+                                    animateEnter = false,
+                                    onToggle = { expanded = -1 },
+                                ) { stepContent(current) }
+                            }
                         }
                     }
                 }
@@ -4658,11 +5481,9 @@ internal fun Ui2WorkshopPanel(
                                 expanded = if (isOpen) -1 else index
                             },
                         ) { stepContent(index) }
-                        // 层叠：未展开卡只露头，负间距叠压
-                        if (!isOpen && index < Ui2Steps.lastIndex) {
-                            Spacer(Modifier.height(2.dp))
-                        } else {
-                            Spacer(Modifier.height(12.dp))
+                        // 统一紧凑间距：切换不跳位
+                        if (index < Ui2Steps.lastIndex) {
+                            Spacer(Modifier.height(10.dp))
                         }
                     }
                     status?.let {
@@ -4703,14 +5524,9 @@ private fun Ui2StepCard(
     onToggle: () -> Unit,
     content: (@Composable () -> Unit)? = null,
 ) {
-    val lift by animateFloatAsState(
-        if (expanded) 1f else 0.985f,
-        tween(260, easing = FastOutSlowInEasing), label = "stepLift",
-    )
     MochiSurface(
         modifier = Modifier.fillMaxWidth()
             .then(if (animateEnter) Modifier.ui2Enter(index) else Modifier)
-            .graphicsLayer { scaleX = lift; scaleY = lift }
             // 选中指示环保留（未选零描边，非装饰边）
             .border(
                 if (selected) 1.5.dp else 0.dp,
@@ -4740,7 +5556,7 @@ private fun Ui2StepCard(
         Column(
             Modifier.padding(
                 horizontal = ShellTokens.PageMargin,
-                vertical = if (large) 16.dp else 14.dp,
+                vertical = if (large) 12.dp else 10.dp,
             ),
         ) {
             MochiSurface(

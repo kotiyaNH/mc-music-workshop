@@ -157,7 +157,7 @@ struct WCExportDoneCard: Equatable {
 }
 
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
-    case song, syntax, voices, layout, simulator, export
+    case song, syntax, voices, layout, simulator, export, batch
     var id: String { rawValue }
     var number: String {
         switch self {
@@ -167,6 +167,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .layout: return "04"
         case .simulator: return "05"
         case .export: return "06"
+        case .batch: return "07"
         }
     }
     var title: String {
@@ -177,6 +178,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .layout: return "布局占地"
         case .simulator: return "模拟器"
         case .export: return "其它导出"
+        case .batch: return "批量注入"
         }
     }
     var icon: String {
@@ -187,6 +189,7 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .layout: return "square.grid.3x3"
         case .simulator: return "cube.transparent"
         case .export: return "square.and.arrow.up"
+        case .batch: return "archivebox.fill"
         }
     }
     /// Wallet 彩色卡：每步一色（低饱和唱片色，非随机）；
@@ -211,6 +214,9 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .export:
             return [DesignTokens.themed(hex: 0x14532D),
                         DesignTokens.themed(hex: 0x07281A)]
+        case .batch:
+            return [DesignTokens.themed(hex: 0x0E4D4A),
+                        DesignTokens.themed(hex: 0x062826)]
         }
     }
     var help: String {
@@ -239,6 +245,11 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
                 + "统一面板；这里只放所选歌的其它格式"
                 + "（世界包/结构/塔注入），曲名用顶部"
                 + "面板填的。真正保存成功才记导出记录。"
+        case .batch:
+            return "第 07 种导出方式：在 01 勾选多首歌，"
+                + "这里逐首改曲名和指令名、看各自文件拆分"
+                + "与总文件数，再选一个存档一次批量注入"
+                + "同一份副本。批量注入只归 07，不置顶。"
         }
     }
 }
@@ -291,6 +302,14 @@ struct UI2WorkshopView: View {
     @State private var helpStep: UI2WorkshopStep?
     /// 每首歌折叠管理展开态（默认展开当前歌）
     @State private var songManageExpanded = true
+    /// 01 多选勾选（供 07 批量注入）：与单选当前歌
+    /// 分开，勾选不切歌；持久化逗号分隔 id。
+    @AppStorage("ui2WorkshopBatchIDs")
+    private var batchIDsRaw = ""
+    @State private var batchSearch = ""
+    @State private var batchTitleEdits: [String: String] = [:]
+    @State private var batchCommandEdits: [String: String] = [:]
+    @State private var batchPreparing = false
     @State private var isParsing = false
     @State private var parseError: String?
     @State private var loadGeneration = 0
@@ -322,8 +341,20 @@ struct UI2WorkshopView: View {
     @State private var lastFocusedField: UI2WorkshopField?
     @State private var focusLostAt: Date?
 
-    private var expanded: UI2WorkshopStep {
-        UI2WorkshopStep(rawValue: stepRaw) ?? .song
+    /// 展开步可为空：全部折叠合法，点已展开卡
+    /// 标题/折叠按钮收起，不再强制展开一个。
+    private var expanded: UI2WorkshopStep? {
+        stepRaw.isEmpty
+            ? nil : UI2WorkshopStep(rawValue: stepRaw)
+    }
+    private func toggleStep(_ step: UI2WorkshopStep) {
+        withAnimation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .spring(response: 0.42,
+                    dampingFraction: 0.86))) {
+            stepRaw = expanded == step
+                ? "" : step.rawValue
+        }
     }
 
     /// 画布上状态色：深色用浅色值、浅色用深色值
@@ -720,7 +751,7 @@ struct UI2WorkshopView: View {
             + DesignTokens.scaled(
                 DesignTokens.capsulePrimaryHeight,
                 landscape: isCompactHeight)
-            + DesignTokens.gap
+            + DesignTokens.gap + 16
     }
 
     private var topBar: some View {
@@ -1689,24 +1720,20 @@ struct UI2WorkshopView: View {
                 // 叠卡、展开卡置顶层。展开卡底部多留
                 // 堆叠量内边距，内容不被下一张卡压；
                 // Dock 避让靠下方 safeAreaInset。
-                VStack(spacing: -22) {
-                    ForEach(Array(UI2WorkshopStep.allCases
-                        .enumerated()), id: \.element.id) {
-                        index, step in
+                // 正间距紧凑排布：无负间距层叠/缩放/
+                // 偏移，切换展开不跳位、不压内容。
+                VStack(spacing: 10) {
+                    ForEach(UI2WorkshopStep.allCases) {
+                        step in
                         stepCard(step)
-                            .scaleEffect(step == expanded
-                                ? 1 : 0.985, anchor: .top)
-                            .offset(y: step == expanded ? 0 : 4)
-                            .zIndex(step == expanded
-                                ? 100 : Double(index))
                     }
                 }
                 // 堆叠卡切换统一柔和弹簧：展开顶层上浮、
                 // 其余下沉让位，内容连贯不硬切不闪。
                 .animation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
-                    .spring(response: 0.45,
-                            dampingFraction: 0.85)),
+                    .spring(response: 0.42,
+                            dampingFraction: 0.86)),
                     value: expanded)
             }
             .padding(.horizontal, DesignTokens.margin)
@@ -1729,7 +1756,7 @@ struct UI2WorkshopView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    /// 横屏流水线左右分栏：左栏 6 步常驻可选
+    /// 横屏流水线左右分栏：左栏 7 步常驻可选
     /// （不再钱包层叠滚找步骤），右栏当前步内容
     /// 独立滚动。两栏底部都留 Dock 避让，末行可
     /// 滚出悬浮 Dock 之上；左右安全区由系统避让
@@ -1761,7 +1788,15 @@ struct UI2WorkshopView: View {
                     VStack(spacing: 14) {
                         // 横屏同样置顶：右栏首行就是统一面板
                         exportInjectPanel
-                        stepCard(expanded)
+                        if let expanded {
+                            stepCard(expanded)
+                                .transition(.opacity)
+                        } else {
+                            Text("全部已折叠，点左侧任一步展开")
+                                .font(.system(size: 13))
+                                .foregroundStyle(
+                                    DesignTokens.inkSecondary)
+                        }
                     }
                     .padding(.bottom, 16)
                 }
@@ -1786,11 +1821,7 @@ struct UI2WorkshopView: View {
         -> some View {
         let isOpen = step == expanded
         return Button {
-            withAnimation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.32))) {
-                stepRaw = step.rawValue
-            }
+            toggleStep(step)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: step.icon)
@@ -1863,12 +1894,7 @@ struct UI2WorkshopView: View {
         let isOpen = step == expanded
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(UI2Motion.resolve(
-                    reduceMotion: reduceMotion,
-                    .spring(response: 0.45,
-                            dampingFraction: 0.85))) {
-                    stepRaw = step.rawValue
-                }
+                toggleStep(step)
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: step.icon)
@@ -1905,7 +1931,7 @@ struct UI2WorkshopView: View {
                         .rotationEffect(.degrees(isOpen ? 180 : 0))
                 }
                 .padding(.horizontal, 18)
-                .frame(height: isCompactHeight ? 60 : 74)
+                .frame(height: isCompactHeight ? 56 : 62)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -1913,7 +1939,7 @@ struct UI2WorkshopView: View {
             .accessibilityAddTraits(isOpen ? .isSelected : [])
 
             if isOpen {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Spacer()
                         Button {
@@ -1935,9 +1961,9 @@ struct UI2WorkshopView: View {
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, isCompactHeight ? 18 : 46)
+                .padding(.bottom, 16)
                 .transition(.opacity.combined(
-                    with: .offset(y: 14)))
+                    with: .move(edge: .top)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1996,6 +2022,7 @@ struct UI2WorkshopView: View {
             .layout: (0x2A3448, 0x151B28),
             .simulator: (0x38304C, 0x1C1828),
             .export: (0x24402E, 0x122118),
+            .batch: (0x1E3A36, 0x0E1E1C),
         ]
         let pair = muted[step] ?? (0x333333, 0x1A1A1A)
         return [DesignTokens.themed(hex: pair.0),
@@ -2039,6 +2066,11 @@ struct UI2WorkshopView: View {
             return exportSource == .saveMusic
                 ? "当前来源是存档音乐，这里不混排"
                 : "所选歌的世界包/结构/塔注入"
+        case .batch:
+            return batchSelectedTracks.isEmpty
+                ? "01 勾选多首歌后一次注入同一存档"
+                : "已选 \(batchSelectedTracks.count) 首 · 约 "
+                    + "\(batchTotalFiles) 个文件"
         }
     }
 
@@ -2051,6 +2083,7 @@ struct UI2WorkshopView: View {
         case .layout: layoutContent
         case .simulator: simulatorContent
         case .export: exportContent
+        case .batch: batchContent
         }
     }
 
@@ -2080,12 +2113,102 @@ struct UI2WorkshopView: View {
     /// 选曲列表封顶：全库数百首全量建行展开即卡；
     /// 已选曲恒在列，其余取前 80（跟随当前播放
     /// 不受限，曲库页选播后再回来跟随即可）。
+    private var batchSelectedIDs: Set<String> {
+        Set(batchIDsRaw.split(separator: "\n").map(String.init))
+            .intersection(Set(library.tracks.map(\.id)))
+    }
+    private func setBatchSelected(_ ids: Set<String>) {
+        batchIDsRaw = library.tracks.map(\.id)
+            .filter { ids.contains($0) }
+            .joined(separator: "\n")
+    }
+    private var batchSelectedTracks: [CoreTrack] {
+        library.tracks.filter {
+            batchSelectedIDs.contains($0.id)
+        }
+    }
+    private func batchTitle(_ track: CoreTrack) -> String {
+        let edited = batchTitleEdits[track.id]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return edited?.isEmpty == false
+            ? edited! : library.displayTitle(for: track)
+    }
+    private func batchCommand(_ track: CoreTrack) -> String {
+        batchCommandEdits[track.id]
+            ?? TrackCommandStore.get(track.id)
+            ?? WCMcFolder.functionName(
+                outputName: batchTitle(track))
+    }
+    private func batchIsCustomCommand(
+        _ track: CoreTrack
+    ) -> Bool {
+        batchCommandEdits[track.id] != nil
+            || TrackCommandStore.get(track.id) != nil
+    }
+    private func batchSplit(
+        _ track: CoreTrack
+    ) -> WCMcFolder.SplitEstimate {
+        WCMcFolder.splitEstimate(
+            noteCount: track.noteCount,
+            durationTicks: Int(track.duration * 20),
+            bucketLineCap: session.bucketLineCap)
+    }
+    private var batchTotalFiles: Int {
+        batchSelectedTracks.reduce(0) {
+            $0 + batchSplit($1).fileCount
+        }
+    }
+    private var batchWarning: String? {
+        let customs = batchSelectedTracks
+            .filter { batchIsCustomCommand($0) }
+            .map { batchCommand($0) }
+        if Set(customs).count != customs.count {
+            return "指令名有重复：每首歌的 /function "
+                + "名字必须不同，先改掉重复的。"
+        }
+        for track in batchSelectedTracks
+        where batchIsCustomCommand(track) {
+            if let error = WCMcFolder
+                .customCommandNameError(batchCommand(track)) {
+                return "《\(batchTitle(track))》\(error)"
+            }
+        }
+        if batchTotalFiles > 150 {
+            return "总文件数 \(batchTotalFiles) 个偏多："
+                + "第一次进游戏加载会很慢（几百个文件"
+                + "可能卡在加载）。建议减少勾选，或把"
+                + "每桶行数调大到推荐 4000 以上。"
+        }
+        if batchTotalFiles > 60 {
+            return "总文件数 \(batchTotalFiles) 个："
+                + "第一次进游戏加载会变慢，文件越多"
+                + "越慢；可调大每桶行数减少文件。"
+        }
+        return nil
+    }
+
+    /// 选曲列表：搜索过滤全库，显示封顶 80；
+    /// 已选曲恒在列（无搜索时）。
     private var songListTracks: [CoreTrack] {
-        var list = Array(library.tracks.prefix(80))
-        if !selectedTrackID.isEmpty,
-           !list.contains(where: { $0.id == selectedTrackID }),
-           let selected = library.track(id: selectedTrackID) {
-            list.insert(selected, at: 0)
+        let query = batchSearch.trimmingCharacters(
+            in: .whitespacesAndNewlines).lowercased()
+        var list: [CoreTrack]
+        if query.isEmpty {
+            list = Array(library.tracks.prefix(80))
+            if !selectedTrackID.isEmpty,
+               !list.contains(where: {
+                   $0.id == selectedTrackID
+               }),
+               let selected = library.track(
+                   id: selectedTrackID) {
+                list.insert(selected, at: 0)
+            }
+        } else {
+            list = Array(library.tracks.filter {
+                library.displayTitle(for: $0)
+                    .lowercased().contains(query)
+                    || $0.id.lowercased().contains(query)
+            }.prefix(80))
         }
         return list
     }
@@ -2120,10 +2243,98 @@ struct UI2WorkshopView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                // 01 多选：搜索过滤 + 全选/反选 + 已选数，
+                // 勾选供 07 批量注入，不切当前歌。
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.white.opacity(0.7))
+                    TextField("搜索歌曲", text: $batchSearch)
+                        .foregroundStyle(.white)
+                        .autocorrectionDisabled()
+                    if !batchSearch.isEmpty {
+                        Button("清除") { batchSearch = "" }
+                            .font(.system(size: 12,
+                                          weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(Color.white.opacity(0.10),
+                            in: RoundedRectangle(
+                                cornerRadius: DesignTokens.smallCardRadius,
+                                style: .continuous))
+                HStack(spacing: 10) {
+                    Text("已选 \(batchSelectedIDs.count) 首"
+                         + "（07 批量注入）")
+                        .font(.system(size: 13,
+                                      weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("全选") {
+                        setBatchSelected(
+                            batchSelectedIDs.union(
+                                songListTracks.map(\.id)))
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    Button("反选") {
+                        var ids = batchSelectedIDs
+                        for track in songListTracks {
+                            if ids.contains(track.id) {
+                                ids.remove(track.id)
+                            } else {
+                                ids.insert(track.id)
+                            }
+                        }
+                        setBatchSelected(ids)
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    if !batchSelectedIDs.isEmpty {
+                        Button("清空") {
+                            setBatchSelected([])
+                        }
+                        .font(.system(size: 13,
+                                      weight: .bold))
+                        .foregroundStyle(.white.opacity(0.8))
+                    }
+                }
+                if songListTracks.isEmpty {
+                    Text("没有匹配「\(batchSearch)」的歌")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
                 // LazyVStack：80 行只建可见行，
                 // 不再展开选曲整表建行卡顿
                 LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(songListTracks) { track in
+                    HStack(spacing: 10) {
+                    Button {
+                        var ids = batchSelectedIDs
+                        if ids.contains(track.id) {
+                            ids.remove(track.id)
+                        } else {
+                            ids.insert(track.id)
+                        }
+                        setBatchSelected(ids)
+                    } label: {
+                        Image(systemName:
+                            batchSelectedIDs.contains(track.id)
+                            ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 22,
+                                          weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel(
+                        "勾选\(library.displayTitle(for: track))"
+                        + "用于批量注入")
+                    .accessibilityAddTraits(
+                        batchSelectedIDs.contains(track.id)
+                        ? .isSelected : [])
                     Button {
                         selectedTrackID = track.id
                     } label: {
@@ -2159,10 +2370,12 @@ struct UI2WorkshopView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleButtonStyle())
+                    }
                 }
                 }
             }
-            if library.tracks.count > 80 {
+            if library.tracks.count > 80
+                && batchSearch.isEmpty {
                 Text("曲库共 \(library.tracks.count) 首，这里只列前 "
                      + "80 首（已选曲恒在列）；其余先在曲库"
                      + "播放，再用「跟随当前播放」选它。")
@@ -3067,6 +3280,375 @@ struct UI2WorkshopView: View {
         return "命令样例（\(label)）"
     }
 
+
+    // MARK: 07 批量注入（第 07 种导出方式，不置顶）
+
+    private var batchContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("第 07 种导出方式：01 勾选多首歌，"
+                 + "一次注入同一份存档副本。每首各自"
+                 + "曲名、指令名和文件拆分；声部/移调"
+                 + "按原曲，不带当前混音。")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.8))
+            if batchSelectedTracks.count < 2 {
+                Text("已选 \(batchSelectedTracks.count) 首，"
+                     + "至少勾选 2 首。去 01 勾选，"
+                     + "可搜索、全选、反选。")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button("去 01 勾选") {
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .snappy(duration: 0.3))) {
+                        stepRaw = UI2WorkshopStep.song.rawValue
+                    }
+                }
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .buttonStyle(PressScaleButtonStyle())
+            } else {
+                HStack {
+                    Text("已选 \(batchSelectedTracks.count) 首")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("共约 \(batchTotalFiles) 个文件")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                if let batchWarning {
+                    Text(batchWarning)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(
+                            DesignTokens.themed(hex: 0xFFD166))
+                }
+                // 每桶行数滑杆（与单首同源持久化）
+                HStack(spacing: 8) {
+                    Text("每桶 \(session.bucketLineCap) 行")
+                        .font(.system(size: 12,
+                                      weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 92, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: {
+                                Double(session.bucketLineCap)
+                            },
+                            set: {
+                                session.bucketLineCap =
+                                    Int($0 / 500) * 500
+                            }),
+                        in: 500...8000, step: 500)
+                    .tint(.white)
+                    .accessibilityLabel("每桶行数")
+                    Button("推荐") {
+                        session.bucketLineCap = WCMcFolder
+                            .recommendedBucketLineCap
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                }
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(batchSelectedTracks) { track in
+                        batchRow(track)
+                    }
+                }
+                if session.isExporting || batchPreparing {
+                    ProgressView(
+                        value: session.exportProgress)
+                        .tint(.white)
+                    Text(batchPreparing
+                         ? "正在解析勾选的歌…"
+                         : session.exportStage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                Button {
+                    startBatchInject()
+                } label: {
+                    Label(
+                        batchPreparing
+                        ? "解析中…"
+                        : "07 批量注入 \(batchSelectedTracks.count) 首到存档",
+                        systemImage: "archivebox.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(Color.white,
+                                    in: RoundedRectangle(
+                                        cornerRadius: DesignTokens.smallCardRadius,
+                                        style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(session.isExporting
+                          || batchPreparing
+                          || batchWarning?.contains("重复") == true
+                          || batchWarning?.contains("指令名") == true
+                              && batchWarning?.contains("文件") != true)
+                .opacity(session.isExporting || batchPreparing
+                         ? 0.5 : 1)
+                Text("点按钮选一个存档 → 自动把勾选的歌"
+                     + "全部注入生成一份副本，原存档不动。"
+                     + "进世界分别输入每首的 /function "
+                     + "指令名播放。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            statusLine
+        }
+    }
+
+    private func batchRow(
+        _ track: CoreTrack
+    ) -> some View {
+        let split = batchSplit(track)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    var ids = batchSelectedIDs
+                    ids.remove(track.id)
+                    setBatchSelected(ids)
+                } label: {
+                    Image(systemName: "checkmark.square.fill")
+                        .font(.system(size: 20,
+                                      weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel(
+                    "取消勾选\(batchTitle(track))")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(batchTitle(track))
+                        .font(.system(size: 14,
+                                      weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(track.subtitle(displayTitle: library.displayTitle(for: track)))"
+                         + " · 约 \(split.fileCount) 个文件"
+                         + "（\(split.bucketCount) 桶）")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            workshopField(
+                label: "曲名（活动栏显示）",
+                placeholder: library.displayTitle(for: track),
+                text: Binding(
+                    get: { batchTitle(track) },
+                    set: { batchTitleEdits[track.id] = $0 }),
+                hint: "只改这首在游戏里显示的名字",
+                focus: .title)
+            workshopField(
+                label: "指令名（/function 后面填这个）",
+                placeholder: WCMcFolder.functionName(
+                    outputName: batchTitle(track)),
+                text: Binding(
+                    get: { batchCommand(track) },
+                    set: { value in
+                        batchCommandEdits[track.id] = value
+                        if WCMcFolder.customCommandNameError(
+                            value) == nil {
+                            TrackCommandStore.set(
+                                value, for: track.id)
+                        }
+                    }),
+                hint: batchIsCustomCommand(track)
+                    ? (WCMcFolder.customCommandNameError(
+                        batchCommand(track))
+                       ?? "将原样生成 /function "
+                           + batchCommand(track))
+                    : "已自动填好；不改带内容哈希防同名",
+                isError: batchIsCustomCommand(track)
+                    && WCMcFolder.customCommandNameError(
+                        batchCommand(track)) != nil,
+                focus: .commandName)
+            if let warning = split.warning {
+                Text(warning)
+                    .font(.system(size: 11))
+                    .foregroundStyle(
+                        DesignTokens.themed(hex: 0xFFD166))
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
+    }
+
+    /// 07 批量注入：先解析全部勾选曲，再选存档，
+    /// probe 加密状态后 session.injectBatch 一次注入。
+    private func startBatchInject() {
+        let tracks = batchSelectedTracks
+        guard tracks.count >= 2 else {
+            session.setStatus(
+                "07 批量注入至少勾选 2 首歌", .warning)
+            return
+        }
+        if let batchWarning,
+           batchWarning.contains("重复")
+            || (batchWarning.contains("指令名")
+                && !batchWarning.contains("文件")) {
+            session.setStatus(batchWarning, .error)
+            return
+        }
+        if session.interceptSyntaxWarning(
+            kind: .batchInjectFunctionSave) { return }
+        guard !session.isExporting, !batchPreparing else {
+            return
+        }
+        batchPreparing = true
+        let titles = tracks.map { batchTitle($0) }
+        let commands = tracks.map {
+            batchIsCustomCommand($0) ? batchCommand($0) : ""
+        }
+        let baseOpt = session.options(
+            for: .batchInjectFunctionSave)
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                () -> [(song: WCSong, opt: WCOptions)] in
+                try zip(tracks, zip(titles, commands)).map {
+                    track, pair in
+                    let parsed = try CoreLibrary.parse(
+                        track: track)
+                    let song = WCWorkshopSongFactory.make(
+                        track: track, title: pair.0,
+                        parsed: parsed)
+                    var opt = baseOpt
+                    opt.title = pair.0
+                    opt.commandName = pair.1
+                    // 批量按原曲：不带当前歌声部/混音设置
+                    opt.mutedChannels = []
+                    opt.soundOverrides = [:]
+                    opt.channelVolumes = [:]
+                    opt.transpose = 0
+                    opt.layerEnabled = false
+                    return (song: song, opt: opt)
+                }
+            }
+            await MainActor.run {
+                batchPreparing = false
+                switch result {
+                case .failure(let error):
+                    session.setStatus(
+                        "批量注入解析失败："
+                            + error.localizedDescription,
+                        .error)
+                case .success(let items):
+                    pendingCardTitle =
+                        "\(items.count) 首歌批量注入"
+                    pendingCardDurationTicks = nil
+                    pendingCardOriginalBytes = nil
+                    pendingCardTargetSaveName = nil
+                    let types = [
+                        UTType.zip,
+                        UTType(importedAs:
+                            "ci.kz.kotiya.mcworld"),
+                    ]
+                    DocumentPicker.shared.present(
+                        types: types, allowsMultiple: false
+                    ) { pick in
+                        switch pick {
+                        case .success(let urls):
+                            guard let url = urls.first else {
+                                session.setStatus(
+                                    "没有选到存档文件",
+                                    .warning)
+                                return
+                            }
+                            pendingCardTargetSaveName =
+                                url.lastPathComponent
+                            pendingCardOriginalBytes =
+                                (try? url.resourceValues(
+                                    forKeys: [.fileSizeKey]))?
+                                    .fileSize
+                            Task.detached(
+                                priority: .userInitiated
+                            ) {
+                                let probe = Result {
+                                    try WCInjector.probe(
+                                        saveURL: url)
+                                }
+                                await MainActor.run {
+                                    switch probe {
+                                    case .failure(let e):
+                                        session.setStatus(
+                                            "存档识别失败："
+                                                + e.localizedDescription,
+                                            .error)
+                                    case .success(let p):
+                                        _ = session
+                                            .applyProbedSaveEncryption(
+                                                p.saveEncryption)
+                                        let ext = url
+                                            .pathExtension
+                                            .lowercased()
+                                            == "mcworld"
+                                            ? "mcworld" : "zip"
+                                        let base = WCEngine
+                                            .sanitizeFileBase(
+                                                url.deletingPathExtension()
+                                                    .lastPathComponent,
+                                                fallback: "存档")
+                                        let syntax = session
+                                            .commandStyle.resolve(
+                                                suggested:
+                                                    WCExportKind
+                                                    .batchInjectFunctionSave
+                                                    .suggestedSyntax)
+                                        let zipName = WCExportKind
+                                            .batchInjectFunctionSave
+                                            .fileName(
+                                                base: base,
+                                                syntax: syntax)
+                                        let fileName = ext
+                                            == "zip" ? zipName
+                                            : String(
+                                                zipName.dropLast(4))
+                                                + ".mcworld"
+                                        // opt 加密跟随 probe
+                                        let finalItems = items.map {
+                                            item -> (song: WCSong,
+                                                     opt: WCOptions) in
+                                            var opt = item.opt
+                                            opt.saveEncryption =
+                                                session.saveEncryption
+                                            return (item.song, opt)
+                                        }
+                                        session.injectBatch(
+                                            saveURL: url,
+                                            destination:
+                                                exportDestination(
+                                                    fileName: fileName),
+                                            items: finalItems,
+                                            outputExtension: ext)
+                                    }
+                                }
+                            }
+                        case .failure(let error):
+                            if (error as NSError).code
+                                != NSUserCancelledError {
+                                session.setStatus(
+                                    "选存档失败："
+                                        + error.localizedDescription,
+                                    .error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: 06 其它导出（主注入/行为包在顶部面板）
 
     private var exportContent: some View {
@@ -3081,7 +3663,8 @@ struct UI2WorkshopView: View {
             } else {
                 Text("所选歌的其它格式，曲名用顶部面板"
                      + "填的「\(effectiveExportTitle)」；"
-                     + "注入所选歌和导出行为包在顶部面板。"
+                     + "注入所选歌和导出行为包在顶部面板；"
+                     + "第 07 种批量注入在 07 步，不在这里混排。"
                      + "存出成功才记记录。")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.75))
@@ -3218,6 +3801,7 @@ struct UI2WorkshopView: View {
         return [world] + WCExportKind.allCases.filter {
             $0 != world && $0 != primaryExportKind
                 && $0 != .functionPack
+                && $0 != .batchInjectFunctionSave
         }
     }
 
@@ -3545,6 +4129,13 @@ struct UI2WorkshopView: View {
             inGame = "把副本导入游戏，进世界输入播放"
                 + "指令，活动栏显示「\(title)」和进度，"
                 + "音乐在世界里播放；不用再启用行为包。"
+        case .batchInjectFunctionSave:
+            headline = "07 批量注入完成，已导出存档副本"
+            method = "07 批量注入多首歌到同一存档副本"
+            inGame = "把副本导入游戏，进世界分别输入"
+                + "每首的 /function 指令名播放，"
+                + "活动栏显示各自曲名和进度；"
+                + "不用再启用行为包。"
         case .injectSave:
             headline = "注入完成，已导出存档副本"
             method = "注入所选歌塔到存档副本"

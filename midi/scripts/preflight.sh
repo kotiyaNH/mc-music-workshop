@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.25}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-123}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-89}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.26}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-124}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-90}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -629,6 +629,31 @@ grep -q "0.32 \* strength" midi/App/DesignSystem/GlassComponents.swift || bad "i
 if grep -q "lineWidth: 0.8" midi/App/DesignSystem/GlassComponents.swift; then bad "0.8 粗高光边回归"; fi
 grep -q "withAlphaComponent(0.20)" midi/App/DesignSystem/DesignTokens.swift || bad "玻璃高光未收敛"
 echo "液态玻璃 Spec 门通过"
+
+
+say "6n. 07批量注入/01多选/全折叠门 (27.8.26)"
+# 07 = 第07种导出方式，双端文案/模块/核心齐
+grep -q "batchInjectFunctionSave" midi/App/WorkshopCore/WorkshopModels.swift || bad "iOS缺07导出类型"
+grep -q "injectFunctionBatch" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS缺批量注入核心"
+grep -q "BATCH_INJECT_FUNCTION" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺07导出类型"
+grep -q "startBatchExport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺批量注入"
+for f in midi/App/UI2/WorkshopUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; do
+  grep -q "07 批量注入" "$f" || bad "$f 缺07批量注入文案"
+  grep -q "第 07 种导出方式" "$f" || bad "$f 缺第07种导出方式文案"
+  grep -q "全选" "$f" || bad "$f 缺01全选"
+  grep -q "反选" "$f" || bad "$f 缺01反选"
+  grep -q "已选" "$f" || bad "$f 缺已选数"
+  grep -q "搜索歌曲" "$f" || bad "$f 缺01搜索过滤"
+  grep -q "总文件数" "$f" || bad "$f 缺总文件数警告"
+done
+# 可全部折叠：iOS expanded 可选 + toggle 清空；安卓 expanded=-1
+grep -q "private var expanded: UI2WorkshopStep?" midi/App/UI2/WorkshopUI.swift || bad "iOS展开步不可空(强制展开回归)"
+grep -q 'stepRaw = expanded == step' midi/App/UI2/WorkshopUI.swift || bad "iOS折叠按钮无效"
+grep -q "expanded = -1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓不可全折叠"
+# 切换不跳位：禁负间距层叠/缩放偏移
+if grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift; then bad "iOS负间距层叠跳位回归"; fi
+if grep -q "scaleX = lift" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; then bad "安卓卡片缩放跳位回归"; fi
+echo "07批量/多选/全折叠门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

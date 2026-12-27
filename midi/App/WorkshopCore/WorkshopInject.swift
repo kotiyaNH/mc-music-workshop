@@ -1132,6 +1132,112 @@ enum WCInjector {
             verified: true)
     }
 
+
+    /// 07 批量注入：多首歌依次注入同一存档副本链，
+    /// 每首独立行为包/曲名/指令名/文件拆分；任一首
+    /// 失败整批不发布（删输出），不交半成品。
+    /// 重复自定义指令名/实际函数名直接拒绝，防后一首
+    /// 静默覆盖前一首。
+    static func injectFunctionBatch(
+        saveURL: URL, outputURL: URL,
+        items: [(song: WCSong, opt: WCOptions)],
+        commandStyle: WCCommandStyle,
+        fileName: String,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        guard items.count >= 2 else {
+            throw WCError("批量注入至少勾选 2 首歌")
+        }
+        var customNames = Set<String>()
+        for item in items where !item.opt.commandName.isEmpty {
+            if let error = WCMcFolder
+                .customCommandNameError(item.opt.commandName) {
+                throw WCError("《\(item.opt.title)》\(error)")
+            }
+            guard customNames.insert(item.opt.commandName)
+                .inserted else {
+                throw WCError("批量注入指令名重复：/function "
+                    + item.opt.commandName
+                    + "，请给每首歌改不同的指令名")
+            }
+        }
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent(
+                "wc-batch-inject-\(UUID().uuidString)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        var current = saveURL
+        var receipts: [WCReceipt] = []
+        var functionNames: [String] = []
+        do {
+            for (index, item) in items.enumerated() {
+                try cancel?.check()
+                let isLast = index == items.count - 1
+                let target = isLast ? outputURL
+                    : tempDir.appendingPathComponent(
+                        "step-\(index).zip")
+                let receipt = try injectFunction(
+                    saveURL: current, outputURL: target,
+                    song: item.song, opt: item.opt,
+                    commandStyle: commandStyle,
+                    fileName: "",
+                    onProgress: { fraction, stage in
+                        onProgress(
+                            (Double(index) + fraction)
+                                / Double(items.count),
+                            "07 批量注入 \(index + 1)/"
+                                + "\(items.count)《"
+                                + "\(item.opt.title)》\(stage)")
+                    }, cancel: cancel)
+                var name: String?
+                if let warning = receipt.warning,
+                   let range = warning.range(of: "/function ") {
+                    name = warning[range.upperBound...]
+                        .split(whereSeparator: {
+                            $0.isWhitespace || $0 == "（"
+                                || $0 == "；"
+                        }).first.map(String.init)
+                }
+                guard let name else {
+                    throw WCError("批量注入回执缺函数名："
+                        + item.opt.title)
+                }
+                guard !functionNames.contains(name) else {
+                    throw WCError("批量注入函数名重复：/function "
+                        + name + "，请改曲名或指令名")
+                }
+                functionNames.append(name)
+                receipts.append(receipt)
+                current = target
+            }
+        } catch {
+            try? fm.removeItem(at: outputURL)
+            throw error
+        }
+        guard let last = receipts.last else {
+            throw WCError("批量注入未完成")
+        }
+        let lines = zip(items, functionNames).map {
+            "《\($0.0.opt.title)》/function \($0.1)"
+        }
+        onProgress(1, "07 批量注入完成")
+        return WCReceipt(
+            kind: .batchInjectFunctionSave,
+            fileName: fileName, url: outputURL,
+            byteCount: last.byteCount, syntax: last.syntax,
+            blocks: 0,
+            events: receipts.reduce(0) { $0 + $1.events },
+            sizeX: 0, sizeY: 0, sizeZ: 0,
+            warning: "07 批量注入 \(items.count) 首："
+                + lines.joined(separator: "；")
+                + "；实际语法：\(last.syntax.label)",
+            verified: true)
+    }
+
     private static func verifyInjected(
         tempURL: URL, dbPrefix: String, manifestName: String,
         newFileNum: Int64, templateKey: Data,
