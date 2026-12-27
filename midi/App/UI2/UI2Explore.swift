@@ -518,21 +518,15 @@ extension UI2ExploreView {
         // （27.8.2 截图实证：选中歌单切不走）。
         // 两侧圆钮等宽（48/横 41），单层排布
         // 分段天然真居中，且上方再无任何覆盖层。
-        // 27.8.12 全部重做：三件玻璃底衬同进
-        // GlassEffectContainer 共享采样（spacing 8
-        // 小于件间隙 16.5，静息不粘连）；底衬关
-        // 命中、控件坐玻璃上，旧平色分段/裸玻璃
-        // 钮全删。单层 HStack 排布不变。
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 0) {
-                menuCircle
-                Spacer(minLength: 0)
-                    .allowsHitTesting(false)
-                collectionSegment
-                Spacer(minLength: 0)
-                    .allowsHitTesting(false)
-                hideChromeButton
-            }
+        // 27.8.15 原生控件：单层 HStack，系统 segmented+原生玻璃圆钮，无容器罩组。
+        HStack(spacing: 0) {
+            menuCircle
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            collectionSegment
+            Spacer(minLength: 0)
+                .allowsHitTesting(false)
+            hideChromeButton
         }
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
@@ -554,7 +548,7 @@ extension UI2ExploreView {
             topBarHaptic()
             chromeHidden.toggle()
         } label: {
-            GlassCircleLabel(
+            NativeCircleLabel(
                 systemImage: chromeHidden
                     ? "chevron.down" : "chevron.up",
                 diameter: chromeButtonSize,
@@ -614,7 +608,7 @@ extension UI2ExploreView {
                         : "rectangle.stack")
             }
         } label: {
-            GlassCircleLabel(
+            NativeCircleLabel(
                 systemImage: "line.3.horizontal",
                 diameter: chromeButtonSize,
                 iconSize: isLandscape ? 15 : 17)
@@ -649,24 +643,24 @@ extension UI2ExploreView {
     /// 三段恒显玻璃胶囊：高与圆钮齐（竖 48/横 41），
     /// 段宽约 72×3，393 宽组间隙约 16.5 不溢出。
     private var collectionSegment: some View {
-        // 玻璃底衬胶囊 + plain 段（GlassSegmentedBar）：
-        // 静息即有反光折射，选中滑块实心反色；
-        // 点已选中段震动。段宽 72×3、高与圆钮齐。
-        GlassSegmentedBar(
-            options: segmentModes.map {
-                .init(value: $0, title: $0.label)
-            },
-            selection: Binding(
-                get: { collectionMode },
-                set: { mode in
-                    topBarHaptic()
-                    collectionBinding.wrappedValue = mode
-                }),
-            height: chromeButtonSize,
-            segmentWidth: DesignTokens.scaled(
-                72, landscape: isLandscape) - 4,
-            fontSize: isLandscape ? 15 : 17,
-            onReselect: { topBarHaptic() })
+        // 系统原生 segmented Picker（27.8.15 拆
+        // 自研玻璃分段）：三段恒显、总宽 216，
+        // 切换震动经 Binding set，状态清理同旧。
+        Picker("", selection: Binding(
+            get: { collectionMode },
+            set: { mode in
+                topBarHaptic()
+                collectionBinding.wrappedValue = mode
+            })) {
+            ForEach(segmentModes, id: \.self) { mode in
+                Text(mode.label).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: DesignTokens.scaled(
+                   72, landscape: isLandscape) * 3,
+               height: chromeButtonSize)
     }
 
     private var timbreLabel: String {

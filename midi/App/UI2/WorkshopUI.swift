@@ -770,8 +770,8 @@ struct UI2WorkshopView: View {
                            DesignTokens.roundButtonSize,
                            landscape: isCompactHeight))
                 .liquidGlassSurface(in: Circle(),
-                                    interactive: true,
-                                    clear: true)
+                                    interactive: false,
+                                    clear: false)
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())

@@ -3,6 +3,27 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.15 安卓 GitHub 破例构建 #95 失败修复（版本不变）
+
+- 失败：cat ../signing/fixed.p12.b64 No such file；Gradle plugin org.jetbrains.kotlin.plugin.compose 2.3.21 not found。记录已删。
+- 根因1：签名私钥已于 7a755de「security: 删除旧签名私钥」删出仓库，workflow 仍无条件 cat，文件永不回仓。修：缺失时只警告、不注入 KEYSTORE_B64，app/build.gradle.kts 本就有无钥回退默认 debug 签名逻辑，构建不中断。
+- 根因2：2.3.21 实查存在——Maven Central 与 Gradle Plugin Portal 的插件标记 POM、compose-compiler-gradle-plugin 2.3.21 均 200；settings.gradle.kts pluginManagement 已配 google()+mavenCentral()+gradlePluginPortal()，且 27.8.8 起多轮安卓构建同版本成功。故 not found 是 runner 依赖解析网络瞬时失败，非版本不存在，不降版本。修：构建步对解析类失败（not found/Could not resolve/GET/超时）自动重试至多 3 次，编译错误不重试直接失败。
+- 压仓 Secrets 版 workflow 改动未入提交，仍只在本地工作树。
+- 自查 10 轮：1 失败日志对照 2 签名文件 git 历史溯源 3 build.gradle.kts 无钥回退核对 4 插件标记 POM 实查 5 传递依赖实查 6 pluginManagement 仓库核对 7 历史成功构建同版本对照 8 workflow YAML 解析 9 preflight quick 10 git diff 终检无 Secrets 版混入。
+- 未验：GitHub 重跑结果（等推送触发）。
+
+## 2026-12-27 · v27.8.15 原生导航拆自研 Dock/顶栏（vc79/build113，本地提交，未推送、真机未验）
+
+- 背景：kotiya 真机 27.8.14 截图底栏选中滑块液态扭曲成波浪鬼样子+仍点不动，原话「你就不能把原来拆了吗」。
+- 根因证据（三路并行审计）：头号嫌疑 GlassEffectContainer 罩整排 plain Button（UI2Shell:334 底栏、UI2Explore:526 顶栏）——容器把内部 glassEffect 形状抽到统一玻璃宿主层合并采样，宿主层未必继承底衬 allowsHitTesting(false)，压在非玻璃内容（按钮/实心滑块）之上同时产生触摸被吃（顶+底同死、action 内震动不触发）与滑块被折射成波浪；matchedGeometry 静息恒等产生不了波浪，PressScale 只缩放不吞触摸，overlay/双 ignoresSafeArea/scrim/transition/fullScreenCover 逐项排除。对照：工坊/搜索顶栏同组件无容器。27.8.12「兄弟层非祖先层整类排除」漏了容器重新合成这一层。
+- 拆了什么：GlassPlatter/GlassSegmentedBar/GlassCircleLabel 定义全删；UI2Dock+overlay dockLayer+双 ignoresSafeArea+色雾底带+内容转场全删；顶/底/Studio 三处 GlassEffectContainer 全撤（Studio interactive 玻璃改 non-interactive）；工坊顶栏 clear 玻璃改 regular non-interactive。
+- 原生替代：底栏系统 TabView（iOS 26 原生液态玻璃 tab bar）四 tab 隐藏模块动态增删、中控恒显；导入三点（confirmationDialog 三导入+取消，不改 Menu 避 DocumentPicker 竞态）+封面进度环钮进系统 tabViewBottomAccessory，走带隐藏撤封面钮；顶栏 FloatingTopSegmented/曲库三段改系统 segmented Picker，圆钮改 NativeCircleLabel 系统 glassEffect 圆。切 tab/导入/封面震动保留。功能对照：导入4项、四tab、隐藏动态、封面进度环/准备指示/无障碍、顶栏排序勾选/歌单工具/音色/视图/隐藏转盘、搜索双段/筛选/多选/排序、工坊流水线/记录/说明/分享、设置完成钮，全保留。
+- 安卓：Dock 无选中滑块（静态换色），唯一扭曲+黑盒手势竞争是 mochiPressDeform（Dock.kt:534，最外层、库内无源码），已删 import+调用，保留 0.92 缩放/加深/波纹/震动；z 序 Dock 最高、命中≥48dp 已核，不拆 NavigationBar（装不下动态窗口集合必丢功能）。Ui2Workshop 另一处 mochiPressDeform 未动（非底栏，记残留）。
+- 代价明说：原生 segmented 静息平色、glass 圆钮纯黑偏暗（27.8.12 已实证），点已选中段震动判别法失效（Picker 无 reselect），TabView 保留各页状态（内存占用待真机）。
+- 预览 ~/workspace/your_files/mc-native-tabbar-preview.png（黑底真实曲名/通道/时长，系统 tab bar+accessory 样子）。
+- 自查 10 轮：1 三路并行审计（顶栏清单/安卓 Dock/触摸多角度）2 根因证据逐项排除 3 自研定义 grep 清零（仅注释）4 GlassEffectContainer 代码清零三处 5 功能对照逐项 6 安卓 deform 清零 Dock 7 preflight quick 新增 6m 原生导航门通过（门8/9 同步改原生口径）8 版本双端断言 27.8.15/113/vc79 9 预览读回验真实内容无方格 10 git diff 终检压仓 workflow 不入。Swift 类型检查靠 Groundbox（TabView/bottomAccessory 新 API 本地无签名）。
+- 未验：双端编译、真机逐钮响应/震动、accessory 呈现形态（inline/expanded）、静息反光、横屏/iPad tab bar、深浅模式、TabView 状态保留内存。
+
 ## 2026-12-27 · v27.8.14 液态玻璃 Spec 去 AI 味（vc78/build112，本地提交，未推送、真机未验）
 
 - 背景：kotiya 要求实践 X 文章液态玻璃去 AI 味（原文抓取被域策略拦，按要点：玻璃只承载层、统一材质、克制高光描边、层级靠间距阴影、动效短、明确 Spec 禁发光多层叠加、真实内容验收）。Spec 存 ~/workspace/liquid-glass-spec.md。

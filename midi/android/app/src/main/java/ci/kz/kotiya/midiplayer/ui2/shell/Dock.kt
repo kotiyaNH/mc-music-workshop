@@ -122,7 +122,6 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSurface
-import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiDefaults
@@ -490,7 +489,7 @@ private fun DockDivider() {
 /**
  * Dock 原生按钮（27.8.11）：combinedClickable 真点按/长按，
  * 按下即加深底色（pressedContainer）+ 缩到 0.92 + 原生
- * 波纹 + Mochi 指尖形变（mochiPressDeform）；触感只在
+ * 波纹；触感只在
  * 状态改变时（[clickHaptic] 由调用方按切换与否给，点
  * 已选中/普通轻点不震），长按到阈值震并出菜单。旧
  * MochiIconButton 按压底色只有 8% 透明（shellMochiColors
@@ -531,7 +530,6 @@ private fun DockNativeButton(
             .size(size)
             // 指尖形变在最外层：整钮（含底色）一起弹性
             // 形变，现有缩放/波纹/加深原样保留叠加
-            .mochiPressDeform()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

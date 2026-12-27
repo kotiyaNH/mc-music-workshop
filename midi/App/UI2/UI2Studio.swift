@@ -1112,7 +1112,7 @@ struct UI2StudioView: View {
                 .foregroundStyle(DesignTokens.ink)
                 .frame(width: size, height: size)
                 .liquidGlassSurface(in: Circle(),
-                                    interactive: true)
+                                    interactive: false)
                 .contentShape(Circle())
                 // 横屏圆钮 ×0.85 视觉 41，命中补回 48
                 .expandedTouchTarget(
@@ -1496,7 +1496,7 @@ extension UI2StudioView {
         .padding(.horizontal, 6)
         .frame(height: DesignTokens
             .capsuleSecondaryHeight)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .liquidGlassSurface(in: Capsule(), interactive: false)
     }
 
     private func abButton(_ label: String, set: Bool,
@@ -1545,7 +1545,7 @@ extension UI2StudioView {
                 .foregroundStyle(DesignTokens.ink)
                 .frame(minWidth: 58, minHeight: 44)
                 .liquidGlassSurface(in: Capsule(),
-                                    interactive: true)
+                                    interactive: false)
                 .contentShape(Capsule())
         }
         .accessibilityLabel("变速")
@@ -1582,7 +1582,7 @@ extension UI2StudioView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .foregroundStyle(DesignTokens.ink)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        .liquidGlassSurface(in: Capsule(), interactive: false)
     }
 
     private var transposeText: String {
@@ -1619,7 +1619,8 @@ extension UI2StudioView {
     }
 
     private var toolbar: some View {
-        GlassEffectContainer(spacing: 12) {
+        // 27.8.15 撤 GlassEffectContainer（罩按钮组吃触摸定罪类）
+        Group {
             // 横屏工具栏单行不换行：按钮收窄、组距
             // 收紧，图标不截断（纯图标无文字可截）
             HStack(spacing: isCompactHeight ? 8 : 12) {
@@ -1638,7 +1639,7 @@ extension UI2StudioView {
                 }
                 .padding(4)
                 .liquidGlassSurface(in: Capsule(),
-                                    interactive: true)
+                                    interactive: false)
                 Spacer(minLength: 0)
                 if panelVisible(.tracksMixer)
                     || panelVisible(.rollScore) {
@@ -1658,7 +1659,7 @@ extension UI2StudioView {
                     }
                     .padding(4)
                     .liquidGlassSurface(in: Capsule(),
-                                        interactive: true)
+                                        interactive: false)
                 }
             }
         }
@@ -1899,7 +1900,7 @@ extension UI2StudioView {
                 DesignTokens.roundButtonSize,
                 landscape: isCompactHeight))
             .liquidGlassSurface(in: Capsule(),
-                                interactive: true)
+                                interactive: false)
             .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())

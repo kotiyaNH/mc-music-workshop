@@ -46,8 +46,26 @@ jobs:
         KEY_ALIAS: midiplayer
         KEY_PASSWORD: midiplayer-debug
       run: |
-        export KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
-        ./gradlew assembleDebug --no-daemon
+        # 签名文件已于 7a755de 安全删除、永不回仓：缺失时不中断，
+        # 不注入 KEYSTORE_B64，build.gradle.kts 自动回退默认 debug 签名。
+        if [ -f ../signing/fixed.p12.b64 ]; then
+          export KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
+        else
+          echo "警告：签名文件缺失，回退默认 debug 签名继续构建"
+        fi
+        # 插件/依赖解析类网络失败（仓库里明明有却报 not found）重试，
+        # 编译错误不重试、直接失败。
+        for attempt in 1 2 3; do
+          if ./gradlew assembleDebug --no-daemon 2>&1 | tee /tmp/gradle-build.log; then
+            exit 0
+          fi
+          if [ "$attempt" -lt 3 ] && grep -qE "not found|Could not resolve|Could not GET|Read timed out|Connection reset" /tmp/gradle-build.log; then
+            echo "依赖解析失败，第 $attempt 次，20 秒后重试"
+            sleep 20
+            continue
+          fi
+          exit 1
+        done
     - name: Verify APK contents
       run: |
         APK=app/build/outputs/apk/debug/app-debug.apk
