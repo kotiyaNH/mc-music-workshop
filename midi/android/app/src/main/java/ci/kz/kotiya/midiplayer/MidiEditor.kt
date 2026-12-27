@@ -1726,7 +1726,7 @@ fun MidiEditorScreen(
                     // 未保存状态：MochiBadge（与设置页同口径，
                     // 琥珀底白字保对比，弹出/收回由库给）
                     MochiBadge(
-                        text = "● 未保存",
+                        text = "未保存",
                         color = Color(0xFF8A6D1F),
                         contentColor = Color.White,
                     )

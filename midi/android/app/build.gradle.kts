@@ -135,7 +135,12 @@ dependencies {
     implementation(bom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    // @Preview 只在 Ui2Previews 布局验证用：正式包不带
+    // tooling-preview 库，debug 渲染预览时才进包
+    compileOnly(bom)
+    compileOnly("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation(bom)
+    debugImplementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core:1.13.0")

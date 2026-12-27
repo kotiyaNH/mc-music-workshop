@@ -768,11 +768,14 @@ fun StartMenu(
     val filteredKinds = if (q.isEmpty()) kinds else kinds.filter {
         it.title.lowercase(Locale.ROOT).contains(q) || it.name.lowercase(Locale.ROOT).contains(q)
     }
-    val filteredTracks = if (q.isEmpty()) emptyList() else tracks.filter { track ->
+    // 搜索只显前 8 首防大曲库全量建行；总数单独留，
+    // 标题计数与截断提示按真实命中数，不拿 8 冒充总数
+    val matchedTracks = if (q.isEmpty()) emptyList() else tracks.filter { track ->
         val title = displayTitles[track.id] ?: track.title
         title.lowercase(Locale.ROOT).contains(q) ||
             track.id.lowercase(Locale.ROOT).contains(q)
-    }.take(8)
+    }
+    val filteredTracks = matchedTracks.take(8)
     // 关菜单后清搜索/电源展开：等退场播完再清，退场中
     // 不跳变；下次打开是干净的已固定页，不停在旧搜索。
     LaunchedEffect(visible) {
@@ -905,7 +908,7 @@ fun StartMenu(
                 Spacer(Modifier.height(ShellTokens.Gap))
 
                 if (q.isNotEmpty()) {
-                    SectionHeader("搜索结果", "${filteredKinds.size + filteredTracks.size} 项")
+                    SectionHeader("搜索结果", "${filteredKinds.size + matchedTracks.size} 项")
                     Spacer(Modifier.height(ShellTokens.TitleGap))
                     if (filteredKinds.isEmpty() && filteredTracks.isEmpty()) {
                         EmptyLine("没有找到窗口或曲目，换个关键词试试")
@@ -927,6 +930,16 @@ fun StartMenu(
                                 displayTitles[track.id] ?: track.title),
                             accent = Color(0xFF8A4B2A),
                         ) { play(track) }
+                    }
+                    if (matchedTracks.size > filteredTracks.size) {
+                        Text(
+                            "曲目只显示前 ${filteredTracks.size} 首，" +
+                                "另有 ${matchedTracks.size - filteredTracks.size} 首，" +
+                                "把关键词写全一点",
+                            color = ShellTokens.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
                     }
                 } else {
                     SectionHeader("已固定")

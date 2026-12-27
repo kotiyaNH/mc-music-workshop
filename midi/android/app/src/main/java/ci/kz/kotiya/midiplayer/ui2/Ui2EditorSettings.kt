@@ -170,7 +170,7 @@ internal fun Ui2EditorPanel(
                     overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (dirty) "● 未保存，草稿已自动保存" else "已保存",
+                    if (dirty) "未保存，草稿已自动保存" else "已保存",
                     color = if (dirty) {
                         if (Win.isDark) {
                             Color(0xFFE3B341)
@@ -211,7 +211,7 @@ internal fun Ui2EditorPanel(
                     // 未保存状态胶囊：MochiBadge 弹出/收回，
                     // 琥珀底白字保对比（原自绘胶囊同色）
                     MochiBadge(
-                        text = "● 未保存",
+                        text = "未保存",
                         color = Color(0xFF8A6D1F),
                         contentColor = Color.White,
                     )
@@ -1272,6 +1272,13 @@ private fun Ui2SettingsDetail(
                             "${record.fileName} · ${record.kind}",
                             color = Win.TextMain, fontSize = 13.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                    if (records.size > 8) {
+                        Text(
+                            "只显示最近 8 条，另有 ${records.size - 8} 条",
+                            color = Win.TextDim, fontSize = 12.sp,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }
