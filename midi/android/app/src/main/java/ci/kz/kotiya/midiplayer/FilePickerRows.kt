@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ui.feice.mochi.basic.MochiCheckbox
@@ -94,6 +95,7 @@ internal fun FileRow(
     isSelected: Boolean,
     showDate: Boolean,
     showType: Boolean,
+    sizeColWidth: Dp = 96.dp,
     showPath: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -197,7 +199,8 @@ internal fun FileRow(
             if (isDir) "" else formatBytes(meta.third),
             color = Win.TextDim,
             fontSize = 12.sp,
-            modifier = Modifier.width(96.dp).padding(start = 8.dp),
+            modifier = Modifier.width(sizeColWidth)
+                .padding(start = 8.dp),
             maxLines = 1,
         )
     }

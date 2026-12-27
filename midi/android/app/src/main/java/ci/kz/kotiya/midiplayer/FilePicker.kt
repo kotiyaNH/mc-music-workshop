@@ -878,6 +878,10 @@ internal fun WinFilePickerDialog(
                         val showNav = maxWidth >= 720.dp
                         val showDate = maxWidth >= 760.dp
                         val showType = maxWidth >= 920.dp
+                        // 窄屏大小列 96 压名称列到约 102dp，
+                        // 560 以下收 64（大小文本本身够放）
+                        val sizeColWidth =
+                            if (maxWidth < 560.dp) 64.dp else 96.dp
                         Row(Modifier.fillMaxSize()) {
                             if (showNav) {
                                 Column(
@@ -1017,7 +1021,7 @@ internal fun WinFilePickerDialog(
                                     }
                                     ColumnHeader(
                                         "大小", SortKey.SIZE, sortKey, sortAsc,
-                                        Modifier.width(96.dp),
+                                        Modifier.width(sizeColWidth),
                                     ) { key ->
                                         if (sortKey == key) {
                                             sortAsc = !sortAsc
@@ -1139,6 +1143,7 @@ internal fun WinFilePickerDialog(
                                                 isSelected = file in selected,
                                                 showDate = showDate,
                                                 showType = showType,
+                                                sizeColWidth = sizeColWidth,
                                                 showPath = searchQuery.isNotBlank(),
                                                 onClick = {
                                                     if (file.isDirectory) {

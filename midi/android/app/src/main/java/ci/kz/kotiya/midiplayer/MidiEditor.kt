@@ -1709,9 +1709,14 @@ fun MidiEditorScreen(
         }
         // 01 工具
         ModuleCard("01", "MIDI 编辑", enterIndex = 0) {
+            // 窄窗（320–360）标题行固定件超宽：整行横滚，
+            // 撤销/重做/导出/关闭不被裁出屏外
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(
+                    rememberScrollState(),
+                ),
             ) {
                 Text(
                     title,
@@ -1806,6 +1811,9 @@ fun MidiEditorScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(
+                    rememberScrollState(),
+                ),
             ) {
                 Text(
                     "点选音符 · 点空白设光标 · 长按空白加音",

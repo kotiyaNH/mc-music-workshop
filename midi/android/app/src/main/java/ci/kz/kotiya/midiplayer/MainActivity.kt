@@ -19,7 +19,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -1282,15 +1285,22 @@ private fun McApp(
     val editorParsed = editorState.first
     val editorDegrade = editorState.second
 
-    // 无 Material Scaffold：Box + MochiToastHost 浮层，
-    // insets 口径不变（全屏恒 0，非全屏忽略可见性）。
+    // 无 Material Scaffold：Box + MochiToastHost 浮层。
+    // 全屏只避键盘与挖孔（系统栏瞬时露出不顶桌面）；
+    // 非全屏再并系统栏。edge-to-edge 下 adjustResize
+    // 不替代 IME insets，旧口径键盘会盖 Dock/聚焦框，
+    // 横屏挖孔会压面板左端。
     Box(
         Modifier.fillMaxSize().background(Win.DisplayBg)
             .windowInsetsPadding(
                 if (fullscreen) {
-                    WindowInsets(0, 0, 0, 0)
+                    WindowInsets.ime.union(
+                        WindowInsets.displayCutout,
+                    )
                 } else {
                     WindowInsets.systemBarsIgnoringVisibility
+                        .union(WindowInsets.ime)
+                        .union(WindowInsets.displayCutout)
                 },
             ),
     ) {

@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,7 +48,6 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -698,7 +699,9 @@ private fun McSimulator3DCard(
                     )
                     FpPill("退出全屏") { showFull = false }
                 }
-                McSimulator3DContent(sim, full = true)
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    McSimulator3DContent(sim, full = true)
+                }
             }
         }
     }
@@ -771,6 +774,9 @@ private fun McSimulator3DContent(
         }
     }
 
+    Column(
+        if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+    ) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -797,16 +803,17 @@ private fun McSimulator3DContent(
         }
     }
     Spacer(Modifier.height(8.dp))
-    // 全屏高度响应式（显示审计）：固定 640dp 在小屏/横屏
-    // 溢出对话框，改屏高 68% 封顶 640dp
-    val canvasHeight = if (full) {
-        minOf(640f, LocalConfiguration.current.screenHeightDp * 0.68f).dp
-    } else {
-        280.dp
-    }
+    // 全屏画布吃剩余高（封顶 640）：旧按屏高 68% 再叠
+    // 说明/播放/选中区，总高超屏、横屏底部控制在屏外。
     Box(
         Modifier.fillMaxWidth()
-            .height(canvasHeight)
+            .then(
+                if (full) {
+                    Modifier.weight(1f).heightIn(max = 640.dp)
+                } else {
+                    Modifier.height(280.dp)
+                },
+            )
             .clip(MochiRoundedRectangle(16.dp))
             .background(if (Win.isDark) FP_BG_DARK else FP_BG_LIGHT),
     ) {
@@ -850,13 +857,15 @@ private fun McSimulator3DContent(
             }
         }
     }
-    Spacer(Modifier.height(4.dp))
-    Text(
-        "左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降 · " +
-            "点选方块看命令 · 橙=命令 青=连锁 紫=循环 灰=石质按钮",
-        color = Win.TextDim, fontSize = 11.sp,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    if (!full) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "左摇杆走动 · 拖动转视角 · 按住前进/后退/升/降 · " +
+                "点选方块看命令 · 橙=命令 青=连锁 紫=循环 灰=石质按钮",
+            color = Win.TextDim, fontSize = 11.sp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
     Spacer(Modifier.height(8.dp))
     Row(
         Modifier.fillMaxWidth(),
@@ -880,7 +889,8 @@ private fun McSimulator3DContent(
         FpTickText(state = state, totalTicks = sim.totalTicks)
     }
     Spacer(Modifier.height(8.dp))
-    FpSelectedInfo(sim = sim, state = state)
+    FpSelectedInfo(sim = sim, state = state, compact = full)
+    }
 }
 
 /** tick 文字叶子：逐帧只重组这一行，不连带整个 Content。 */
@@ -1093,7 +1103,11 @@ private fun FpHud(state: McFp3DState, modifier: Modifier) {
 /** 选中信息叶子：命令方块显示链序/tick/坐标/方块名/命令文本
  *  （可选中复制），按钮显示触发说明；飞到此块/清除选中。 */
 @Composable
-private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
+private fun FpSelectedInfo(
+    sim: Simulation,
+    state: McFp3DState,
+    compact: Boolean = false,
+) {
     val sel = state.selectedIndex.value
     val block: SimBlock? = if (sel >= 0) {
         sim.blocks.getOrNull(sel)
@@ -1102,6 +1116,15 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
     }
     Column(
         Modifier.fillMaxWidth()
+            .then(
+                if (compact) {
+                    // 全屏矮高：选中卡限高内滚，不把播放行挤出屏
+                    Modifier.heightIn(max = 112.dp)
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier
+                },
+            )
             .clip(MochiRoundedRectangle(16.dp))
             .background(Win.ButtonBg)
             .padding(12.dp),
@@ -1132,7 +1155,8 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
                 },
                 color = Win.TextMain, fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
-                maxLines = 6, overflow = TextOverflow.Ellipsis,
+                maxLines = if (compact) 2 else 6,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (sel != -2) {
