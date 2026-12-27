@@ -105,7 +105,7 @@ internal fun Ui2CoverPickerDialog(
         // border）；内边距与滚动原样。
         MochiSurface(
             modifier = Modifier.fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .heightIn(max = 640.dp),
             shape = Ui2CardShape,
             color = Ui2.CardFill,
             contentColor = Win.TextMain,

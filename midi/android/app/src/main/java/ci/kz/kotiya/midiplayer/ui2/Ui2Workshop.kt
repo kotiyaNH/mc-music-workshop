@@ -3362,7 +3362,7 @@ internal fun Ui2WorkshopPanel(
                                                 }
                                             },
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .weight(1f),
                                             enabled = !exporting,
                                             style =
                                                 MochiButtonStyle.Tonal,

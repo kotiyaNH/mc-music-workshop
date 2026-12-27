@@ -184,7 +184,7 @@ internal fun Ui2FeaturesEntryButton(
                 MochiSurface(
                     modifier = Modifier
                         .width(minOf(maxWidth * 0.94f, 1240.dp))
-                        .height(maxHeight * 0.92f)
+                        .height(maxHeight * 0.92f),
                     shape = Ui2CardShape,
                     color = Ui2.CardFill,
                     contentColor = Win.TextMain,

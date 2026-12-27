@@ -3,6 +3,15 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.15 安卓构建 #98 shape 未解析修复（版本不变）
+
+- #98 真错误 Ui2CoverPicker.kt:109 Unresolved reference 'shape'。根因：MochiSurface 的 modifier 链 `.heightIn(max = 640.dp)` 后漏逗号，编译器把下一行 `shape = Ui2CardShape` 当独立表达式。Mochi 规范批（14ffa12）批量换芯时同类共 9 处：Ui2CoverPicker 1、Ui2EditorSettings 1、Ui2ExtraPanels 2、Ui2Features 1、Ui2Panels 3、Ui2Workshop 1（enabled= 前漏逗号），全补。
+- 全仓静态审计：53 个 .kt 命名参数缺逗号扫描（余下命中全为 lambda 内赋值语句误报）；大写符号定义/import 核对无缺失（MidiEngine 五枚举名为同文件定义）；RoundedCornerShape 代码零残留（仅注释）。本地 Kotlin 编译被内存门拦截（可用约 213MB < 1536MB），靠云端编译终验。
+- 防回归：preflight 6k 门新增命名参数缺逗号扫描。
+- 压仓 Secrets 版 workflow 改动未入提交，仍只在本地工作树。
+- 自查：缺逗号扫描复跑零命中、preflight quick、git diff 终检无 Secrets 版混入。
+- 未验：GitHub 重跑结果（等推送触发）。
+
 ## 2026-12-27 · v27.8.15 安卓构建 #97 Build 步假成功修复（版本不变）
 
 - #97 Build 步显示成功、Verify 步找不到 APK。根因：Build 步 `./gradlew ... | tee` 无 pipefail，管道退出码取 tee 的，Gradle 失败被掩盖成假成功，Verify 步才暴露无产物。

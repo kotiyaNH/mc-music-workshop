@@ -137,7 +137,7 @@ internal fun Ui2EditorPanel(
         // 编辑器外框：MochiSurface 换芯（原自绘 clip+
         // background+border）；画布与内边距原样。
         MochiSurface(
-            modifier = mod
+            modifier = mod,
             shape = Ui2CardShape,
             color = Ui2.CardFill,
             contentColor = Win.TextMain,

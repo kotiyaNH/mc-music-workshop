@@ -872,7 +872,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 // 混音主控条：MochiSurface 容器换芯（原自绘
                 // clip+background+border），内边距原样。
                 MochiSurface(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
                     shape = Ui2InnerShape,
                     color = Ui2.CardFillSoft,
                     contentColor = Win.TextMain,
@@ -1018,7 +1018,7 @@ private fun DawFrame(
     // background+border）；内层 BoxWithConstraints 尺寸
     // 口径不变，画布/标尺/轨道头原样。
     MochiSurface(
-        modifier = modifier
+        modifier = modifier,
         shape = frameShape,
         color = Ui2.CardFill,
         contentColor = Win.TextMain,
@@ -1829,7 +1829,7 @@ internal fun Ui2ScorePanel(
         // 谱面框：MochiSurface 换芯（原自绘 clip+background+
         // border）；点按跳转手势留在内层 Box，画布原样。
         MochiSurface(
-            modifier = mod
+            modifier = mod,
             shape = Ui2CardShape,
             color = if (Win.isDark) {
                 Color(0xFF101820).copy(alpha = 0.96f)

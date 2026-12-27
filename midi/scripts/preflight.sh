@@ -575,6 +575,39 @@ SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' 
 grep -q "mochiEnableEdgeToEdge()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 mochiEnableEdgeToEdge 丢失"
 grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 ProvideMochiOverscroll 丢失"
 grep -rq "selectedIndicator()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中同源丢失"
+# 命名参数缺逗号门（#98 Ui2CoverPicker shape 未解析：modifier 链后漏逗号，
+# 编译器把 shape= 当未解析引用；同批共 9 处。扫 modifier 链/命名参数后
+# 直接跟 shape/color/contentColor/enabled 等命名参数且上一行无逗号）
+python3 - <<'PYEOF' || bad "Kotlin 命名参数缺逗号（见上）"
+import re, pathlib, sys
+named = {'shape','color','contentColor','modifier','cornerRadius','onClick',
+         'border','elevation','shadowElevation','tonalElevation',
+         'contentPadding','colors','checked','enabled','selected','text',
+         'label','value'}
+root = pathlib.Path('midi/android/app/src/main/java')
+hits = []
+for f in sorted(root.rglob('*.kt')):
+    lines = f.read_text(errors='ignore').splitlines()
+    depth, prev, prevno = 0, '', 0
+    for i, l in enumerate(lines, 1):
+        s = l.strip()
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', l)
+        m = re.match(r'([A-Za-z_]\w*)\s*=(?!=)', s)
+        if m and m.group(1) in named and depth >= 1 and prev:
+            p = prev.strip()
+            if p and not p.endswith((',', '(', '{', '=', '->', '+', '&&',
+                                     '||', '?:')) and \
+               re.search(r'(\)|\.dp|\.sp|\df|]|\w)$', p):
+                hits.append(f'{f}:{i} prev@{prevno} {p!r} -> {s!r}')
+        depth += code.count('(') - code.count(')')
+        if s and not s.startswith('//'):
+            prev, prevno = l, i
+# FilePicker 两处为 lambda 内赋值语句误报（filterIndex/showHidden 后 selected=）
+hits = [h for h in hits if 'FilePicker.kt' not in h]
+for h in hits:
+    print(h)
+sys.exit(1 if hits else 0)
+PYEOF
 echo "Mochi 规范门通过 (border=$BORDER_N shadow=$SHADOW_N)"
 
 say "6l. 液态玻璃 Spec 门 (27.8.14，去 AI 味)"

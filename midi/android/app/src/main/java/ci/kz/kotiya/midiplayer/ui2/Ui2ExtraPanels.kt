@@ -446,7 +446,7 @@ private fun TrackRow(
     // 裸 clickable 无反馈）；顶部高光渐变与卡内边距原样保留，
     // 行内收藏/菜单钮各自消费点击不触发整行。
     MochiSurface(
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth(),
         shape = Ui2CardShape,
         color = fill,
         contentColor = Win.TextMain,
@@ -1777,7 +1777,7 @@ internal fun Ui2ControlPanel(
         // 工坊卡整卡：MochiSurface 按压高光（原 Ui2Card 裸
         // clickable）；内边距与高光渐变原样，钮内点击自消费。
         MochiSurface(
-            modifier = cardModifier
+            modifier = cardModifier,
             shape = Ui2CardShape,
             color = if (Win.isDark) {
                 Color(0xFF123B33).copy(alpha = 0.96f)
