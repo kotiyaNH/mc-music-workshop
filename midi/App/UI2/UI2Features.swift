@@ -2049,10 +2049,12 @@ struct UI2ToolsView: View {
     @State private var audioStatus: String?
 
     var body: some View {
+        GeometryReader { geo in
         ScrollView(.vertical, showsIndicators: false) {
-            // 横屏节拍器/调音器左右并排，各占半宽；
-            // 竖屏原上下堆叠
-            if isCompactHeight {
+            // 横屏或宽屏（iPad）节拍器/调音器左右
+            // 并排各占半宽；手机竖屏上下堆叠。
+            // 旧版只看横屏，iPad 两卡单列拉满整宽
+            if isCompactHeight || geo.size.width >= 720 {
                 HStack(alignment: .top, spacing: 12) {
                     metronomeCard
                         .frame(maxWidth: .infinity)
@@ -2065,6 +2067,7 @@ struct UI2ToolsView: View {
                     tunerCard
                 }
             }
+        }
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .contentMargins(.bottom, 24, for: .scrollContent)
