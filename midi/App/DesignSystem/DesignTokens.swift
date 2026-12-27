@@ -22,14 +22,12 @@ enum DesignTokens {
     /// 全局底层画布：深纯黑 OLED #000000（像素熄灭省电，
     /// 环境色只做氛围光晕不抬底色）/ 浅近白 #F2F3F5
     static let canvas = adaptive(
-        dark: .black,
-        light: UIColor(red: 242 / 255, green: 243 / 255,
-                       blue: 245 / 255, alpha: 1))
+        dark: UIColor(rgb: 0x1A1613),
+        light: UIColor(rgb: 0xFAF9F5))
     /// 主文字/图标：深白 / 浅近黑
     static let ink = adaptive(
-        dark: .white,
-        light: UIColor(red: 17 / 255, green: 19 / 255,
-                       blue: 24 / 255, alpha: 1))
+        dark: UIColor(rgb: 0xF5F0E9),
+        light: UIColor(rgb: 0x2D2520))
     /// 次级文字：深白 62% / 浅黑 60%（≥4.5:1）
     static let inkSecondary = adaptive(
         dark: UIColor.white.withAlphaComponent(0.72),
@@ -66,10 +64,8 @@ enum DesignTokens {
     /// 不透明底（深 #17181C / 浅同 cardStrong），
     /// 再叠 cardStrong 提亮，封面零透出。
     static let panelOpaque = adaptive(
-        dark: UIColor(red: 23 / 255, green: 24 / 255,
-                      blue: 28 / 255, alpha: 1),
-        light: UIColor(red: 236 / 255, green: 238 / 255,
-                       blue: 241 / 255, alpha: 1))
+        dark: UIColor(rgb: 0x241D18),
+        light: UIColor(rgb: 0xF3EDE3))
     /// 玻璃极细高光内描边：深白 18% / 浅黑 12%
     static let glassStroke = adaptive(
         dark: UIColor.white.withAlphaComponent(0.18),
@@ -135,9 +131,8 @@ enum DesignTokens {
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
     static let topBarScrim = adaptive(
-        dark: UIColor.black.withAlphaComponent(0.82),
-        light: UIColor(red: 242 / 255, green: 243 / 255,
-                       blue: 245 / 255, alpha: 0.82))
+        dark: UIColor(rgb: 0x1A1613).withAlphaComponent(0.82),
+        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.82))
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
         dark: UIColor.white.withAlphaComponent(0.20),

@@ -45,7 +45,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.foundation.clickable
 import android.content.Context
 import ci.kz.kotiya.midiplayer.workshop.McPlaysoundScan
 import androidx.compose.runtime.Composable
@@ -591,21 +590,24 @@ private fun TrackRow(
                         ),
                         size = 44.dp,
                     ) {
-                        Text(
-                            "···",
-                            color = Win.TextMain,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
+                        DuetTextButton(
+                                text = "···",
+                                color = Color.White,
+                            ) { manageExpanded = !manageExpanded }
                     }
                 }
             }
         }
+        ui.feice.mochi.basic.MochiSurface(
+            modifier = Modifier.fillMaxWidth()
+                .padding(top = 8.dp),
+            shape = Ui2InnerShape,
+            color = Color.Transparent,
+            contentColor = Win.TextMain,
+            onClick = { manageExpanded = !manageExpanded },
+        ) {
         Row(
-            Modifier.fillMaxWidth().clickable {
-                manageExpanded = !manageExpanded
-            }.padding(top = 8.dp),
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -622,6 +624,7 @@ private fun TrackRow(
                 fontWeight = FontWeight.Bold,
             )
         }
+        }
         if (manageExpanded) {
             val split = McPlaysoundScan.splitEstimate(
                 track.noteCount,
@@ -636,35 +639,11 @@ private fun TrackRow(
             ) {
                 Row {
                     if (onRename != null) {
-                        Text(
-                            "改曲名",
-                            color = Win.AccentBright,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clickable { onRename() }
-                                .padding(8.dp),
-                        )
+                        DuetTextButton(text = "改曲名", color = Win.AccentBright) { onRename() }
                     }
-                    Text(
-                        if (isFavorite) "取消收藏" else "收藏",
-                        color = Win.AccentBright,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clickable { onToggleFavorite() }
-                            .padding(8.dp),
-                    )
+                    DuetTextButton(text = if (isFavorite) "取消收藏" else "收藏", color = Win.AccentBright) { onToggleFavorite() }
                     if (onDelete != null) {
-                        Text(
-                            "删除",
-                            color = Color(0xFFFF9D94),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clickable { onDelete() }
-                                .padding(8.dp),
-                        )
+                        DuetTextButton(text = "删除", color = Win.Danger) { onDelete() }
                     }
                 }
                 MochiDialogTextField(
@@ -737,13 +716,7 @@ private fun TrackRow(
                                     "每桶行数"
                             },
                     )
-                    Text(
-                        "推荐",
-                        color = Win.AccentBright,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable {
-                            bucketLineCap = McPlaysoundScan
+                    DuetTextButton(text = "推荐", color = Win.AccentBright) { bucketLineCap = McPlaysoundScan
                                 .RECOMMENDED_BUCKET_LINE_CAP
                             manageContext
                                 .getSharedPreferences(
@@ -752,9 +725,7 @@ private fun TrackRow(
                                 ).edit().putInt(
                                     "bucketLineCap",
                                     bucketLineCap,
-                                ).apply()
-                        }.padding(8.dp),
-                    )
+                                ).apply() }
                 }
                 Text(
                     split.warning
@@ -2777,10 +2748,12 @@ internal fun Ui2LicensePanel() {
             modifier = mod, metrics = m,
         ) },
             { mod -> DocSection(
-            "07", "AndroidX / Compose / Material",
+            "07", "AndroidX / Compose / Mochi / Lucide",
             "AndroidX Core 1.13.0、Activity Compose 1.9.3、" +
-                "Jetpack Compose BOM 2024.12.01（含 UI、Material 3、" +
-                "Material Icons Extended），权利归 The Android Open " +
+                "Jetpack Compose BOM（含 UI、Material 3 文本），" +
+                "Mochi Compose / mochi-icons " +
+                "0.7.0（feice11，Apache-2.0；图标为 Lucide，ISC），" +
+                "权利归 The Android Open " +
                 "Source Project 及相应贡献者。\n许可证：Apache " +
                 "License 2.0；再分发须保留版权、专利、商标与归属声明，" +
                 "并按要求标明修改。全文：apache.org/licenses/LICENSE-2.0",

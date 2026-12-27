@@ -197,26 +197,26 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
     var colors: [Color] {
         switch self {
         case .song:
-            return [DesignTokens.themed(hex: 0x7A1F2B),
-                        DesignTokens.themed(hex: 0x3D0E18)]
+            return [DesignTokens.themed(hex: 0x4A3226),
+                        DesignTokens.themed(hex: 0x241812)]
         case .syntax:
-            return [DesignTokens.themed(hex: 0x8A5A14),
-                        DesignTokens.themed(hex: 0x3E2808)]
+            return [DesignTokens.themed(hex: 0x54402A),
+                        DesignTokens.themed(hex: 0x2A1E12)]
         case .voices:
-            return [DesignTokens.themed(hex: 0x0E4D4A),
-                        DesignTokens.themed(hex: 0x062826)]
+            return [DesignTokens.themed(hex: 0x3E3428),
+                        DesignTokens.themed(hex: 0x201913)]
         case .layout:
-            return [DesignTokens.themed(hex: 0x1D3A7A),
-                        DesignTokens.themed(hex: 0x0C1A3D)]
+            return [DesignTokens.themed(hex: 0x46362B),
+                        DesignTokens.themed(hex: 0x221A14)]
         case .simulator:
-            return [DesignTokens.themed(hex: 0x3D2A6B),
-                        DesignTokens.themed(hex: 0x1B1233)]
+            return [DesignTokens.themed(hex: 0x503A2C),
+                        DesignTokens.themed(hex: 0x281C14)]
         case .export:
-            return [DesignTokens.themed(hex: 0x14532D),
-                        DesignTokens.themed(hex: 0x07281A)]
+            return [DesignTokens.themed(hex: 0x5A3A28),
+                        DesignTokens.themed(hex: 0x2C1D13)]
         case .batch:
-            return [DesignTokens.themed(hex: 0x0E4D4A),
-                        DesignTokens.themed(hex: 0x062826)]
+            return [DesignTokens.themed(hex: 0x3E3428),
+                        DesignTokens.themed(hex: 0x201913)]
         }
     }
     var help: String {
@@ -340,12 +340,21 @@ struct UI2WorkshopView: View {
     @FocusState private var focusedField: UI2WorkshopField?
     @State private var lastFocusedField: UI2WorkshopField?
     @State private var focusLostAt: Date?
+    /// Duet 多线条滚动进度（0...1，线随滚动游荡）
+    @State private var duetScrollProgress: Double = 0
 
     /// 展开步可为空：全部折叠合法，点已展开卡
     /// 标题/折叠按钮收起，不再强制展开一个。
     private var expanded: UI2WorkshopStep? {
         stepRaw.isEmpty
             ? nil : UI2WorkshopStep(rawValue: stepRaw)
+    }
+    private var duetProgress: Double {
+        let stepIndex = expanded.map {
+            Double(UI2WorkshopStep.allCases.firstIndex(of: $0) ?? 0)
+        } ?? 0
+        return stepIndex + duetScrollProgress
+            + (colorScheme == .dark ? 0.45 : 0)
     }
     private func toggleStep(_ step: UI2WorkshopStep) {
         withAnimation(UI2Motion.resolve(
@@ -1702,6 +1711,22 @@ struct UI2WorkshopView: View {
         // 滑内容交互式收键盘（导出标题/结构名/
         // 输出名称输入时），配合完成条
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: Double.self) { geo in
+            let range = geo.contentSize.height
+                - geo.containerSize.height
+            return range > 1
+                ? min(max(geo.contentOffset.y / range, 0), 1)
+                : 0
+        } action: { _, value in
+            duetScrollProgress = value
+        }
+        // 多线条串联 01-07：展开/滚动/主题切换同一
+        // progress 弹簧跟随可中断，不挡触摸
+        .overlay {
+            DuetMultiLinesView(
+                seed: 2.1, progress: duetProgress,
+                intensity: 0.42)
+        }
     }
 
     /// 横屏流水线左右分栏：左栏 7 步常驻可选
@@ -1758,6 +1783,11 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
+            .overlay {
+                DuetMultiLinesView(
+                    seed: 2.1, progress: duetProgress,
+                    intensity: 0.38)
+            }
         }
     }
 
@@ -1785,8 +1815,7 @@ struct UI2WorkshopView: View {
                                 ? .white.opacity(0.85)
                                 : DesignTokens.inkSecondary)
                         Text(step.title)
-                            .font(.system(size: 15,
-                                          weight: .bold))
+                            .font(DesignTokens.serifTitleFont(15))
                             .foregroundStyle(isOpen ? .white
                                              : DesignTokens.ink)
                             .lineLimit(1)
@@ -1856,10 +1885,10 @@ struct UI2WorkshopView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(DesignTokens.duetOrange.opacity(0.85),
+                                .background(DesignTokens.duetOrange.opacity(isOpen ? 1 : 0.72),
                                             in: Capsule())
                             Text(step.title)
-                                .font(DesignTokens.headingFont(17))
+                                .font(DesignTokens.serifTitleFont(18))
                                 .foregroundStyle(.white)
                         }
                         Text(stepSummary(step))
@@ -2038,12 +2067,12 @@ struct UI2WorkshopView: View {
     /// 曲目色块（按 id 确定性取色，不冒充封面图）
     private func trackBadge(_ track: CoreTrack) -> some View {
         let palette: [Color] = [
-            DesignTokens.themed(hex: 0x7A1F2B),
-            DesignTokens.themed(hex: 0x8A5A14),
-            DesignTokens.themed(hex: 0x0E4D4A),
-            DesignTokens.themed(hex: 0x1D3A7A),
-            DesignTokens.themed(hex: 0x3D2A6B),
-            DesignTokens.themed(hex: 0x14532D),
+            DesignTokens.themed(hex: 0x4A3226),
+            DesignTokens.themed(hex: 0x54402A),
+            DesignTokens.themed(hex: 0x3E3428),
+            DesignTokens.themed(hex: 0x46362B),
+            DesignTokens.themed(hex: 0x503A2C),
+            DesignTokens.themed(hex: 0x5A3A28),
         ]
         let seed = track.id.unicodeScalars
             .reduce(0) { $0 + Int($1.value) }

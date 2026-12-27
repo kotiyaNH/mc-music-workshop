@@ -137,11 +137,13 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Mochi Compose 0.7.0（官方 feice11，0.7.1 未发布勿写）：
     // iOS 风动效/G2 圆角/AGSL 液态玻璃，逐屏替换安卓 UI
     implementation("io.github.feice11:mochi-compose:0.7.0")
+    // mochi-icons 0.7.0：Lucide 图标（ISC，非 SF Symbols 几何），
+    // 作者仓库 feice11 与许可证已核，许可页已署名
+    implementation("io.github.feice11:mochi-icons:0.7.0")
 }

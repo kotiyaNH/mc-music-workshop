@@ -3,7 +3,6 @@ package ci.kz.kotiya.midiplayer
 import android.os.Environment
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -15,12 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.Icon
+import ui.feice.mochi.icons.MochiLucideIcon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -139,19 +133,12 @@ internal fun FileRow(
                         contentDescription = "选择 " + file.name
                         stateDescription =
                             if (isSelected) "已选中" else "未选中"
-                    }
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null,
-                        role = Role.Checkbox,
-                    ) { onToggleCheck(!isSelected) },
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 MochiCheckbox(
                     checked = isSelected,
-                    onCheckedChange = null,
+                    onCheckedChange = { onToggleCheck(it) },
                     colors = MochiCheckboxDefaults.colors(
                         checked = Win.AccentBright,
                         ring = Win.TextDim,
@@ -162,14 +149,14 @@ internal fun FileRow(
             Spacer(Modifier.width(48.dp))
         }
         val (icon, tint) = when {
-            isDir -> Icons.Filled.Folder to Win.TextDim
+            isDir -> "folder" to Win.TextDim
             file.extension.lowercase(Locale.ROOT) in listOf("mid", "midi") ->
-                Icons.Filled.MusicNote to Win.TextMain
+                "music" to Win.TextMain
             file.extension.lowercase(Locale.ROOT) == "sf2" ->
-                Icons.Filled.AudioFile to Win.TextDim
-            else -> Icons.Filled.InsertDriveFile to Win.TextDim
+                "file-audio" to Win.TextDim
+            else -> "file" to Win.TextDim
         }
-        Icon(icon, null, tint = tint, modifier = Modifier.size(26.dp))
+        MochiLucideIcon(icon, tint = tint, size = 26.dp)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(

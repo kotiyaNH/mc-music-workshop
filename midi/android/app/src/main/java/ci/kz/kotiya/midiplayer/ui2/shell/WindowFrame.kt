@@ -522,12 +522,9 @@ fun Win2Frame(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null,
-                    ) {},
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    },
             )
         }
     }

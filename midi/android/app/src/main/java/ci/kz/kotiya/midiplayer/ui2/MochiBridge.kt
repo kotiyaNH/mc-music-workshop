@@ -200,3 +200,56 @@ internal fun MochiActionChip(text: String, onClick: () -> Unit) {
         )
     }
 }
+
+/** 裸文本钮统一换 Mochi 液态玻璃钮（热区 ≥44dp）。 */
+@Composable
+internal fun DuetTextButton(
+    text: String,
+    color: Color = Win.TextMain,
+    onClick: () -> Unit,
+) {
+    MochiButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 44.dp)
+            .widthIn(min = 44.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+            },
+        style = MochiButtonStyle.Glass,
+        minHeight = 44.dp,
+        contentPadding = PaddingValues(
+            horizontal = 12.dp, vertical = 0.dp,
+        ),
+    ) {
+        Text(
+            text, color = color, fontSize = 13.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+        )
+    }
+}
+
+/** 勾选统一 MochiCheckbox + 48dp 热区（替代 ☑/☐ 裸文本）。 */
+@Composable
+internal fun DuetCheckToggle(
+    checked: Boolean,
+    description: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Box(
+        Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                stateDescription = if (checked) "已选中" else "未选中"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        ui.feice.mochi.basic.MochiCheckbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = ui.feice.mochi.basic.MochiCheckboxDefaults.colors(
+                checked = DuetTokens.Orange,
+                ring = Win.TextDim,
+            ),
+        )
+    }
+}

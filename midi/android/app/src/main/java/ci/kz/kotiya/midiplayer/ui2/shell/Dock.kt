@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -38,43 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Article
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Piano
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.VerticalAlignTop
-import androidx.compose.material.icons.filled.ViewInAr
-import androidx.compose.material.icons.filled.ViewModule
-import androidx.compose.material.icons.filled.Waves
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ripple
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,7 +59,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -116,6 +80,7 @@ import java.util.Date
 import java.util.Locale
 import ui.feice.mochi.basic.MochiAvatar
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
@@ -126,6 +91,7 @@ import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiDefaults
+import ui.feice.mochi.icons.MochiLucideIcon
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -144,40 +110,40 @@ data class ShellCoverState(
     val isPreparing: Boolean = false,
 )
 
-fun Win2Kind.icon(): ImageVector = when (this) {
-    Win2Kind.LIBRARY -> Icons.Filled.LibraryMusic
-    Win2Kind.WORKSHOP -> Icons.Filled.ViewInAr
-    Win2Kind.SEARCH -> Icons.Filled.Search
-    Win2Kind.CONTROL -> Icons.Filled.ViewModule
-    Win2Kind.TRANSPORT -> Icons.Filled.PlayArrow
-    Win2Kind.PROJECT -> Icons.Filled.GraphicEq
-    Win2Kind.ROLL -> Icons.Filled.Piano
-    Win2Kind.MIXER -> Icons.Filled.Tune
-    Win2Kind.SCORE -> Icons.Filled.MusicNote
-    Win2Kind.LYRICS -> Icons.Filled.Lyrics
-    Win2Kind.EDITOR -> Icons.Filled.Edit
-    Win2Kind.SOUND -> Icons.Filled.Waves
-    Win2Kind.SETTINGS -> Icons.Filled.Settings
-    Win2Kind.ABOUT -> Icons.Filled.Info
-    Win2Kind.LICENSE -> Icons.Filled.Description
-    Win2Kind.HELP -> Icons.Filled.HelpOutline
+fun Win2Kind.iconName(): String = when (this) {
+    Win2Kind.LIBRARY -> "library"
+    Win2Kind.WORKSHOP -> "box"
+    Win2Kind.SEARCH -> "search"
+    Win2Kind.CONTROL -> "layout-grid"
+    Win2Kind.TRANSPORT -> "play"
+    Win2Kind.PROJECT -> "audio-lines"
+    Win2Kind.ROLL -> "piano"
+    Win2Kind.MIXER -> "sliders-horizontal"
+    Win2Kind.SCORE -> "music"
+    Win2Kind.LYRICS -> "mic-vocal"
+    Win2Kind.EDITOR -> "pen-line"
+    Win2Kind.SOUND -> "audio-waveform"
+    Win2Kind.SETTINGS -> "settings"
+    Win2Kind.ABOUT -> "info"
+    Win2Kind.LICENSE -> "file-text"
+    Win2Kind.HELP -> "circle-help"
 }
 
 private fun Win2Kind.tileColor(): Color = when (this) {
-    Win2Kind.LIBRARY -> Color(0xFF315C9E)
-    Win2Kind.WORKSHOP -> Color(0xFF8A4B2A)
-    Win2Kind.SEARCH -> Color(0xFF2F6F73)
-    Win2Kind.CONTROL -> Color(0xFF5B4B9E)
+    Win2Kind.LIBRARY -> Color(0xFF8A4B2A)
+    Win2Kind.WORKSHOP -> Color(0xFFB44A24)
+    Win2Kind.SEARCH -> Color(0xFF7A5A2E)
+    Win2Kind.CONTROL -> Color(0xFF6E4A3A)
     Win2Kind.TRANSPORT -> Color(0xFF2E7D5B)
-    Win2Kind.PROJECT -> Color(0xFF35618E)
-    Win2Kind.ROLL -> Color(0xFF6D4C8F)
-    Win2Kind.MIXER -> Color(0xFF7A5A2E)
+    Win2Kind.PROJECT -> Color(0xFF8A6D3B)
+    Win2Kind.ROLL -> Color(0xFF5E4A3A)
+    Win2Kind.MIXER -> Color(0xFF9A6B2F)
     Win2Kind.SCORE -> Color(0xFF4E6E46)
-    Win2Kind.LYRICS -> Color(0xFF7A4A6E)
-    Win2Kind.EDITOR -> Color(0xFF8E3F5C)
-    Win2Kind.SOUND -> Color(0xFF2E6E8E)
-    Win2Kind.SETTINGS -> Color(0xFF4A5568)
-    Win2Kind.ABOUT -> Color(0xFF3E6B8F)
+    Win2Kind.LYRICS -> Color(0xFF8E3F5C)
+    Win2Kind.EDITOR -> Color(0xFFA0522D)
+    Win2Kind.SOUND -> Color(0xFF7A4A2E)
+    Win2Kind.SETTINGS -> Color(0xFF4A4038)
+    Win2Kind.ABOUT -> Color(0xFF6B5B4A)
     Win2Kind.LICENSE -> Color(0xFF5E5A4E)
     Win2Kind.HELP -> Color(0xFF2F7A6B)
 }
@@ -226,21 +192,21 @@ internal fun windowContextMenuItems(
         !running -> items += MochiItem(
             label = "打开窗口",
             icon = { tint ->
-                Icon(kind.icon(), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                MochiLucideIcon(kind.iconName(), tint = tint, size = 20.dp)
             },
             onClick = onOpen,
         )
         minimized -> items += MochiItem(
             label = "还原窗口",
             icon = { tint ->
-                Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                MochiLucideIcon("external-link", tint = tint, size = 20.dp)
             },
             onClick = onOpen,
         )
         !focused -> items += MochiItem(
             label = "置顶窗口",
             icon = { tint ->
-                Icon(Icons.Filled.VerticalAlignTop, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                MochiLucideIcon("arrow-up-to-line", tint = tint, size = 20.dp)
             },
             onClick = onOpen,
         )
@@ -249,9 +215,9 @@ internal fun windowContextMenuItems(
         items += MochiItem(
             label = if (maximized) "还原大小" else "最大化",
             icon = { tint ->
-                Icon(
-                    if (maximized) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    contentDescription = null, tint = tint, modifier = Modifier.size(20.dp),
+                MochiLucideIcon(
+                    if (maximized) "minimize" else "maximize",
+                    tint = tint, size = 20.dp,
                 )
             },
             checked = maximized,
@@ -261,7 +227,7 @@ internal fun windowContextMenuItems(
             items += MochiItem(
                 label = "最小化",
                 icon = { tint ->
-                    Icon(Icons.Filled.Remove, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    MochiLucideIcon("minus", tint = tint, size = 20.dp)
                 },
                 onClick = onMinimize,
             )
@@ -271,7 +237,7 @@ internal fun windowContextMenuItems(
             destructive = true,
             divider = true,
             icon = { tint ->
-                Icon(Icons.Filled.Close, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                MochiLucideIcon("x", tint = tint, size = 20.dp)
             },
             onClick = onClose,
         )
@@ -288,8 +254,8 @@ internal fun windowContextMenuItems(
  * （与窗口/开始菜单同采样环境光底布）；开始钮/Dock 图标/
  * 封面钮全换原生 combinedClickable（按压加深+缩放+波纹+
  * 形变，触感只在状态改变时），封面进度换原生
- * CircularProgressIndicator，Dock
- * 图标长按出原生 DropdownMenu 窗口菜单。整条不换
+ * Canvas 自绘进度环，Dock
+ * 图标长按出 MochiContextMenu 窗口菜单。整条不换
  * MochiTabBar：它强制单选、无横滚、格宽固定，装不下
  * 固定+运行最多 16 窗、也表达不了无焦点/最小化态，
  * 硬套必丢横滚与点按最小化语义，故胶囊结构保留。
@@ -306,6 +272,7 @@ fun ShellDock(
     modifier: Modifier = Modifier,
     desktopWidthDp: Float = 1280f,
     ambient: AmbientLayer = AmbientLayer(),
+    phoneMode: Boolean = false,
 ) {
     // 图标槽随屏宽分档（手机 48 / 竖屏平板 48 / 横屏 50 / 大平板 52），
     // 触控区始终 >=48dp；窗口开多了图标行横向滚动，开始钮与封面钮
@@ -391,15 +358,18 @@ fun ShellDock(
                     focused = manager.focused == kind &&
                         !manager.state(kind).minimized,
                     onClick = {
-                        // 菜单开着点 Dock 先关菜单，不盖新窗
+                        // 菜单开着点 Dock 先关菜单，不盖新窗；
+                        // 手机单页点当前页不最小化成空白页
                         onDismissStartMenu()
-                        manager.dockTap(kind)
+                        if (phoneMode) manager.open(kind)
+                        else manager.dockTap(kind)
                     },
                     onMenuAction = { action ->
                         onDismissStartMenu()
                         action()
                     },
                     manager = manager,
+                    phoneMode = phoneMode,
                 )
             }
         }
@@ -426,12 +396,11 @@ fun ShellDock(
                 Modifier.size(slotDp - 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    progress = { cover.progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxSize(),
+                DuetProgressRing(
+                    progress = cover.progress.coerceIn(0f, 1f),
                     color = ShellTokens.TextPrimary,
-                    strokeWidth = 2.dp,
                     trackColor = ShellTokens.TextPrimary.copy(alpha = 0.25f),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 Box(
                     Modifier
@@ -441,18 +410,12 @@ fun ShellDock(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (cover.isPreparing) {
-                        CircularProgressIndicator(
+                        DuetSpinner(
                             color = Color.White,
-                            strokeWidth = 2.dp,
                             modifier = Modifier.size(19.dp),
                         )
                     } else {
-                        Icon(
-                            Icons.Filled.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp),
-                        )
+                        MochiLucideIcon("music", tint = Color.White, size = 19.dp)
                     }
                 }
             }
@@ -587,32 +550,53 @@ private fun DockIcon(
     onClick: () -> Unit,
     onMenuAction: (() -> Unit) -> Unit,
     manager: Win2Manager,
+    phoneMode: Boolean = false,
 ) {
-    // 长按窗口菜单（原生 DropdownMenu，点按语义不变）：
-    // 打开/还原/置顶/最大化/最小化/关闭直达 manager，与
-    // windowContextMenuItems（桌面图标长按）同一套动作与
-    // 可见条件；横滚中移动过阈值 combinedClickable 自动
-    // 放弃、滚动照常接管，不误触。
-    var menuOpen by remember { mutableStateOf(false) }
+    // 长按窗口菜单（MochiContextMenu，与桌面图标同一套
+    // windowContextMenuItems 动作/可见条件；长按保留，
+    // 反馈由库统一；点按语义不变，横滚不误触）。
     val haptic = LocalHapticFeedback.current
-    // 选中同源：聚焦底块/前景走库默认（同开始钮）
     val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
     val selectedFg = Color.White
     fun menuAction(action: () -> Unit) {
-        menuOpen = false
-        // 菜单项都是窗口状态改变（开/关/最小化等），震一次
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onMenuAction(action)
     }
-    Box {
+    MochiContextMenu(
+        items = if (phoneMode) {
+            listOf(
+                MochiItem(
+                    label = "打开页面",
+                    icon = { tint ->
+                        MochiLucideIcon(
+                            kind.iconName(), tint = tint, size = 20.dp,
+                        )
+                    },
+                    onClick = { menuAction { manager.open(kind) } },
+                ),
+            )
+        } else {
+            windowContextMenuItems(
+                kind = kind,
+                running = running,
+                minimized = minimized,
+                maximized = maximized,
+                focused = focused,
+                onOpen = { menuAction { manager.open(kind) } },
+                onToggleMaximize = {
+                    menuAction { manager.toggleMaximize(kind) }
+                },
+                onMinimize = { menuAction { manager.minimize(kind) } },
+                onClose = { menuAction { manager.close(kind) } },
+            )
+        },
+        shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
+        cornerRadius = ShellTokens.CornerSmall,
+    ) {
         DockNativeButton(
             onClick = onClick,
-            onLongClick = { menuOpen = true },
-            // 切换/打开/还原才震；点已聚焦（当前选中）不震，
-            // 其最小化语义不变（dockTap 原样）
             clickHaptic = !focused,
             size = slotDp,
-            // 同心内缩：外圆角 28 − 横向内边距 8 = 20
             shape = MochiRoundedRectangle(ShellTokens.DockInnerCorner),
             container = if (focused) selectedBg else Color.Transparent,
             pressedContainer = if (focused) {
@@ -622,23 +606,18 @@ private fun DockIcon(
             },
             contentDescription = kind.title,
             stateDescription = when {
-                focused -> "当前窗口"
+                focused -> if (phoneMode) "当前页面" else "当前窗口"
                 minimized -> "已最小化"
                 running -> "已打开"
                 else -> "未打开"
             },
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    kind.icon(),
-                    contentDescription = null,
-                    tint = when {
+                MochiLucideIcon(kind.iconName(), tint = when {
                         focused -> selectedFg
                         running -> ShellTokens.TextPrimary
                         else -> ShellTokens.TextPrimary.copy(alpha = 0.62f)
-                    },
-                    modifier = Modifier.size(23.dp),
-                )
+                    }, size = 23.dp)
                 Spacer(Modifier.height(ShellTokens.IconGap))
                 Box(
                     Modifier
@@ -654,121 +633,85 @@ private fun DockIcon(
                 )
             }
         }
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = ShellTokens.GlassTint,
-            shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
-        ) {
-            val itemColors = MenuDefaults.itemColors(
-                textColor = ShellTokens.TextPrimary,
-                leadingIconColor = ShellTokens.TextPrimary,
+    }
+}
+
+/** Canvas 自绘进度环（替代 Material CircularProgressIndicator，
+ *  语义不变：轨道 + 进度弧，橙线点缀线头）。 */
+@Composable
+private fun DuetProgressRing(
+    progress: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val stroke = 2.dp.toPx()
+        val inset = stroke / 2f
+        drawArc(
+            color = trackColor, startAngle = 0f, sweepAngle = 360f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - stroke, size.height - stroke),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = stroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            ),
+        )
+        if (progress > 0f) {
+            drawArc(
+                color = color, startAngle = -90f,
+                sweepAngle = 360f * progress.coerceIn(0f, 1f),
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - stroke, size.height - stroke),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = stroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                ),
             )
-            when {
-                !running -> DropdownMenuItem(
-                    text = { Text("打开窗口") },
-                    leadingIcon = {
-                        Icon(
-                            kind.icon(), contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    colors = itemColors,
-                    onClick = { menuAction { manager.open(kind) } },
-                )
-                minimized -> DropdownMenuItem(
-                    text = { Text("还原窗口") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    colors = itemColors,
-                    onClick = { menuAction { manager.open(kind) } },
-                )
-                !focused -> DropdownMenuItem(
-                    text = { Text("置顶窗口") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.VerticalAlignTop,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    colors = itemColors,
-                    onClick = { menuAction { manager.open(kind) } },
-                )
-            }
-            if (running) {
-                DropdownMenuItem(
-                    text = {
-                        Text(if (maximized) "还原大小" else "最大化")
-                    },
-                    leadingIcon = {
-                        Icon(
-                            if (maximized) {
-                                Icons.Filled.FullscreenExit
-                            } else {
-                                Icons.Filled.Fullscreen
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    trailingIcon = if (maximized) {
-                        {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = "已最大化",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    colors = itemColors,
-                    onClick = {
-                        menuAction { manager.toggleMaximize(kind) }
-                    },
-                )
-                if (!minimized) {
-                    DropdownMenuItem(
-                        text = { Text("最小化") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.Remove,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        colors = itemColors,
-                        onClick = {
-                            menuAction { manager.minimize(kind) }
-                        },
-                    )
-                }
-                HorizontalDivider(
-                    color = ShellTokens.TextPrimary.copy(alpha = 0.16f),
-                )
-                DropdownMenuItem(
-                    text = { Text("关闭窗口") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    colors = MenuDefaults.itemColors(
-                        textColor = Color(0xFFE5484D),
-                        leadingIconColor = Color(0xFFE5484D),
-                    ),
-                    onClick = { menuAction { manager.close(kind) } },
-                )
-            }
         }
+    }
+}
+
+/** Canvas 自绘转圈（准备中语义不变，减动效时静态弧）。 */
+@Composable
+private fun DuetSpinner(color: Color, modifier: Modifier = Modifier) {
+    val reduceMotion = ci.kz.kotiya.midiplayer.rememberReduceMotion()
+    val angle: Float = if (reduceMotion) {
+        40f
+    } else {
+        val transition = androidx.compose.animation.core
+            .rememberInfiniteTransition(label = "duetSpinner")
+        val a by transition.animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = androidx.compose.animation.core
+                .infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(
+                        900,
+                        easing = androidx.compose.animation.core
+                            .LinearEasing,
+                    ),
+                    repeatMode = androidx.compose.animation.core
+                        .RepeatMode.Restart,
+                ),
+            label = "duetSpinnerAngle",
+        )
+        a
+    }
+    Canvas(modifier) {
+        val stroke = 2.dp.toPx()
+        val inset = stroke / 2f
+        drawArc(
+            color = color, startAngle = angle, sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - stroke, size.height - stroke),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = stroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            ),
+        )
     }
 }
 
@@ -950,11 +893,11 @@ fun StartMenu(
                     )
                     for (track in filteredTracks) {
                         RecommendRow(
-                            icon = Icons.Filled.MusicNote,
+                            icon = "music",
                             title = displayTitles[track.id] ?: track.title,
                             subtitle = track.subtitleFor(
                                 displayTitles[track.id] ?: track.title),
-                            accent = Color(0xFF315C9E),
+                            accent = Color(0xFF8A4B2A),
                         ) { play(track) }
                     }
                 } else {
@@ -981,7 +924,7 @@ fun StartMenu(
                                 RecommendGroupTitle("最近曲目")
                                 if (recentTracks.isEmpty()) {
                                     RecommendRow(
-                                        Icons.Filled.UploadFile,
+                                        "upload",
                                         "导入 MIDI",
                                         "暂无最近曲目",
                                         Color(0xFF2E7D5B),
@@ -992,12 +935,12 @@ fun StartMenu(
                                 } else {
                                     for (track in recentTracks) {
                                         RecommendRow(
-                                            Icons.Filled.MusicNote,
+                                            "music",
                                             displayTitles[track.id] ?: track.title,
                                             track.subtitleFor(
                                                 displayTitles[track.id]
                                                     ?: track.title),
-                                            Color(0xFF315C9E),
+                                            Color(0xFF8A4B2A),
                                         ) { play(track) }
                                     }
                                 }
@@ -1006,7 +949,7 @@ fun StartMenu(
                                 RecommendGroupTitle("最近导出")
                                 if (recentExports.isEmpty()) {
                                     RecommendRow(
-                                        Icons.Filled.ViewInAr,
+                                        "box",
                                         "打开 MC 工坊",
                                         "暂无导出记录",
                                         Color(0xFF8A4B2A),
@@ -1017,7 +960,7 @@ fun StartMenu(
                                 } else {
                                     for (record in recentExports) {
                                         RecommendRow(
-                                            Icons.Filled.FileDownload,
+                                            "download",
                                             record.fileName,
                                             "${record.kind} · ${formatExportTime(record.timeMs)}",
                                             Color(0xFF8A4B2A),
@@ -1033,7 +976,7 @@ fun StartMenu(
                         RecommendGroupTitle("最近曲目")
                         if (recentTracks.isEmpty()) {
                             RecommendRow(
-                                Icons.Filled.UploadFile,
+                                "upload",
                                 "导入 MIDI",
                                 "暂无最近曲目",
                                 Color(0xFF2E7D5B),
@@ -1044,12 +987,12 @@ fun StartMenu(
                         } else {
                             for (track in recentTracks) {
                                 RecommendRow(
-                                    Icons.Filled.MusicNote,
+                                    "music",
                                     displayTitles[track.id] ?: track.title,
                                     track.subtitleFor(
                                         displayTitles[track.id]
                                             ?: track.title),
-                                    Color(0xFF315C9E),
+                                    Color(0xFF8A4B2A),
                                 ) { play(track) }
                             }
                         }
@@ -1057,7 +1000,7 @@ fun StartMenu(
                         RecommendGroupTitle("最近导出")
                         if (recentExports.isEmpty()) {
                             RecommendRow(
-                                Icons.Filled.ViewInAr,
+                                "box",
                                 "打开 MC 工坊",
                                 "暂无导出记录",
                                 Color(0xFF8A4B2A),
@@ -1068,7 +1011,7 @@ fun StartMenu(
                         } else {
                             for (record in recentExports) {
                                 RecommendRow(
-                                    Icons.Filled.FileDownload,
+                                    "download",
                                     record.fileName,
                                     "${record.kind} · ${formatExportTime(record.timeMs)}",
                                     Color(0xFF8A4B2A),
@@ -1085,7 +1028,7 @@ fun StartMenu(
                         horizontalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
                     ) {
                         ImportChip(
-                            Icons.Filled.UploadFile,
+                            "upload",
                             "导入 MIDI",
                             Modifier.weight(1f),
                         ) {
@@ -1093,7 +1036,7 @@ fun StartMenu(
                             onDismiss()
                         }
                         ImportChip(
-                            Icons.Filled.Waves,
+                            "audio-waveform",
                             "导入 .sf2",
                             Modifier.weight(1f),
                         ) {
@@ -1101,7 +1044,7 @@ fun StartMenu(
                             onDismiss()
                         }
                         ImportChip(
-                            Icons.Filled.SwapHoriz,
+                            "arrow-left-right",
                             "同步包",
                             Modifier.weight(1f),
                         ) {
@@ -1136,17 +1079,17 @@ fun StartMenu(
                             ),
                         horizontalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
                     ) {
-                        ImportChip(Icons.Filled.Article, "重置布局", Modifier.weight(1f)) {
+                        ImportChip("file-text", "重置布局", Modifier.weight(1f)) {
                             manager.resetLayout(landscape)
                             powerOpen = false
                             onDismiss()
                         }
-                        ImportChip(Icons.Filled.Settings, "设置", Modifier.weight(1f)) {
+                        ImportChip("settings", "设置", Modifier.weight(1f)) {
                             manager.open(Win2Kind.SETTINGS)
                             powerOpen = false
                             onDismiss()
                         }
-                        ImportChip(Icons.Filled.Info, "关于", Modifier.weight(1f)) {
+                        ImportChip("info", "关于", Modifier.weight(1f)) {
                             manager.open(Win2Kind.ABOUT)
                             powerOpen = false
                             onDismiss()
@@ -1185,7 +1128,7 @@ fun StartMenu(
                             initials = "K",
                             size = 36.dp,
                             background = Brush.verticalGradient(
-                                listOf(Color(0xFF315C9E), Color(0xFF2F6F73)),
+                                listOf(Color(0xFF8A4B2A), Color(0xFF2F6F73)),
                             ),
                         )
                         Text(
@@ -1220,16 +1163,11 @@ fun StartMenu(
                         cornerRadius = ShellTokens.CornerSmall,
                         size = ShellTokens.TouchTarget,
                     ) {
-                        Icon(
-                            Icons.Filled.PowerSettingsNew,
-                            contentDescription = null,
-                            tint = if (powerOpen) {
+                        MochiLucideIcon("power", tint = if (powerOpen) {
                                 selectedFg
                             } else {
                                 ShellTokens.TextPrimary
-                            },
-                            modifier = Modifier.size(21.dp),
-                        )
+                            }, size = 21.dp)
                     }
                 }
             }
@@ -1331,12 +1269,7 @@ private fun PinnedTile(
                         Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            kind.icon(),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp),
-                        )
+                        MochiLucideIcon(kind.iconName(), tint = Color.White, size = 21.dp)
                     }
                 }
                 if (running) {
@@ -1373,12 +1306,7 @@ private fun PinnedTile(
 @Composable
 private fun RecommendGroupTitle(title: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            Icons.Filled.History,
-            contentDescription = null,
-            tint = ShellTokens.TextSecondary,
-            modifier = Modifier.size(16.dp),
-        )
+        MochiLucideIcon("history", tint = ShellTokens.TextSecondary, size = 16.dp)
         Spacer(Modifier.width(ShellTokens.IconGap))
         Text(
             title,
@@ -1394,7 +1322,7 @@ private fun RecommendGroupTitle(title: String) {
 
 @Composable
 private fun RecommendRow(
-    icon: ImageVector,
+    icon: String,
     title: String,
     subtitle: String,
     accent: Color,
@@ -1432,10 +1360,8 @@ private fun RecommendRow(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        icon, contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
+                    MochiLucideIcon(
+                        icon, tint = Color.White, size = 20.dp,
                     )
                 }
             }
@@ -1462,7 +1388,7 @@ private fun RecommendRow(
 
 @Composable
 private fun ImportChip(
-    icon: ImageVector,
+    icon: String,
     title: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1486,9 +1412,8 @@ private fun ImportChip(
         ),
         minHeight = ShellTokens.TouchTarget,
     ) {
-        Icon(
-            icon, contentDescription = null,
-            tint = ShellTokens.TextPrimary, modifier = Modifier.size(18.dp),
+        MochiLucideIcon(
+            icon, tint = ShellTokens.TextPrimary, size = 18.dp,
         )
         Text(
             title, color = ShellTokens.TextPrimary, fontSize = 13.sp,
@@ -1509,12 +1434,7 @@ private fun EmptyLine(text: String) {
         },
         message = "换个关键词试试",
         icon = {
-            Icon(
-                Icons.Filled.Search,
-                contentDescription = null,
-                tint = ShellTokens.TextSecondary,
-                modifier = Modifier.size(28.dp),
-            )
+            MochiLucideIcon("search", tint = ShellTokens.TextSecondary, size = 28.dp)
         },
     )
 }

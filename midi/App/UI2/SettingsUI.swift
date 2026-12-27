@@ -1620,8 +1620,8 @@ struct UI2OnboardingView: View {
     var body: some View {
         ZStack {
             DesignTokens.duetCanvas.ignoresSafeArea()
-            DuetWanderingLine(seed: Double(page) * 1.7,
-                              reduceMotion: reduceMotion)
+            DuetMultiLinesView(seed: Double(page) * 1.7,
+                               progress: Double(page))
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 0) {
@@ -1713,81 +1713,5 @@ struct UI2OnboardingView: View {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.bottom, DesignTokens.margin)
         }
-    }
-}
-
-/// 橙线游荡层：纯绘制不吃触摸。路径为多正弦叠加的
-/// 伪随机平滑曲线，线头沿全屏游荡并周期性打圈；
-/// 尾迹取过去采样点逐段降透明。动画可打断
-/// （切页换种子即接续新路径，无队列）。
-private struct DuetWanderingLine: View {
-    var seed: Double
-    var reduceMotion: Bool
-
-    var body: some View {
-        if reduceMotion {
-            Canvas { context, size in
-                draw(context: context, size: size, time: 6)
-            }
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
-                timeline in
-                Canvas { context, size in
-                    draw(context: context, size: size,
-                         time: timeline.date
-                             .timeIntervalSinceReferenceDate)
-                }
-            }
-        }
-    }
-
-    private func point(at time: Double,
-                       size: CGSize) -> CGPoint {
-        let t = time * 0.55 + seed
-        let x = 0.5 + 0.40 * sin(t * 0.71)
-            + 0.07 * sin(t * 1.93 + 1.3)
-        let y = 0.48 + 0.40 * sin(t * 0.53 + 2.1)
-            + 0.08 * cos(t * 1.57)
-        return CGPoint(x: size.width * x,
-                       y: size.height * y)
-    }
-
-    private func draw(context: GraphicsContext,
-                      size: CGSize, time: Double) {
-        let steps = 110
-        var previous = point(at: time - Double(steps) * 0.045,
-                             size: size)
-        for i in 1...steps {
-            let p = point(
-                at: time - Double(steps - i) * 0.045,
-                size: size)
-            let ratio = Double(i) / Double(steps)
-            var path = Path()
-            path.move(to: previous)
-            path.addLine(to: p)
-            context.stroke(
-                path,
-                with: .color(DesignTokens.duetOrange
-                    .opacity(0.08 + 0.85 * ratio * ratio)),
-                style: StrokeStyle(
-                    lineWidth: 1 + 2.5 * ratio,
-                    lineCap: .round))
-            previous = p
-        }
-        // 线头光点
-        let head = point(at: time, size: size)
-        for (radius, alpha) in [(22.0, 0.10), (12.0, 0.18)] {
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: head.x - radius, y: head.y - radius,
-                    width: radius * 2, height: radius * 2)),
-                with: .color(DesignTokens.duetOrange
-                    .opacity(alpha)))
-        }
-        context.fill(
-            Path(ellipseIn: CGRect(
-                x: head.x - 4, y: head.y - 4,
-                width: 8, height: 8)),
-            with: .color(DesignTokens.duetOrange))
     }
 }

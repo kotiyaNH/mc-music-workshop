@@ -80,18 +80,18 @@ internal object Ui2 {
     /** 卡片实色填充：深色中性深灰、浅色近白，均 ≥92% 不透明。 */
     val CardFill: Color
         get() = if (Win.isDark) {
-            Color(0xFF262626).copy(alpha = 0.94f)
+            Color(0xFF2B231D).copy(alpha = 0.94f)
         } else {
-            Color.White.copy(alpha = 0.94f)
+            Color(0xFFFFFCF7).copy(alpha = 0.94f)
         }
     val CardFillSoft: Color
         get() = if (Win.isDark) {
-            Color(0xFF2E2E2E).copy(alpha = 0.92f)
+            Color(0xFF33291F).copy(alpha = 0.92f)
         } else {
-            Color(0xFFF2F6FB).copy(alpha = 0.94f)
+            Color(0xFFF3EDE3).copy(alpha = 0.94f)
         }
     /** 彩色步骤卡的压暗罩：保证白字对比 ≥4.5:1。 */
-    val Scrim: Color get() = Color.Black.copy(alpha = 0.54f)
+    val Scrim: Color get() = Color.Black.copy(alpha = 0.28f)
     val Highlight: Color
         get() = Color.White.copy(alpha = if (Win.isDark) 0.20f else 0.55f)
     val Accent: Color get() = Win.AccentBright

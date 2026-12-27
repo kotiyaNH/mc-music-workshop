@@ -38,18 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.Icon
+import ui.feice.mochi.icons.MochiLucideIcon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -287,7 +275,7 @@ internal fun storageRoot(): File = Environment.getExternalStorageDirectory()
 internal fun publicDir(type: String): File =
     Environment.getExternalStoragePublicDirectory(type)
 
-private data class NavPlace(val label: String, val icon: ImageVector, val dir: File)
+private data class NavPlace(val label: String, val icon: String, val dir: File)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -494,24 +482,24 @@ internal fun WinFilePickerDialog(
     val navPlaces = remember(hasAccess) {
         listOf(
             NavPlace(
-                "快速访问", Icons.Filled.Download,
+                "快速访问", "download",
                 publicDir(Environment.DIRECTORY_DOWNLOADS),
             ),
             NavPlace(
-                "下载", Icons.Filled.Download,
+                "下载", "download",
                 publicDir(Environment.DIRECTORY_DOWNLOADS),
             ),
             NavPlace(
-                "文档", Icons.Filled.Description,
+                "文档", "file-text",
                 publicDir(Environment.DIRECTORY_DOCUMENTS),
             ),
             NavPlace(
-                "音乐", Icons.Filled.LibraryMusic,
+                "音乐", "library",
                 publicDir(Environment.DIRECTORY_MUSIC),
             ),
-            NavPlace("内部存储", Icons.Filled.Storage, storageRoot()),
-            NavPlace("应用曲库目录", Icons.Filled.MusicNote, libraryDir),
-            NavPlace("音色库目录", Icons.Filled.GraphicEq, soundFontDir),
+            NavPlace("内部存储", "hard-drive", storageRoot()),
+            NavPlace("应用曲库目录", "music", libraryDir),
+            NavPlace("音色库目录", "audio-lines", soundFontDir),
         ).filter { it.dir.isDirectory }
             .distinctBy { it.label to it.dir.absolutePath }
     }
@@ -679,10 +667,10 @@ internal fun WinFilePickerDialog(
                                 .background(Win.PanelHigh),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                Icons.Filled.Folder, null,
+                            MochiLucideIcon(
+                                "folder",
                                 tint = Win.TextMain,
-                                modifier = Modifier.size(16.dp),
+                                size = 16.dp,
                             )
                         }
                         Spacer(Modifier.width(8.dp))
@@ -727,14 +715,14 @@ internal fun WinFilePickerDialog(
                             enabled = backStack.isNotEmpty(),
                             onClick = { goBack() },
                         ) {
-                            Icon(
-                                Icons.Filled.ArrowBack, null,
+                            MochiLucideIcon(
+                                "arrow-left",
                                 tint = if (backStack.isNotEmpty()) {
                                     Win.TextMain
                                 } else {
                                     Win.TextDisabled
                                 },
-                                modifier = Modifier.size(20.dp),
+                                size = 20.dp,
                             )
                         }
                         PickerNavIconButton(
@@ -742,14 +730,14 @@ internal fun WinFilePickerDialog(
                             enabled = forwardStack.isNotEmpty(),
                             onClick = { goForward() },
                         ) {
-                            Icon(
-                                Icons.Filled.ArrowForward, null,
+                            MochiLucideIcon(
+                                "arrow-right",
                                 tint = if (forwardStack.isNotEmpty()) {
                                     Win.TextMain
                                 } else {
                                     Win.TextDisabled
                                 },
-                                modifier = Modifier.size(20.dp),
+                                size = 20.dp,
                             )
                         }
                         PickerNavIconButton(
@@ -784,10 +772,10 @@ internal fun WinFilePickerDialog(
                             }
                             crumbs.forEachIndexed { index, crumb ->
                                 if (index > 0) {
-                                    Icon(
-                                        Icons.Filled.ChevronRight, null,
+                                    MochiLucideIcon(
+                                        "chevron-right",
                                         tint = Win.TextDim,
-                                        modifier = Modifier.size(16.dp),
+                                        size = 16.dp,
                                     )
                                 }
                                 // 面包屑段：MochiSurface 整段可点，
@@ -945,15 +933,14 @@ internal fun WinFilePickerDialog(
                                                 verticalAlignment =
                                                     Alignment.CenterVertically,
                                             ) {
-                                                Icon(
-                                                    place.icon, null,
+                                                MochiLucideIcon(
+                                                    place.icon,
                                                     tint = if (isCurrent) {
                                                         Win.TextMain
                                                     } else {
                                                         Win.TextDim
                                                     },
-                                                    modifier =
-                                                        Modifier.size(20.dp),
+                                                    size = 20.dp,
                                                 )
                                                 Spacer(Modifier.width(10.dp))
                                                 Text(
@@ -1080,13 +1067,10 @@ internal fun WinFilePickerDialog(
                                                         loadError ?: ""
                                                 },
                                                 icon = {
-                                                    Icon(
-                                                        Icons.Filled.Folder,
-                                                        contentDescription =
-                                                            null,
+                                                    MochiLucideIcon(
+                                                        "folder",
                                                         tint = Win.TextDim,
-                                                        modifier = Modifier
-                                                            .size(28.dp),
+                                                        size = 28.dp,
                                                     )
                                                 },
                                             )
@@ -1132,12 +1116,10 @@ internal fun WinFilePickerDialog(
                                                 contentDescription = emptyTitle
                                             },
                                             icon = {
-                                                Icon(
-                                                    Icons.Filled.Folder,
-                                                    contentDescription = null,
+                                                MochiLucideIcon(
+                                                    "folder",
                                                     tint = Win.TextDim,
-                                                    modifier =
-                                                        Modifier.size(28.dp),
+                                                    size = 28.dp,
                                                 )
                                             },
                                         )

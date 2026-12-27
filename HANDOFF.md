@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.28 多线条Duet+旧组件清零+形态自适应（本地未推送）
+- kotiya 追加：安卓最新组件全部改、不准直角断崖/不协调、全面橙线语言、按钮导航液态玻璃、平板无导航栏、手机无窗口、自适应、苹果同步；橙线改多线条（至少双线）交织不规律游荡、粗细呼吸、错峰生长、线到哪内容亮哪，开屏/工坊串联/展开/滚动/主题切换全有，可中断、减动效静线、不卡不挡触摸，预览关键帧体现轨迹。
+- 安卓旧组件：Dock DropdownMenu→MochiContextMenu（长按保留）、裸 clickable 文本钮→MochiButton/MochiCheckbox（热区≥44dp，红绿灯 22dp 中心距一处保留并注明）、CircularProgressIndicator→Canvas 自绘环/转圈、Snackbar→MochiToastHost、Scaffold→Box+Toast 浮层（insets 口径不变）、Icons→mochi-icons 0.7.0 Lucide（feice11 官方仓、Apache-2.0，图标 Lucide ISC 非 SF Symbols 几何，许可页署名，material-icons-extended 依赖删除）。大面板 Dialog（封面选择/功能/文件选择/模拟器）为全屏内容面板非确认框，MochiDialog 尺寸装不下，内层已 MochiSurface，保留并注明。Text/MaterialTheme 硬残留：Mochi 无 MochiText（仅窄 API ui.feice.mochi.basic.Text，无 fontSize/fontWeight/AnnotatedString），439 处 Text 多带字号字重，强换丢排版，故保留 MaterialTheme 供 Text 默认值，证据见 Mochi 0.7.0 API。硬编码颜色：UI chrome 收 Duet/Shell/Win token，音色/方块/封面/红绿灯等语义数据色保留。
+- 双端 Duet：奶油纸 #FAF9F5/暖黑 #1A1613、陶土橙 #D97757 三线（橙+金+暖墨/暖白）串联、衬线标题、工坊暖棕实色卡编号橙线、选中黑/透明胶囊/液态玻璃保留。形态：安卓短边<600 手机单页（无窗口框/桌面图标，Dock 点当前页不最小化成空白，返回回曲库）+液态玻璃导航，平板多窗口+左下「全部」玻璃钮无导航栏； iOS iPad 且短边≥600 多窗口（红绿灯关/最小化/最大化、标题拖动、焦点橙框）无导航栏，iPhone/窄分屏单页+Dock。底栏避让：安卓单页底部 BottomSafeInset、iOS safeAreaInset 视口收缩，07 不被压。
+- 预览 mc-2828-workshop-stack-preview.png 重做读回：手机堆叠/展开06（07 完整在底栏上方）/平板多窗口真实内容无导航栏，多线条平滑曲线+幽灵关键帧轨迹，中文正常。preflight 新增 6r 门。版本不变 27.8.28/build126/vc92。未验云端编译与真机手感/多窗口拖动。
+- 自查10轮见提交说明。
+
 ## 2026-12-27 · v27.8.28 工坊去置顶恢复堆叠+安卓旧组件清理（本地未推送）
 - kotiya 真机截图：流水线顶部巨卡「导出/注入」置顶、堆叠变单个、重复文案。双端取消置顶：iOS exportInjectPanel 删除，主体并入 06「注入/导出」步，流水线回归 Wallet 负间距 -22 堆叠卡组（展开置顶层、底部多留防压、可全部折叠、弹簧动画）；安卓来源选择器+实时预览+主按钮整块移入 06 步，窄窗步骤列负间距 -22dp 堆叠。记录页不再置顶面板。管理这首歌默认折叠，重复「不用先填」文案清零。
 - 安卓旧组件：Material3 Slider 4 处换 MochiSlider（工坊3+ExtraPanels1），preflight 6q 门禁旧 Slider/RoundedCornerShape/置顶回归。Mochi 0.7.0 在用（MochiSurface 101 处等），qyin-liquid-glass skill 已装 ~/workspace/custom-skills/qyin-liquid-glass。

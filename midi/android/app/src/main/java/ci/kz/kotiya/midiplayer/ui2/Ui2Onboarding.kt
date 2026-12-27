@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,11 +47,13 @@ import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.rememberReduceMotion
 import kotlin.math.cos
 import kotlin.math.sin
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.shape.MochiCapsule
 
 /**
  * 开屏引导欢迎页（27.8.28 Duet 风格，双端同步）：
- * 全屏一根陶土橙线伪随机游荡打圈、串起五页，
+ * 全屏三线交织不规律游荡、串起五页，
  * 尾迹渐隐、线头光点；浅奶油纸+暖墨、深暖黑+暖白，
  * 大标题衬线、大留白。只首次一遍：MainActivity 以
  * duet_onboarding_seen_v1 标记控制自动显示，看完/
@@ -64,6 +65,7 @@ import ui.feice.mochi.shape.MochiCapsule
  */
 internal object DuetTokens {
     val Orange = Color(0xFFD97757)
+    val Gold = Color(0xFFC9A227)
     val CanvasDark = Color(0xFF1A1613)
     val CanvasLight = Color(0xFFFAF9F5)
     val InkDark = Color(0xFFF5F0E9)
@@ -107,8 +109,8 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                 ) { _, dragAmount -> total += dragAmount }
             },
     ) {
-        DuetWanderingLine(
-            seed = page * 1.7,
+        DuetMultiLines(
+            seed = page * 1.7, progress = page.toFloat(),
             modifier = Modifier.fillMaxSize()
                 .clearAndSetSemantics { },
         )
@@ -120,18 +122,20 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
             Row(Modifier.fillMaxWidth()) {
                 Spacer(Modifier.weight(1f))
                 if (page < last) {
-                    Text(
-                        "跳过",
-                        color = inkSecondary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clickable { onFinish() }
-                            .padding(horizontal = 12.dp, vertical = 12.dp)
-                            .semantics {
-                                contentDescription = "跳过开屏引导"
-                            },
-                    )
+                    MochiButton(
+                        onClick = onFinish,
+                        modifier = Modifier.semantics {
+                            contentDescription = "跳过开屏引导"
+                        },
+                        style = MochiButtonStyle.Glass,
+                        minHeight = 44.dp,
+                    ) {
+                        Text(
+                            "跳过", color = inkSecondary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 } else {
                     Spacer(Modifier.height(44.dp))
                 }
@@ -188,13 +192,11 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Box(
-                Modifier.fillMaxWidth().height(56.dp)
-                    .background(Win.Accent, MochiCapsule)
-                    .clickable {
-                        if (page < last) page++ else onFinish()
-                    },
-                contentAlignment = Alignment.Center,
+            MochiButton(
+                onClick = { if (page < last) page++ else onFinish() },
+                modifier = Modifier.fillMaxWidth(),
+                style = MochiButtonStyle.ProminentGlass,
+                minHeight = 56.dp,
             ) {
                 Text(
                     if (page < last) "下一步" else "开始使用",
@@ -204,63 +206,5 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                 )
             }
         }
-    }
-}
-
-/** 橙线游荡层：纯绘制无指针输入，不挡触摸。 */
-@Composable
-private fun DuetWanderingLine(seed: Double, modifier: Modifier = Modifier) {
-    val reduceMotion = rememberReduceMotion()
-    val time: Double = if (reduceMotion) {
-        6.0
-    } else {
-        val transition = rememberInfiniteTransition(label = "duetLine")
-        val t by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 240f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(240_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "duetLineTime",
-        )
-        t.toDouble()
-    }
-    Canvas(modifier) {
-        fun point(at: Double): Offset {
-            val tt = at * 0.55 + seed
-            val x = 0.5 + 0.40 * sin(tt * 0.71) +
-                0.07 * sin(tt * 1.93 + 1.3)
-            val y = 0.48 + 0.40 * sin(tt * 0.53 + 2.1) +
-                0.08 * cos(tt * 1.57)
-            return Offset(
-                (size.width * x).toFloat(),
-                (size.height * y).toFloat(),
-            )
-        }
-        val steps = 110
-        var previous = point(time - steps * 0.045)
-        for (i in 1..steps) {
-            val p = point(time - (steps - i) * 0.045)
-            val ratio = i.toFloat() / steps
-            drawLine(
-                color = DuetTokens.Orange.copy(
-                    alpha = 0.08f + 0.85f * ratio * ratio,
-                ),
-                start = previous,
-                end = p,
-                strokeWidth = 1f + 2.5f * ratio,
-                cap = StrokeCap.Round,
-            )
-            previous = p
-        }
-        val head = point(time)
-        drawCircle(
-            DuetTokens.Orange.copy(alpha = 0.10f), 22f, head,
-        )
-        drawCircle(
-            DuetTokens.Orange.copy(alpha = 0.18f), 12f, head,
-        )
-        drawCircle(DuetTokens.Orange, 4f, head)
     }
 }

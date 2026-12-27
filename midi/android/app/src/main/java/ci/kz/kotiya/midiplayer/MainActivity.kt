@@ -26,14 +26,12 @@ import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarData
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -95,6 +93,8 @@ import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiToastHost
+import ui.feice.mochi.basic.rememberMochiToastState
 import ui.feice.mochi.theme.ColorSchemeMode
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
@@ -204,7 +204,7 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
     }
     Win.palette = if (dark) WinDarkPalette else WinLightPalette
     // 系统栏图标深浅由 MochiTheme 自动同步（接入规范）。
-    // Material 存量对齐 Win：Scaffold/SnackbarHost 与其它文件
+    // Material 存量对齐 Win：Text/Icon 与其它文件
     // 的 material3 Text/Icon 尚未清完，MaterialTheme 不能删；
     // 但全槽位绑 Win 中性色，不再让未指定槽位吃 M3 默认紫灰
     // （旧版 secondaryContainer/surfaceContainerHigh 即此类）。
@@ -334,65 +334,6 @@ private fun winMaterialScheme(dark: Boolean): ColorScheme {
             surfaceContainerLow = surfaceContainerLow,
             surfaceContainerLowest = surfaceContainerLowest,
         )
-    }
-}
-
-/**
- * Snackbar 玻璃定制：MochiSurface 胶囊 + DialogGlass 底 +
- * 浮层投影（零装饰描边），替代 Material 默认反色条。消息与可选
- * 动作（performAction）语义与默认 Snackbar 一致；无动作时
- * 与旧版一样不带关闭钮，靠超时自动消失。
- */
-@Composable
-private fun GlassSnackbar(data: SnackbarData) {
-    val shape = WinRadius.Capsule
-    MochiSurface(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            .widthIn(max = 560.dp)
-            // 阴影白名单：Snackbar 是浮于内容之上的浮层，
-            // 保留柔和投影区分层级；正文表面禁用 shadow。
-            .shadow(8.dp, shape)
-            .semantics { contentDescription = data.visuals.message },
-        shape = shape,
-        color = Win.DialogGlass,
-        contentColor = Win.TextMain,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                data.visuals.message,
-                color = Win.TextMain,
-                fontSize = 14.sp,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            val actionLabel = data.visuals.actionLabel
-            if (actionLabel != null) {
-                Spacer(Modifier.width(12.dp))
-                MochiButton(
-                    onClick = { data.performAction() },
-                    modifier = Modifier.heightIn(min = 40.dp)
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = actionLabel
-                        },
-                    style = MochiButtonStyle.Glass,
-                    cornerRadius = 20.dp,
-                    contentPadding = PaddingValues(
-                        horizontal = 14.dp, vertical = 0.dp,
-                    ),
-                    minHeight = 40.dp,
-                ) {
-                    Text(
-                        actionLabel,
-                        color = Win.TextMain,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -587,7 +528,7 @@ private fun McApp(
     val soundFontStore = remember { CorePlayer.soundFonts() }
     val soundFonts by soundFontStore.entries.collectAsState()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val toast = rememberMochiToastState()
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var syncStatus by remember { mutableStateOf("") }
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
@@ -659,7 +600,7 @@ private fun McApp(
                     library.importFromUriWithResult(uri)
                 }
                 playTrack(result.track)
-                snackbar.showSnackbar(
+                toast.show(title =
                     if (result.duplicate) {
                         "已在曲库，未重复导入「" +
                             library.displayTitle(result.track) + "」"
@@ -721,7 +662,7 @@ private fun McApp(
             if (first != null) playTrack(first)
             val failed = files.size - imported - duplicates
             if (failed == 0 && duplicates == 0) {
-                snackbar.showSnackbar("已导入 $imported 首 MIDI")
+                toast.show(title = "已导入 $imported 首 MIDI")
             } else {
                 val shown = receipts.take(50)
                 errorMessage = "导入完成：新增 $imported 首、" +
@@ -743,7 +684,7 @@ private fun McApp(
                     soundFontStore.importFromFile(file)
                 }
                 CorePlayer.selectSoundFont(entry)
-                snackbar.showSnackbar("音色库「${entry.name}」已导入，正在启用")
+                toast.show(title = "音色库「${entry.name}」已导入，正在启用")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -822,7 +763,7 @@ private fun McApp(
                         append("；" + report.warnings.joinToString("；"))
                     }
                 }
-                snackbar.showSnackbar("曲库同步包已导入合并")
+                toast.show(title = "曲库同步包已导入合并")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1013,9 +954,9 @@ private fun McApp(
                     ""
                 }
         } else if (receipts.size == 1) {
-            snackbar.showSnackbar(receipts[0])
+            toast.show(title = receipts[0])
         } else {
-            snackbar.showSnackbar(
+            toast.show(title =
                 "「$displayName」导入完成，共 ${receipts.size} 项",
             )
         }
@@ -1099,7 +1040,7 @@ private fun McApp(
                             soundFontStore.importFromUri(uri)
                         }
                         CorePlayer.selectSoundFont(entry)
-                        snackbar.showSnackbar(
+                        toast.show(title =
                             "音色库「${entry.name}」已导入，正在启用",
                         )
                     }
@@ -1195,7 +1136,7 @@ private fun McApp(
         }
         if (fullscreen) {
             // 固定瞬时栏行为：滑动短暂露出后自动隐，
-            // 布局 insets 由 Scaffold 侧固定（见下），
+            // 布局 insets 由根 Box 侧固定（见下），
             // 露出期间桌面不被顶起浮动。
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1332,22 +1273,19 @@ private fun McApp(
     val editorParsed = editorState.first
     val editorDegrade = editorState.second
 
-    Scaffold(
-        snackbarHost = {
-            SnackbarHost(snackbar) { data -> GlassSnackbar(data) }
-        },
-        containerColor = Win.DisplayBg,
-        contentColor = Win.TextMain,
-        // insets 不跳变：全屏恒 0（瞬时栏露出不顶桌面），
-        // 非全屏用忽略可见性的系统栏高（栏显隐不改布局）。
-        // 只随 fullscreen 开关本身变一次，不随瞬时栏变。
-        contentWindowInsets = if (fullscreen) {
-            WindowInsets(0, 0, 0, 0)
-        } else {
-            WindowInsets.systemBarsIgnoringVisibility
-        },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+    // 无 Material Scaffold：Box + MochiToastHost 浮层，
+    // insets 口径不变（全屏恒 0，非全屏忽略可见性）。
+    Box(
+        Modifier.fillMaxSize().background(Win.DisplayBg)
+            .windowInsetsPadding(
+                if (fullscreen) {
+                    WindowInsets(0, 0, 0, 0)
+                } else {
+                    WindowInsets.systemBarsIgnoringVisibility
+                },
+            ),
+    ) {
+        Box(Modifier.fillMaxSize()) {
             ShellRoot(
                 glowColor = coverPalette.glowColor,
                 cover = cover,
@@ -1459,7 +1397,7 @@ private fun McApp(
                                             library.importBytesWithResult(data, name)
                                         }
                                         done(true)
-                                        snackbar.showSnackbar(
+                                        toast.show(title =
                                             if (result.duplicate) {
                                                 "内容已在曲库，未重复导出「" +
                                                     library.displayTitle(
@@ -1580,7 +1518,7 @@ private fun McApp(
                                     ExportHistoryStore.record(
                                         context, request.kind, target.name,
                                     )
-                                    snackbar.showSnackbar("已导出：${target.name}")
+                                    toast.show(title = "已导出：${target.name}")
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -1595,6 +1533,11 @@ private fun McApp(
                     }
                 }
             },
+        )
+        MochiToastHost(
+            state = toast,
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 96.dp),
         )
     }
 

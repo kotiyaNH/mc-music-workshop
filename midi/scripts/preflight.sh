@@ -733,10 +733,10 @@ grep -q "重新观看开屏引导" midi/App/UI2/SettingsUI.swift || bad "iOS设�
 grep -q "重新观看开屏引导" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "安卓设置缺重新观看开屏引导"
 grep -q "0xD97757" midi/App/DesignSystem/DesignTokens.swift || bad "iOS缺陶土橙token"
 grep -q "0xFFD97757" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓缺陶土橙token"
-grep -q "allowsHitTesting(false)" midi/App/UI2/SettingsUI.swift || bad "iOS橙线挡触摸"
-grep -q "clearAndSetSemantics" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓橙线层未透传"
-grep -q "accessibilityReduceMotion" midi/App/UI2/SettingsUI.swift || bad "iOS未尊重减少动态"
-grep -q "rememberReduceMotion" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓未尊重减少动态"
+grep -q "allowsHitTesting(false)" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条挡触摸"
+grep -q "clearAndSetSemantics" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓多线条层未透传"
+grep -q "accessibilityReduceMotion" midi/App/DesignSystem/DuetLines.swift || bad "iOS未尊重减少动态"
+grep -q "rememberReduceMotion" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓未尊重减少动态"
 # 只首次一遍，绝不每次启动都放：新标记未看过才自动显示，
 # 看完/跳过落盘；模拟二次启动断言（标记已落盘 -> 不显示）
 grep -q 'duetOnboardingSeenV1' midi/App/UI2/UI2RootContainer.swift || bad "iOS缺首次标记"
@@ -770,8 +770,41 @@ grep -q "手机单窗铺满" midi/android/app/src/main/java/ci/kz/kotiya/midipla
 grep -q "TabletMinWidthDp = 600f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellTokens.kt || bad "安卓平板断点丢失"
 ! grep -q "不用先填" midi/App/UI2/WorkshopUI.swift || bad "iOS重复文案不用先填残留"
 grep -q "duetOrange" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊缺橙线Duet点缀"
-grep -q "0xFFD97757" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺橙线Duet点缀"
+grep -q "DuetTokens.Orange" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺橙线Duet"
 echo "堆叠/去置顶/旧组件/形态分档门通过"
+
+
+say "6r. 多线条/旧组件清零/形态门 (27.8.28)"
+# 安卓旧组件：DropdownMenu/CircularProgressIndicator/Snackbar/
+# Scaffold/Material Icons 全清（注释提及不算，查 import 与调用）
+! grep -rq "material3.DropdownMenu\|material3.CircularProgressIndicator\|material3.Snackbar\|material3.Scaffold\|material.icons\|material3.Icon" midi/android/app/src/main/java || bad "安卓旧Material组件残留"
+! grep -q "material-icons-extended" midi/android/app/build.gradle.kts || bad "安卓material-icons依赖残留"
+grep -q "mochi-icons:0.7.0" midi/android/app/build.gradle.kts || bad "安卓缺mochi-icons依赖"
+grep -rq "MochiContextMenu" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock未换MochiContextMenu"
+grep -q "MochiToastHost" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓未换MochiToastHost"
+grep -q "MochiLucideIcon" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓图标未换Lucide"
+# 裸 clickable 只许红绿灯一处（WindowFrame，22dp 中心距上限已注明）
+CLICKABLE_COUNT=$(grep -r "\.clickable" midi/android/app/src/main/java --include='*.kt' | grep -v combinedClickable | wc -l | tr -d ' ')
+[ "$CLICKABLE_COUNT" -le 2 ] || bad "安卓裸clickable残留 $CLICKABLE_COUNT 处"
+# 多线条双端：三线/错峰/呼吸/减动效/不挡触摸
+for f in midi/App/DesignSystem/DuetLines.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt; do
+  grep -q "trail" "$f" || bad "$f 缺错峰生长"
+  grep -q "breathe" "$f" || bad "$f 缺粗细呼吸"
+done
+grep -q "DuetMultiLinesView" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊缺多线条串联"
+grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺多线条串联"
+grep -q "onScrollGeometryChange" midi/App/UI2/WorkshopUI.swift || bad "iOS多线条缺滚动进度"
+grep -q "stackScroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓多线条缺滚动进度"
+# 形态：手机无窗口单页+导航，平板多窗口无导航栏
+grep -q "isPhone" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓缺手机形态判定"
+grep -q "phoneMode = true" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓手机导航未启用"
+grep -q "tabletWindows" midi/App/UI2/UI2Shell.swift || bad "iOS平板多窗口丢失"
+grep -q "userInterfaceIdiom == .pad" midi/App/UI2/UI2Shell.swift || bad "iOS形态判定丢失"
+# Duet 奶油纸/暖黑/衬线
+grep -q "0xFAF9F5" midi/App/DesignSystem/DesignTokens.swift || bad "iOS缺奶油纸"
+grep -q "0xFFFAF9F5" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓缺奶油纸"
+grep -q "FontFamily.Serif" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺衬线标题"
+echo "多线条/旧组件清零/形态门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

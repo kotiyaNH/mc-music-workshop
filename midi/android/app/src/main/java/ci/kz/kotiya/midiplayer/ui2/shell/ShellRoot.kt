@@ -1,7 +1,7 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
+import ui.feice.mochi.icons.MochiLucideIcon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -34,11 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
@@ -48,8 +50,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.LyricsChordsPanel
+import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.DuetMultiLines
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
@@ -149,12 +155,20 @@ fun ShellRoot(
     // 设置页切换即时重组生效）
     val desktopConfig = DesktopStore.config
 
-    // 返回键：先关开始菜单，其次最小化聚焦窗，不直接退 App
+    // 形态按短边判：手机横屏仍是手机，平板竖屏仍是平板
+    val configuration = LocalConfiguration.current
+    val isPhoneForm =
+        minOf(configuration.screenWidthDp, configuration.screenHeightDp) < 600
+    // 返回键：先关开始菜单；手机回曲库页（不最小化成空白），
+    // 平板最小化聚焦窗，不直接退 App
     BackHandler(
-        enabled = startMenuOpen || manager.focused != null,
+        enabled = startMenuOpen || manager.focused != null &&
+            !(isPhoneForm && manager.focused == Win2Kind.LIBRARY),
     ) {
         if (startMenuOpen) {
             startMenuOpen = false
+        } else if (isPhoneForm) {
+            manager.open(Win2Kind.LIBRARY)
         } else {
             manager.focused?.let { manager.minimize(it) }
         }
@@ -163,6 +177,7 @@ fun ShellRoot(
         val desktopW = maxWidth.value
         val desktopH = maxHeight.value
         val landscape = desktopW >= desktopH
+        val isPhone = minOf(desktopW, desktopH) < 600f
         manager.updateDesktopSize(desktopW, desktopH)
         val baseDensity = LocalDensity.current
         // 字号分档同时看高：横屏手机宽过 840 但高不足，不放大字号挤内容
@@ -184,10 +199,19 @@ fun ShellRoot(
             glowColor = glowColor, ambient = ambient,
             motionEnabled = desktopConfig.elegantMotion,
         )
+        // Duet 多线条串联底布：进度随当前页与深浅切换弹簧
+        // 跟随可中断，不挡触摸（Canvas 无指针输入）
+        DuetMultiLines(
+            modifier = Modifier.fillMaxSize(),
+            seed = 1.3,
+            progress = (manager.focused?.ordinal ?: 0).toFloat() +
+                if (Win.isDark) 0.45f else 0f,
+            intensity = 0.42f,
+        )
 
         // 桌面层（窗口之下）：图标快捷方式 + 正在播放小部件，
         // 设置开关真控制显隐；隐藏模块的图标不出现
-        if (desktopConfig.showIcons) {
+        if (!isPhone && desktopConfig.showIcons) {
             Column(
                 Modifier.align(Alignment.TopStart)
                     .padding(
@@ -268,14 +292,7 @@ fun ShellRoot(
                                         contentAlignment =
                                             Alignment.Center,
                                     ) {
-                                        Icon(
-                                            kind.icon(),
-                                            contentDescription = null,
-                                            tint =
-                                                ShellTokens.TextPrimary,
-                                            modifier =
-                                                Modifier.size(24.dp),
-                                        )
+                                        MochiLucideIcon(kind.iconName(), tint = ShellTokens.TextPrimary, size = 24.dp)
                                     }
                                 }
                                 Spacer(Modifier.height(ShellTokens.IconGap))
@@ -291,7 +308,7 @@ fun ShellRoot(
                 }
             }
         }
-        if (desktopConfig.showWidget) {
+        if (!isPhone && desktopConfig.showWidget) {
             // MochiSurface 玻璃卡 + MochiProgressBar（弹簧
             // 过渡、G2 胶囊轨道）；点按仍打开封面目标，
             // 宽度手机 184 / 平板 220 双适配口径不变。
@@ -352,7 +369,35 @@ fun ShellRoot(
             }
         }
 
-        // 窗口层：按 z 升序绘制，聚焦窗在最上
+        if (isPhone) {
+            // 手机单页：无窗口框/红绿灯/桌面图标，只渲染
+            // 当前页，底部留 Dock 安全距不压内容
+            val currentKind = sequenceOf(manager.focused)
+                .filterNotNull()
+                .plus(
+                    Win2Kind.entries
+                        .filter {
+                            it in effectiveContent && it !in hiddenKinds &&
+                                manager.state(it).open &&
+                                !manager.state(it).minimized
+                        }
+                        .sortedByDescending { manager.state(it).z },
+                )
+                .plus(Win2Kind.LIBRARY)
+                .first {
+                    it in effectiveContent && it !in hiddenKinds
+                }
+            key(currentKind) {
+                Box(
+                    Modifier.fillMaxSize().padding(
+                        bottom = ShellTokens.BottomSafeInset,
+                    ),
+                ) {
+                    effectiveContent.getValue(currentKind).invoke()
+                }
+            }
+        } else {
+        // 平板窗口层：按 z 升序绘制，聚焦窗在最上
         val ordered = Win2Kind.entries
             .filter { it in effectiveContent && it !in hiddenKinds }
             .sortedBy { manager.state(it).z }
@@ -382,6 +427,8 @@ fun ShellRoot(
             }
         }
 
+        }
+
         // 开始菜单打开时全屏点按层在窗口之上：点任意窗外区域关闭，
         // 不再只有桌面空白能关（原层在窗口之下被窗口挡住）。
         if (startMenuOpen) {
@@ -389,10 +436,9 @@ fun ShellRoot(
                 Modifier
                     .fillMaxSize()
                     .zIndex(1_000_000f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { startMenuOpen = false },
+                    .pointerInput(Unit) {
+                        detectTapGestures { startMenuOpen = false }
+                    },
             )
         }
 
@@ -408,7 +454,11 @@ fun ShellRoot(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(
-                    bottom = ShellTokens.BottomSafeInset + ShellTokens.TitleGap,
+                    bottom = if (isPhone) {
+                        ShellTokens.BottomSafeInset + ShellTokens.TitleGap
+                    } else {
+                        80.dp
+                    },
                 )
                 .zIndex(1_000_001f),
             contentAlignment = Alignment.BottomCenter,
@@ -436,24 +486,64 @@ fun ShellRoot(
             )
         }
 
-        // 底部悬浮 Dock
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = ShellTokens.PageMargin)
-                .zIndex(1_000_002f),
-        ) {
-            ShellDock(
-                manager = manager,
-                hiddenKinds = hiddenKinds,
-                cover = cover,
-                startMenuOpen = startMenuOpen,
-                onToggleStartMenu = { startMenuOpen = !startMenuOpen },
-                onCoverClick = onCoverClick,
-                onDismissStartMenu = { startMenuOpen = false },
-                desktopWidthDp = desktopW,
-                ambient = ambient,
-            )
+        if (isPhone) {
+            // 手机液态玻璃导航栏（Dock）
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = ShellTokens.PageMargin)
+                    .zIndex(1_000_002f),
+            ) {
+                ShellDock(
+                    manager = manager,
+                    hiddenKinds = hiddenKinds,
+                    cover = cover,
+                    startMenuOpen = startMenuOpen,
+                    onToggleStartMenu = { startMenuOpen = !startMenuOpen },
+                    onCoverClick = onCoverClick,
+                    onDismissStartMenu = { startMenuOpen = false },
+                    desktopWidthDp = desktopW,
+                    ambient = ambient,
+                    phoneMode = true,
+                )
+            }
+        } else {
+            // 平板无导航栏：左下单颗液态玻璃「全部」钮开
+            // 开始菜单，桌面图标/小部件照常，入口不丢
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = ShellTokens.PageMargin,
+                        bottom = ShellTokens.DockBottomMargin,
+                    )
+                    .zIndex(1_000_002f),
+            ) {
+                MochiButton(
+                    onClick = { startMenuOpen = !startMenuOpen },
+                    modifier = Modifier.semantics(
+                        mergeDescendants = true,
+                    ) {
+                        contentDescription = "全部窗口与导入"
+                        stateDescription =
+                            if (startMenuOpen) "已打开" else "已关闭"
+                    },
+                    style = MochiButtonStyle.Glass,
+                    minHeight = ShellTokens.TouchTarget,
+                ) {
+                    MochiLucideIcon(
+                        "layout-grid",
+                        tint = ShellTokens.TextPrimary,
+                        size = 20.dp,
+                    )
+                    Text(
+                        "全部",
+                        color = ShellTokens.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
             }
         }

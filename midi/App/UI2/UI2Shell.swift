@@ -229,6 +229,12 @@ struct UI2Backdrop: View {
             // 否则壁纸被遮罩埋掉）。
             DesignTokens.ambientVeil
                 .opacity(wallpaper.hasImage ? 0.35 : 1)
+            // Duet 多线条底布串联：主题切换 progress
+            // 弹簧跟随可中断，不挡触摸
+            DuetMultiLinesView(
+                seed: 1.3,
+                progress: colorScheme == .dark ? 0.45 : 0,
+                intensity: 0.42)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -559,6 +565,14 @@ struct UI2RootView: View {
     private let onImportSync: () -> Void
 
     @ObservedObject private var desktop = DesktopStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+    // 平板多窗口状态（手机不启用）：开窗顺序即 z 序
+    @State private var openWindows: [UI2Tab] = [.explore, .workshop]
+    @State private var minimizedWindows: Set<UI2Tab> = []
+    @State private var maximizedWindows: Set<UI2Tab> = []
+    @State private var focusedWindow: UI2Tab = .workshop
+    @State private var windowOffsets: [UI2Tab: CGSize] = [:]
+    @State private var dragBases: [UI2Tab: CGSize] = [:]
 
     private let explore: () -> AnyView
     private let workshop: () -> AnyView
@@ -612,19 +626,30 @@ struct UI2RootView: View {
     }
 
     var body: some View {
-        ZStack {
-            UI2Backdrop()
-            page(for: tab)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    UI2Dock(
-                        tab: $tab,
-                        onImportMidi: onImportMidi,
-                        onImportSoundFont: onImportSoundFont,
-                        onImportSync: onImportSync,
-                        onOpenStudio: {
-                            showStudio = true
-                        })
+        GeometryReader { geo in
+            // 形态按设备+短边判：iPhone 横屏仍手机，
+            // iPad 窄分屏退单页，平板全屏多窗口无导航栏
+            let isTablet =
+                UIDevice.current.userInterfaceIdiom == .pad
+                && min(geo.size.width, geo.size.height) >= 600
+            ZStack {
+                UI2Backdrop()
+                if isTablet {
+                    tabletWindows(size: geo.size)
+                } else {
+                    page(for: tab)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            UI2Dock(
+                                tab: $tab,
+                                onImportMidi: onImportMidi,
+                                onImportSoundFont: onImportSoundFont,
+                                onImportSync: onImportSync,
+                                onOpenStudio: {
+                                    showStudio = true
+                                })
+                        }
                 }
+            }
         }
         .fullScreenCover(isPresented: $showStudio) {
             studio()
@@ -640,6 +665,210 @@ struct UI2RootView: View {
             ensureVisibleTab()
         }
         .onAppear { ensureVisibleTab() }
+    }
+
+
+    // MARK: 平板多窗口（无导航栏）
+
+    private func openWindow(_ item: UI2Tab) {
+        if !openWindows.contains(item) {
+            openWindows.append(item)
+        } else {
+            openWindows.removeAll { $0 == item }
+            openWindows.append(item)
+        }
+        minimizedWindows.remove(item)
+        focusedWindow = item
+        tab = item
+    }
+
+    private func windowSize(
+        _ item: UI2Tab, in size: CGSize
+    ) -> CGSize {
+        if maximizedWindows.contains(item) {
+            return CGSize(
+                width: size.width - 32,
+                height: size.height - 96)
+        }
+        let fraction: CGFloat = item == .workshop ? 0.54 : 0.44
+        return CGSize(
+            width: min(max(size.width * fraction, 380),
+                       size.width - 48),
+            height: max(size.height - 120, 420))
+    }
+
+    private func defaultOffset(
+        _ item: UI2Tab, in size: CGSize
+    ) -> CGSize {
+        let win = windowSize(item, in: size)
+        switch item {
+        case .explore:
+            return CGSize(width: 24, height: 24)
+        case .workshop:
+            return CGSize(
+                width: max(24, size.width - win.width - 24),
+                height: 24)
+        case .searchSound:
+            return CGSize(
+                width: max(24, (size.width - win.width) / 2 - 60),
+                height: 56)
+        case .control:
+            return CGSize(
+                width: max(24, (size.width - win.width) / 2 + 60),
+                height: 56)
+        }
+    }
+
+    @ViewBuilder
+    private func tabletWindows(size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(openWindows, id: \.self) { item in
+                if !minimizedWindows.contains(item),
+                   visibleTabs.contains(item) {
+                    tabletWindow(item, in: size)
+                        .zIndex(item == focusedWindow ? 10 : 1)
+                }
+            }
+            // 无导航栏：左下单颗液态玻璃「全部」钮 +
+            // 右下封面钮，导入与全部页面入口不丢
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom) {
+                    Menu {
+                        ForEach(visibleTabs) { item in
+                            Button {
+                                openWindow(item)
+                            } label: {
+                                Label(item.accessibilityTitle,
+                                      systemImage: item.icon)
+                            }
+                        }
+                        Divider()
+                        Button("导入 MIDI") { onImportMidi() }
+                        Button("导入 .sf2 音色") {
+                            onImportSoundFont()
+                        }
+                        Button("导入同步包") { onImportSync() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.grid.2x2")
+                            Text("全部")
+                                .font(.system(
+                                    size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(DesignTokens.ink)
+                        .padding(.horizontal, 16)
+                        .frame(height: 48)
+                        .glassEffect(.regular, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .accessibilityLabel("全部窗口与导入")
+                    Spacer()
+                    if !desktop.isHidden(.transport) {
+                        UI2DockCoverButton(size: 56) {
+                            showStudio = true
+                        }
+                    }
+                }
+                .padding(.horizontal, DesignTokens.margin)
+                .padding(.bottom, 16)
+            }
+            .zIndex(20)
+        }
+        .frame(width: size.width, height: size.height,
+               alignment: .topLeading)
+    }
+
+    private func tabletWindow(
+        _ item: UI2Tab, in size: CGSize
+    ) -> some View {
+        let win = windowSize(item, in: size)
+        let base = windowOffsets[item]
+            ?? defaultOffset(item, in: size)
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                trafficButton(color: .red, label: "关闭窗口") {
+                    openWindows.removeAll { $0 == item }
+                    if focusedWindow == item {
+                        focusedWindow =
+                            openWindows.last ?? .explore
+                    }
+                }
+                trafficButton(color: .yellow, label: "最小化窗口") {
+                    minimizedWindows.insert(item)
+                }
+                trafficButton(color: .green, label: "最大化窗口") {
+                    if maximizedWindows.contains(item) {
+                        maximizedWindows.remove(item)
+                    } else {
+                        maximizedWindows.insert(item)
+                    }
+                    focusedWindow = item
+                }
+                Text(item.accessibilityTitle)
+                    .font(DesignTokens.serifTitleFont(15))
+                    .foregroundStyle(DesignTokens.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 48)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        if dragBases[item] == nil {
+                            dragBases[item] = base
+                        }
+                        let start = dragBases[item] ?? base
+                        windowOffsets[item] = CGSize(
+                            width: min(max(
+                                start.width + value.translation.width,
+                                -win.width + 96),
+                                size.width - 96),
+                            height: min(max(
+                                start.height
+                                    + value.translation.height,
+                                0),
+                                size.height - 96))
+                        focusedWindow = item
+                    }
+                    .onEnded { _ in dragBases[item] = nil })
+            page(for: item)
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .clipped()
+        }
+        .frame(width: win.width, height: win.height)
+        .background(DesignTokens.panelOpaque)
+        .clipShape(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius,
+            style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius,
+            style: .continuous)
+            .stroke(item == focusedWindow
+                    ? DesignTokens.duetOrange.opacity(0.65)
+                    : DesignTokens.glassStroke,
+                    lineWidth: item == focusedWindow ? 1.5 : 0.5))
+        .shadow(color: .black.opacity(0.18),
+                radius: 18, y: 6)
+        .offset(x: base.width, y: base.height)
+        .onTapGesture { focusedWindow = item; tab = item }
+    }
+
+    private func trafficButton(
+        color: Color, label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Circle().fill(color)
+                .frame(width: 14, height: 14)
+                .frame(width: 28, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder

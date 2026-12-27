@@ -18,7 +18,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,7 +121,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiBadge
-import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -202,13 +201,13 @@ private data class Ui2Step(
 )
 
 private val Ui2Steps = listOf(
-    Ui2Step("01", "选曲", Color(0xFF9E2B3F)),
-    Ui2Step("02", "命令语法", Color(0xFF9A6212)),
-    Ui2Step("03", "声部", Color(0xFF0E5A66)),
-    Ui2Step("04", "布局占地", Color(0xFF274B8F)),
-    Ui2Step("05", "模拟器预览", Color(0xFF5B3A8E)),
-    Ui2Step("06", "导出与注入", Color(0xFF1E6B4A)),
-    Ui2Step("07", "批量注入", Color(0xFF0E4D4A)),
+    Ui2Step("01", "选曲", Color(0xFF4A3226)),
+    Ui2Step("02", "命令语法", Color(0xFF54402A)),
+    Ui2Step("03", "声部", Color(0xFF3E3428)),
+    Ui2Step("04", "布局占地", Color(0xFF46362B)),
+    Ui2Step("05", "模拟器预览", Color(0xFF503A2C)),
+    Ui2Step("06", "导出与注入", Color(0xFF5A3A28)),
+    Ui2Step("07", "批量注入", Color(0xFF423126)),
 )
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
@@ -2907,7 +2906,7 @@ internal fun Ui2WorkshopPanel(
                     "当前来源是存档里已有的歌：声部/布局/" +
                         "模拟器只对所选歌生效，这一步不参与" +
                         "生成。切回「所选歌」来源才会显示。",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = DuetTokens.Orange.copy(alpha = 0.9f),
                     fontSize = if (wide) 14.sp else 13.sp,
                 )
             } else when (index) {
@@ -3089,7 +3088,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "曲库为空：先导入一首 MIDI 再来工坊，" +
                                 "或切到「存档里已有的歌」来源。",
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = DuetTokens.Orange.copy(alpha = 0.9f),
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
                     } else {
@@ -3189,26 +3188,18 @@ internal fun Ui2WorkshopPanel(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                "全选",
+                            DuetTextButton(
+                                text = "全选",
                                 color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    setBatchIds(
+                            ) { setBatchIds(
                                         batchIds +
                                             filteredSongs
                                                 .map { it.id },
-                                    )
-                                }.padding(8.dp),
-                            )
-                            Text(
-                                "反选",
+                                    ) }
+                            DuetTextButton(
+                                text = "反选",
                                 color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    val ids = batchIds
+                            ) { val ids = batchIds
                                         .toMutableSet()
                                     filteredSongs.forEach {
                                         if (it.id in ids) {
@@ -3217,20 +3208,12 @@ internal fun Ui2WorkshopPanel(
                                             ids.add(it.id)
                                         }
                                     }
-                                    setBatchIds(ids)
-                                }.padding(8.dp),
-                            )
+                                    setBatchIds(ids) }
                             if (batchIds.isNotEmpty()) {
-                                Text(
-                                    "清空",
-                                    color = Color.White
-                                        .copy(alpha = 0.8f),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        setBatchIds(emptySet())
-                                    }.padding(8.dp),
-                                )
+                                DuetTextButton(
+                                text = "清空",
+                                color = Color.White,
+                            ) { setBatchIds(emptySet()) }
                             }
                         }
                         if (filteredSongs.isEmpty()) {
@@ -3286,37 +3269,17 @@ internal fun Ui2WorkshopPanel(
                                             verticalAlignment =
                                                 Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                if (item.id in batchIds) {
-                                                    "☑"
-                                                } else {
-                                                    "☐"
-                                                },
-                                                color = if (sel) {
-                                                    Color.Black
-                                                } else {
-                                                    Color.White
-                                                },
-                                                fontSize = 20.sp,
-                                                fontWeight =
-                                                    FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        setBatchIds(
+                                            DuetCheckToggle(
+                                checked = item.id in batchIds,
+                                description = "勾选" + displayTitle(item),
+                                onCheckedChange = { setBatchIds(
                                                             if (item.id in batchIds) {
                                                                 batchIds - item.id
                                                             } else {
                                                                 batchIds + item.id
                                                             },
-                                                        )
-                                                    }.padding(8.dp)
-                                                    .semantics {
-                                                        contentDescription =
-                                                            "勾选" +
-                                                                displayTitle(item) +
-                                                                "用于批量注入或批量结构导出"
-                                                    },
-                                            )
+                                                        ) },
+                            )
                                             Text(
                                                 displayTitle(item),
                                                 color = if (sel) {
@@ -3383,7 +3346,7 @@ internal fun Ui2WorkshopPanel(
                     val channels = parsed?.channels ?: emptyList()
                     if (channels.isEmpty()) {
                         Text("暂无声部",
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = DuetTokens.Orange.copy(alpha = 0.9f),
                             fontSize = if (wide) 14.sp else 13.sp)
                     }
                     // 声部块：标题行 + 音色横滑行，窄窗不挤；
@@ -3498,7 +3461,7 @@ internal fun Ui2WorkshopPanel(
                             } else {
                                 "选曲解析后自动估算占地"
                             },
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = DuetTokens.Orange.copy(alpha = 0.9f),
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
                     } else {
@@ -3678,7 +3641,7 @@ internal fun Ui2WorkshopPanel(
                                 "）；世界导出在出生点" +
                                 " 0,10,0 附近。"
                         },
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = DuetTokens.Orange.copy(alpha = 0.9f),
                         fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(4.dp))
@@ -3787,7 +3750,7 @@ internal fun Ui2WorkshopPanel(
                             "一次注入同一份存档副本。每首" +
                             "各自曲名、指令名和文件拆分；" +
                             "声部/移调按原曲，不带当前混音。",
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = DuetTokens.Orange.copy(alpha = 0.9f),
                         fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -3855,18 +3818,13 @@ internal fun Ui2WorkshopPanel(
                                             "每桶行数"
                                     },
                             )
-                            Text(
-                                "推荐",
+                            DuetTextButton(
+                                text = "推荐",
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    setBucketLineCap(
+                            ) { setBucketLineCap(
                                         McPlaysoundScan
                                             .RECOMMENDED_BUCKET_LINE_CAP,
-                                    )
-                                }.padding(8.dp),
-                            )
+                                    ) }
                         }
                         for (item in batchSongs()) {
                             val split = batchSplit(item)
@@ -3883,23 +3841,13 @@ internal fun Ui2WorkshopPanel(
                                     verticalAlignment =
                                         Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        "☑",
-                                        color = Color.White,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clickable {
-                                                setBatchIds(
+                                    DuetCheckToggle(
+                                checked = true,
+                                description = "取消勾选" + batchTitle(item),
+                                onCheckedChange = { setBatchIds(
                                                     batchIds - item.id,
-                                                )
-                                            }.padding(8.dp)
-                                            .semantics {
-                                                contentDescription =
-                                                    "取消勾选" +
-                                                        batchTitle(item)
-                                            },
-                                    )
+                                                ) },
+                            )
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             batchTitle(item),
@@ -4146,7 +4094,7 @@ internal fun Ui2WorkshopPanel(
                         enabled = !exporting && !archiveBusy,
                         shape = Ui2InnerShape,
                         color = if (sel) {
-                            Color(0xFF1E6B4A)
+                            Color(0xFF5A3A28)
                         } else {
                             Ui2.CardFill
                         },
@@ -4370,22 +4318,11 @@ internal fun Ui2WorkshopPanel(
                             if (previewActive) {
                                 // 热区扩到 44 高（原 padding 4 只有
                                 // 约 25dp），按压形变走库默认值
-                                Text(
-                                    "停止",
-                                    fontSize = 12.sp,
-                                    fontWeight =
-                                        FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .mochiPressDeform()
-                                        .clickable(role = Role.Button) {
-                                            CorePlayer
-                                                .stopGamePreview()
-                                        }
-                                        .padding(
-                                            horizontal = 8.dp,
-                                            vertical = 12.dp,
-                                        ),
-                                )
+                                DuetTextButton(
+                                text = "停止",
+                                color = Color.White,
+                            ) { CorePlayer
+                                                .stopGamePreview() }
                             }
                         }
                         Row(
@@ -4636,7 +4573,7 @@ internal fun Ui2WorkshopPanel(
                     .border(
                         if (heroReady) 1.5.dp else 0.dp,
                         if (heroReady) {
-                            Color.White.copy(alpha = 0.85f)
+                            DuetTokens.Orange.copy(alpha = 0.9f)
                         } else {
                             Color.Transparent
                         },
@@ -4648,7 +4585,7 @@ internal fun Ui2WorkshopPanel(
                 enabled = heroEnabled,
                 shape = Ui2CardShape,
                 color = if (heroReady) {
-                    Color(0xFF1E6B4A)
+                    Color(0xFF5A3A28)
                 } else {
                     Ui2.CardFill
                 },
@@ -4708,7 +4645,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             heroSub,
                             color = if (heroReady) {
-                                Color.White.copy(alpha = 0.85f)
+                                DuetTokens.Orange.copy(alpha = 0.9f)
                             } else {
                                 Win.TextDim
                             },
@@ -4719,16 +4656,11 @@ internal fun Ui2WorkshopPanel(
                     }
                     if (heroEnabled) {
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            "›",
-                            color = if (heroReady) {
-                                Color.White
-                            } else {
-                                Win.TextDim
-                            },
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        DuetTextButton(
+                                text = "›",
+                                color = Color.White,
+                            ) { songManageExpanded =
+                                !songManageExpanded }
                     }
                 }
             }
@@ -4736,11 +4668,18 @@ internal fun Ui2WorkshopPanel(
 
                     Spacer(Modifier.height(12.dp))
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            songManageExpanded =
-                                !songManageExpanded
+                    MochiSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = Ui2InnerShape,
+                        color = Color.Transparent,
+                        contentColor = Color.White,
+                        onClick = {
+                            songManageExpanded = !songManageExpanded
                         },
+                    ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(vertical = 8.dp),
                         verticalAlignment =
                             Alignment.CenterVertically,
                     ) {
@@ -4759,6 +4698,7 @@ internal fun Ui2WorkshopPanel(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
                     }
                     if (songManageExpanded) {
                     Spacer(Modifier.height(8.dp))
@@ -4972,20 +4912,10 @@ internal fun Ui2WorkshopPanel(
                                                 "每桶行数"
                                         },
                                 )
-                                Text(
-                                    "推荐",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight =
-                                        FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clickable {
-                                            setBucketLineCap(
+                                DuetTextButton(text = "推荐", color = Color.White) { setBucketLineCap(
                                                 McPlaysoundScan
                                                     .RECOMMENDED_BUCKET_LINE_CAP,
-                                            )
-                                        }.padding(8.dp),
-                                )
+                                            ) }
                             }
                             Text(
                                 split.warning
@@ -5768,7 +5698,7 @@ internal fun Ui2WorkshopPanel(
                         container = if (Win.isDark) {
                             Color.White
                         } else {
-                            Color(0xFF101418)
+                            Color(0xFF2D2520)
                         },
                         content = Win.OnAccent,
                         outline = Color.Transparent,
@@ -5777,7 +5707,7 @@ internal fun Ui2WorkshopPanel(
                         disabledContainer = if (Win.isDark) {
                             Color.White.copy(alpha = 0.38f)
                         } else {
-                            Color(0xFF101418).copy(alpha = 0.38f)
+                            Color(0xFF2D2520).copy(alpha = 0.38f)
                         },
                         disabledContent = Win.OnAccent
                             .copy(alpha = 0.38f),
@@ -5817,6 +5747,7 @@ internal fun Ui2WorkshopPanel(
                 val detail = expanded.takeIf {
                     it in Ui2Steps.indices
                 }
+                Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(railW).fillMaxHeight()
@@ -5903,12 +5834,22 @@ internal fun Ui2WorkshopPanel(
                         }
                     }
                 }
+                DuetMultiLines(
+                    modifier = Modifier.fillMaxSize(),
+                    seed = 2.1,
+                    progress = (detail ?: 0).toFloat() +
+                        if (Win.isDark) 0.45f else 0f,
+                    intensity = 0.38f,
+                )
+                }
             } else {
                 // 堆叠卡组：负间距层叠露出边缘/编号/标题，
                 // 点哪张展开哪张、可全部折叠（回归 Wallet）
+                val stackScroll = rememberScrollState()
+                Box(Modifier.fillMaxSize()) {
                 Column(
                     Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(stackScroll)
                         .padding(bottom = ShellTokens.PageMargin),
                     verticalArrangement =
                         Arrangement.spacedBy((-22).dp),
@@ -5929,6 +5870,22 @@ internal fun Ui2WorkshopPanel(
                         Ui2StatusLine(it, statusError)
                         Spacer(Modifier.height(10.dp))
                     }
+                }
+                // 多线条串联 01-07：展开/滚动/主题切换
+                // 同一 progress 弹簧跟随可中断，线到哪
+                // 编号亮哪（StepCard 展开态橙字加粗）
+                DuetMultiLines(
+                    modifier = Modifier.fillMaxSize(),
+                    seed = 2.1,
+                    progress = expanded.coerceAtLeast(0).toFloat() +
+                        if (stackScroll.maxValue > 0) {
+                            stackScroll.value.toFloat() /
+                                stackScroll.maxValue.toFloat()
+                        } else {
+                            0f
+                        } + if (Win.isDark) 0.45f else 0f,
+                    intensity = 0.42f,
+                )
                 }
             }
             }
@@ -5970,7 +5927,7 @@ private fun Ui2StepCard(
             .border(
                 if (selected) 1.5.dp else 0.dp,
                 if (selected) {
-                    Color.White.copy(alpha = 0.85f)
+                    DuetTokens.Orange.copy(alpha = 0.9f)
                 } else {
                     Color.Transparent
                 },
@@ -5980,17 +5937,7 @@ private fun Ui2StepCard(
         color = step.color,
         contentColor = Color.White,
     ) {
-        // 渐变+压暗罩只压背景不压内容：先画罩再画内容列
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.linearGradient(
-                    listOf(
-                        step.color,
-                        step.color.copy(alpha = 0.72f),
-                    ),
-                ),
-            ),
-        )
+        // 内容卡实色暖棕（Duet），只压一层轻罩保白字
         Box(Modifier.matchParentSize().background(Ui2.Scrim))
         Column(
             Modifier.padding(
@@ -6014,12 +5961,23 @@ private fun Ui2StepCard(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(step.number, color = Color(0xFFD97757),
-                    fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    step.number,
+                    color = if (expanded || selected) {
+                        DuetTokens.Orange
+                    } else {
+                        DuetTokens.Orange.copy(alpha = 0.72f)
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
                 Spacer(Modifier.width(8.dp))
-                Text(step.title, color = Color.White,
+                Text(
+                    step.title, color = Color.White,
                     fontSize = if (large) 20.sp else 18.sp,
-                    fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    fontWeight = FontWeight.ExtraBold, maxLines = 1,
+                    fontFamily = FontFamily.Serif,
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     summary,
@@ -6744,7 +6702,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
         Ui2ExportKind.FUNCTION_PACK -> Color(0xFF2E7D6B) to "函数"
         Ui2ExportKind.INJECT_FUNCTION -> Color(0xFF7D2E5A) to "注函"
         Ui2ExportKind.BATCH_INJECT_FUNCTION ->
-            Color(0xFF0E4D4A) to "批量"
+            Color(0xFF423126) to "批量"
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(modifier) {
