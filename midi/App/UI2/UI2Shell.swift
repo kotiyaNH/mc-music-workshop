@@ -586,6 +586,9 @@ struct UI2RootView: View {
     @State private var maximizedWindows: Set<UI2Tab> = []
     @State private var focusedWindow: UI2Tab = .workshop
     @State private var windowOffsets: [UI2Tab: CGSize] = [:]
+    /// 平板形态滞回：进 620/退 580，拖分屏临界
+    /// 不反复跨 600 重建整页丢页内状态
+    @State private var tabletForm: Bool?
     @State private var dragBases: [UI2Tab: CGSize] = [:]
 
     private let explore: () -> AnyView
@@ -642,10 +645,13 @@ struct UI2RootView: View {
     var body: some View {
         GeometryReader { geo in
             // 形态按设备+短边判：iPhone 横屏仍手机，
-            // iPad 窄分屏退单页，平板全屏多窗口无导航栏
+            // iPad 窄分屏退单页，平板全屏多窗口无导航栏；
+            // 滞回进 620/退 580 防临界抖动重建
+            let shortSide = min(geo.size.width,
+                                geo.size.height)
             let isTablet =
                 UIDevice.current.userInterfaceIdiom == .pad
-                && min(geo.size.width, geo.size.height) >= 600
+                && (tabletForm ?? shortSide >= 600)
             ZStack {
                 UI2Backdrop()
                 if isTablet {
@@ -662,6 +668,20 @@ struct UI2RootView: View {
                                     showStudio = true
                                 })
                         }
+                }
+            }
+            .onAppear {
+                if tabletForm == nil {
+                    tabletForm = shortSide >= 600
+                }
+            }
+            .onChange(of: geo.size) { _, size in
+                let short = min(size.width, size.height)
+                if tabletForm == true, short < 580 {
+                    tabletForm = false
+                } else if tabletForm == false,
+                          short >= 620 {
+                    tabletForm = true
                 }
             }
         }
