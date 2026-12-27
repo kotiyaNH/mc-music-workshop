@@ -54,6 +54,8 @@ struct UI2SearchSoundView: View {
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var segment = Segment.search
+    /// 顶栏实测内宽：窄分屏段宽反算防溢出
+    @State private var topBarWidth: CGFloat = 0
     @State private var query = ""
     /// 标题行缓存：position 发布重算 body 时只做
     /// query 过滤，不重算全库标题/编号。
@@ -172,7 +174,12 @@ struct UI2SearchSoundView: View {
                             (Segment.search, "曲库搜索"),
                             (Segment.soundFonts, "音色库")],
                         selection: $segment,
-                        segmentWidth: 92,
+                        // 窄宽反算：320 分屏段约 67，
+                        // 正常宽仍 92 不变
+                        segmentWidth: topBarWidth > 0
+                            ? min(92, max(52,
+                                (topBarWidth - 112 - 10) / 2))
+                            : 92,
                         fontSize: 15,
                         landscape: isLandscape)
                     Spacer(minLength: 0)
@@ -185,6 +192,15 @@ struct UI2SearchSoundView: View {
                 .frame(height: DesignTokens.scaled(
                     DesignTokens.barHeight,
                     landscape: isLandscape))
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            topBarWidth = geo.size.width
+                        }
+                        .onChange(of: geo.size.width) {
+                            _, w in topBarWidth = w
+                        }
+                })
                 if segment == .search {
                     searchField
                         .transition(.gradientBlurPop)

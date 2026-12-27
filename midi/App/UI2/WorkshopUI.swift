@@ -425,6 +425,8 @@ struct UI2WorkshopView: View {
     @AppStorage("ui2WorkshopExportSourceManualTrackID")
     private var exportSourceManualTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
+    /// 顶栏实测内宽：窄分屏段宽反算防溢出
+    @State private var topBarWidth: CGFloat = 0
     /// 开局方式（持久化上次选择作弹窗预选；
     /// 每次进流水线先弹卡确认，选后只显该组）
     @AppStorage("ui2PipelineMethod")
@@ -990,7 +992,12 @@ struct UI2WorkshopView: View {
             FloatingTopSegmented(
                 options: [(0, "流水线"), (1, "记录")],
                 selection: $tab,
-                segmentWidth: 100,
+                // 窄宽反算：320 分屏段约 75，
+                // 正常宽仍 100 不变
+                segmentWidth: topBarWidth > 0
+                    ? min(100, max(56,
+                        (topBarWidth - 112 - 10) / 2))
+                    : 100,
                 fontSize: 17,
                 landscape: isCompactHeight)
             Spacer(minLength: 0)
@@ -1004,6 +1011,13 @@ struct UI2WorkshopView: View {
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
             landscape: isCompactHeight))
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { topBarWidth = geo.size.width }
+                .onChange(of: geo.size.width) { _, w in
+                    topBarWidth = w
+                }
+        })
         .padding(.horizontal, DesignTokens.margin)
         .padding(.top, DesignTokens.topBarInset)
         .padding(.bottom, 8)

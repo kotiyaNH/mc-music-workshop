@@ -204,6 +204,8 @@ struct UI2ExploreView: View {
     /// 大卡随之放大；隐藏后顶部留小胶囊恢复
     /// （真机反馈：上面几个固定着没法隐藏）。
     @State private var chromeHidden = false
+    /// 顶栏实测内宽：窄分屏（320）段宽反算防溢出
+    @State private var topBarWidth: CGFloat = 0
     @StateObject private var trackActions =
         UI2TrackActionController()
     @State private var exportedNames: [String] = []
@@ -530,6 +532,13 @@ extension UI2ExploreView {
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
             landscape: isLandscape))
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { topBarWidth = geo.size.width }
+                .onChange(of: geo.size.width) { _, w in
+                    topBarWidth = w
+                }
+        })
     }
 
     /// 顶栏点按震动：命中即震（含点已选中段），
@@ -658,8 +667,17 @@ extension UI2ExploreView {
                     collectionBinding.wrappedValue = mode
                 }),
             height: chromeButtonSize,
-            segmentWidth: DesignTokens.scaled(
-                70, landscape: isLandscape) - 4,
+            // 窄宽反算段宽：内宽-双圆钮-段距内距
+            // 均分三段，402 标尺仍 66 不变，
+            // 320 分屏约 49 不再溢出挤圆钮
+            segmentWidth: {
+                let base = DesignTokens.scaled(
+                    70, landscape: isLandscape) - 4
+                guard topBarWidth > 0 else { return base }
+                let fit = (topBarWidth
+                    - chromeButtonSize * 2 - 12) / 3
+                return min(base, max(44, fit))
+            }(),
             fontSize: isLandscape ? 15 : 17,
             onReselect: { topBarHaptic() })
     }

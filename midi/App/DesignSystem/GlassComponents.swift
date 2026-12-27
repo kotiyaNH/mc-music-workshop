@@ -981,6 +981,9 @@ struct GlassSegmentedBar<T: Hashable>: View {
                             weight: selected
                                 ? .bold : .semibold))
                         .lineLimit(1)
+                        // 窄窗段宽被压时先缩字不截断
+                        .minimumScaleFactor(0.75)
+                        .allowsTightening(true)
                 } else if let image = option.systemImage {
                     Image(systemName: image)
                         .font(.system(
