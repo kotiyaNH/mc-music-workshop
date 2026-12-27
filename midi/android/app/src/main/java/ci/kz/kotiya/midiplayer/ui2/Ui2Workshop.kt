@@ -58,7 +58,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -3099,7 +3098,12 @@ internal fun Ui2WorkshopPanel(
                 ) { chooseMethod(method) },
             ),
         ) {
+            // 横屏装不下 7 行：列可滚，底部方式不被裁（夜审 P1，
+            // 与 iOS 同修）。
             Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement =
                     Arrangement.spacedBy(8.dp),
             ) {
@@ -6774,7 +6778,7 @@ private fun Ui2WsBlockGrid(
                             overflow = TextOverflow.Ellipsis)
                         Text(id.substringAfter(':'),
                             color = wsInk(0.75f),
-                            fontSize = 9.sp, maxLines = 1,
+                            fontSize = 11.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -6831,7 +6835,7 @@ private fun Ui2WsBackpackGrid(
                     ) {
                         Text("$index",
                             color = wsInk(0.75f),
-                            fontSize = 9.sp,
+                            fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.TopStart)
                                 .padding(start = 4.dp, top = 4.dp))
                         if (sel) {
@@ -7029,7 +7033,7 @@ private fun Ui2WsSoundGrid(selected: Sound, onSelect: (Sound) -> Unit) {
                     fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("MIDI ${s.base}",
                     color = wsInk(0.75f),
-                    fontSize = 9.sp, maxLines = 1)
+                    fontSize = 11.sp, maxLines = 1)
             }
         }
     }
@@ -7253,6 +7257,6 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             }
         }
         Text(ext, color = wsInk(0.8f),
-            fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }

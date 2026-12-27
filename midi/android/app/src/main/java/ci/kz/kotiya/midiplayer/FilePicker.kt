@@ -656,7 +656,7 @@ internal fun WinFilePickerDialog(
                 Column(Modifier.fillMaxSize()) {
                     // Windows 标题栏：打开 — 选择文件 + —/▢/✕
                     Row(
-                        Modifier.fillMaxWidth().height(42.dp)
+                        Modifier.fillMaxWidth().height(44.dp)
                             .background(winTitleBarBrush(focused = true))
                             .padding(start = 8.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -968,7 +968,7 @@ internal fun WinFilePickerDialog(
                             Column(Modifier.weight(1f).fillMaxHeight()) {
                                 // 列头（可点排序）
                                 Row(
-                                    Modifier.fillMaxWidth().height(40.dp)
+                                    Modifier.fillMaxWidth().height(44.dp)
                                         .background(Win.PanelHigh)
                                         .padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1419,7 +1419,7 @@ internal fun WinFilePickerDialog(
                         // 只显示（与设置开关行同惯用法），标签与
                         // 开关同热区；切换清已选/落盘逻辑不变。
                         Row(
-                            Modifier.heightIn(min = 40.dp)
+                            Modifier.heightIn(min = 44.dp)
                                 .clip(MochiRoundedRectangle(24.dp))
                                 .toggleable(
                                     value = showHidden,

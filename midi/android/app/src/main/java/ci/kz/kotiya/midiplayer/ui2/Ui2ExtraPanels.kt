@@ -4,7 +4,6 @@ import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -17,7 +16,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -90,7 +92,6 @@ import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
 import kotlin.math.abs
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
@@ -114,7 +115,6 @@ import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSurface
-import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
@@ -392,8 +392,17 @@ private fun TrackRowIconButton(
     } else {
         MochiButtonStyle.Tonal
     }
+    // 外层本身可点，44x48 热区名实相符（旧版只撑尺寸，
+    // 点内芯外空白无反应）；内芯点击子级消费不双触发。
     Box(
-        Modifier.size(width = 44.dp, height = 48.dp),
+        Modifier.size(width = 44.dp, height = 48.dp)
+            .clickable(
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                role = Role.Button,
+            ) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         MochiIconButton(
@@ -540,7 +549,10 @@ private fun TrackRow(
                 Modifier.combinedClickable(
                     onClick = { onPlay() },
                     onLongClick = { coverPickerOpen = true },
-                ),
+                ).semantics(mergeDescendants = true) {
+                    contentDescription =
+                        "播放，长按换封面"
+                },
             ) {
                 TrackCover(track, Modifier.size(metrics.cover))
             }

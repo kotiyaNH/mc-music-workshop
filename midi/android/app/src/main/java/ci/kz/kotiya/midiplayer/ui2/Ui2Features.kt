@@ -8,7 +8,6 @@ import android.media.AudioTrack
 import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,7 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,7 +22,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,7 +76,6 @@ import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.core2.CoreSmartList
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
-import ci.kz.kotiya.midiplayer.core2.coreFormatTime
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions

@@ -319,10 +319,10 @@ struct UI2SearchSoundView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        // 内距 16；高与顶栏胶囊同档 56（横48），
-        // 不再一大一小（27.8.19）
-        .padding(.horizontal, 14)
-        .frame(minHeight: isLandscape ? 38 : 42)
+        // 内距 16；紧凑高 44（横 40），不低于最小热区
+        // （旧注释写 56 与代码 42 不符，夜审对齐）
+        .padding(.horizontal, 16)
+        .frame(minHeight: isLandscape ? 40 : 44)
         .background(DesignTokens.canvas.opacity(0.65),
                     in: Capsule())
     }

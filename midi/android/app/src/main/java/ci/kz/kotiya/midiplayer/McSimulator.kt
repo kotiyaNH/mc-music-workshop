@@ -601,7 +601,7 @@ internal fun McSimulatorModule(
 /**
  * 模拟器小胶囊：倍速等选中型走 MochiChip（selected 语义
  * 真实），播放/停止/全屏等动作型走 MochiButton 小档
- * （高 32 保紧凑，原自绘约 31；primary 反色保留）。
+ * （高 44 达最小热区，旧 32 难按；primary 反色保留）。
  * 无防连点守卫：播放/停止/倍速连点与旧版一致。
  */
 @Composable
@@ -617,8 +617,8 @@ private fun SimPill(
             label = label,
             selected = selected,
             onClick = onClick,
-            modifier = Modifier.height(32.dp)
-                .widthIn(min = 32.dp)
+            modifier = Modifier.height(44.dp)
+                .widthIn(min = 44.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = label
                     stateDescription =
@@ -634,8 +634,8 @@ private fun SimPill(
     }
     MochiButton(
         onClick = onClick,
-        modifier = Modifier.height(32.dp)
-            .widthIn(min = 32.dp)
+        modifier = Modifier.height(44.dp)
+            .widthIn(min = 44.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
             },
@@ -656,7 +656,7 @@ private fun SimPill(
         contentPadding = PaddingValues(
             horizontal = 12.dp, vertical = 0.dp,
         ),
-        minHeight = 32.dp,
+        minHeight = 44.dp,
     ) {
         Text(
             label,

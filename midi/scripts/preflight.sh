@@ -783,9 +783,19 @@ grep -q "mochi-icons:0.7.0" midi/android/app/build.gradle.kts || bad "安卓缺m
 grep -rq "MochiContextMenu" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock未换MochiContextMenu"
 grep -q "MochiToastHost" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓未换MochiToastHost"
 grep -q "MochiLucideIcon" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓图标未换Lucide"
-# 裸 clickable 只许红绿灯一处（WindowFrame，22dp 中心距上限已注明）
-CLICKABLE_COUNT=$(grep -r "\.clickable" midi/android/app/src/main/java --include='*.kt' | grep -v combinedClickable | wc -l | tr -d ' ')
-[ "$CLICKABLE_COUNT" -le 2 ] || bad "安卓裸clickable残留 $CLICKABLE_COUNT 处"
+# 裸 clickable 只许：红绿灯（WindowFrame，22dp 中心距上限已注明）
+# + 热区外层承接四处（Ui2Chip/MochiActionChip/TrackRowIconButton/
+# TitleBarButton，indication=null+role，视觉仍 Mochi 内芯，见 6z 门）
+python3 - <<'PYEOF' || bad "安卓裸clickable残留(白名单外)"
+import glob,re,pathlib
+allow={"WindowFrame.kt","Ui2Glass.kt","MochiBridge.kt","Ui2ExtraPanels.kt","Ui2Theme.kt"}
+for f in glob.glob("midi/android/app/src/main/java/**/*.kt",recursive=True):
+    t=pathlib.Path(f).read_text()
+    for m in re.finditer(r"\.clickable\(",t):
+        assert pathlib.Path(f).name in allow,(f,"clickable白名单外")
+        assert "indication = null" in t[m.start():m.start()+400],(f,"clickable须indication=null")
+print("clickable白名单门通过")
+PYEOF
 # 多线条双端：三线/错峰/呼吸/减动效/不挡触摸
 for f in midi/App/DesignSystem/DuetLines.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt; do
   grep -q "trail" "$f" || bad "$f 缺错峰生长"
@@ -990,6 +1000,46 @@ assert cr('B44A24','F3EDE3')>=4.5 and cr('F0A583','33291F')>=4.5  # 橙字双态
 print("对比度AA模拟通过")
 PYEOF
 echo "对比度AA门通过"
+
+say "6z. 热区名实相符门 (2026-12-28夜审: 外层撑48不可点=点不动同类)"
+# 安卓: Ui2Chip/MochiActionChip/DuetCheckToggle/TrackRowIconButton/
+# TitleBarButton 外层 Box 必须本身 clickable/toggleable
+python3 - <<'PYEOF' || bad "热区外层可点门失败"
+import pathlib,re
+B="midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/"
+checks=[("ui2/Ui2Glass.kt","fun Ui2Chip",".clickable("),
+ ("ui2/MochiBridge.kt","fun MochiActionChip",".clickable("),
+ ("ui2/MochiBridge.kt","fun DuetCheckToggle",".toggleable("),
+ ("ui2/Ui2ExtraPanels.kt","TrackRowIconButton",".clickable("),
+ ("Ui2Theme.kt","fun TitleBarButton",".clickable(")]
+for fn,anchor,need in checks:
+    t=pathlib.Path(B+fn).read_text()
+    i=t.find(anchor); assert i>=0,(fn,anchor)
+    assert need in t[i:i+1800],(fn,anchor,need)
+# 小胶囊不许回 32 高
+for fn in ["McSimulator.kt","McSimulator3D.kt","MidiEditor.kt"]:
+    t=pathlib.Path(B+fn).read_text()
+    assert "height(32.dp)" not in t and "minHeight = 32.dp" not in t,fn
+# 重复 import 全仓清零
+import glob,collections
+for f in glob.glob("midi/android/**/*.kt",recursive=True):
+    imps=[l.strip() for l in open(f,errors="ignore") if l.startswith("import ")]
+    dup=[k for k,v in collections.Counter(imps).items() if v>1]
+    assert not dup,(f,dup)
+# 未用 import 清零（delegate/运算符隐式 import 豁免）
+skip={"getValue","setValue","plus","minus","times","div","contains",
+ "iterator","invoke","not","unaryMinus","unaryPlus","compareTo",
+ "rangeTo","rangeUntil","get","set","rem","inc","dec",
+ "plusAssign","minusAssign"}
+for f in glob.glob("midi/android/**/*.kt",recursive=True):
+    t=pathlib.Path(f).read_text()
+    for l in t.splitlines():
+        if l.startswith("import ") and " as " not in l:
+            name=l.strip().split(".")[-1]
+            assert name in skip or t.count(name)>1,(f,l)
+print("热区/胶囊/重复+未用import门通过")
+PYEOF
+echo "热区名实相符门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

@@ -4,7 +4,6 @@ import android.os.Environment
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -52,7 +50,7 @@ internal fun ColumnHeader(
     // 列头：MochiSurface 整块可点（按压高光+焦点环由库给），
     // 排序切换逻辑与旧 clickable 逐字一致。
     MochiSurface(
-        modifier = modifier.height(40.dp).semantics {
+        modifier = modifier.height(44.dp).semantics {
             contentDescription = label + "列，点按排序"
             stateDescription = when {
                 currentKey != key -> "未按此列排序"

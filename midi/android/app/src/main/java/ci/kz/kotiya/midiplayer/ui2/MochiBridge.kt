@@ -5,7 +5,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
@@ -15,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -190,8 +194,16 @@ internal fun MochiFilterSegmented(
 @Composable
 internal fun MochiActionChip(text: String, onClick: () -> Unit) {
     val guard = remember { Ui2ClickGuard(250L) }
+    // 外层本身可点，48 热区名实相符（旧版只撑尺寸）。
     Box(
-        Modifier.heightIn(min = 48.dp),
+        Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .clickable(
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                role = Role.Button,
+            ) { if (guard.tryAcquire()) onClick() },
         contentAlignment = Alignment.Center,
     ) {
         MochiChip(
@@ -236,8 +248,18 @@ internal fun DuetCheckToggle(
     description: String,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    // 外层 toggleable 承接 48 热区（旧版只撑尺寸，
+    // 点勾选框外空白无反应）；内芯点击子级消费不双触发。
     Box(
         Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .toggleable(
+                value = checked,
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                role = Role.Checkbox,
+            ) { onCheckedChange(it) }
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 stateDescription = if (checked) "已选中" else "未选中"

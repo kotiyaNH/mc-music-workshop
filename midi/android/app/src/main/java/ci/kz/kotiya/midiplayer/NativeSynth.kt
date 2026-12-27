@@ -1,31 +1,6 @@
 package ci.kz.kotiya.midiplayer
 
-import android.content.Context
-import android.content.Intent
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioTrack
-import android.net.Uri
-import android.os.Build
-import android.os.Process
-import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.io.File
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.Locale
-import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 // 模块化拆分：自 PlayerEngine.kt 纯搬移，入口与逻辑不变。
 
 /** TinySoundFont 的 JNI 桥，见 app/src/main/cpp/native_synth.cpp。 */

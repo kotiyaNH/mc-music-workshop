@@ -1886,6 +1886,9 @@ struct UI2WorkshopView: View {
     /// 开局选方式卡：每种实际方式一张可选行，
     /// 选后只显该方式卡片组。
     private var methodPickerCard: some View {
+        // 横屏高度装不下 7 行方式：整卡可滚，
+        // 否则底部方式被裁且点不到（夜审 P1）。
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             Text("选择什么方式？")
                 .font(DesignTokens.serifTitleFont(24))
@@ -1939,11 +1942,11 @@ struct UI2WorkshopView: View {
                 .accessibilityAddTraits(
                     item == method ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
         .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
+        .frame(maxWidth: .infinity,
                alignment: .topLeading)
+        }
         .background(DesignTokens.canvas)
         .presentationDetents([.large])
     }

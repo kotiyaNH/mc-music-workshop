@@ -894,15 +894,15 @@ private fun FpTickText(state: McFp3DState, totalTicks: Int) {
 
 /**
  * 第一人称小胶囊（点击型）：MochiButton 小档换芯
- * （高 32 保紧凑，原自绘约 31），玻璃底透画布保留。
+ * （高 44 达最小热区，旧 32 难按），玻璃底透画布保留。
  * 无防连点守卫：复位/播放/飞到此块连点与旧版一致。
  */
 @Composable
 private fun FpPill(label: String, onClick: () -> Unit) {
     MochiButton(
         onClick = onClick,
-        modifier = Modifier.height(32.dp)
-            .widthIn(min = 32.dp)
+        modifier = Modifier.height(44.dp)
+            .widthIn(min = 44.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
             },
@@ -917,7 +917,7 @@ private fun FpPill(label: String, onClick: () -> Unit) {
         contentPadding = PaddingValues(
             horizontal = 12.dp, vertical = 0.dp,
         ),
-        minHeight = 32.dp,
+        minHeight = 44.dp,
     ) {
         Text(
             label, color = Win.TextMain, fontSize = 12.sp,

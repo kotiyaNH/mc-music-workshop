@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -28,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +46,6 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSurface
-import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 // 从 MainActivity.kt 原样抽出（安卓集成 C）：WinPalette/WinDarkPalette/
@@ -281,21 +283,12 @@ internal object Win {
 
 
 
-/** 圆角五档标尺（26.4.0）：窗 24 / 卡 28 / 内 20 / 小 10 / 胶囊。
- *  新代码一律引用这里，旧散值逐步归档（12/15/16/18 已并入内/窗）。 */
+/** 圆角标尺与 ShellTokens 三档对齐（卡 28=CornerMedium、
+ *  内 16=CornerSmall；旧窗24/小10/胶囊及 Dp 常量零引用已删，
+ *  双体系散值夜审清理）。Mochi G2 连续曲率，正圆才 CircleShape。 */
 internal object WinRadius {
-    const val WindowDp = 24f
-    const val CardDp = 28f
-    const val InnerDp = 20f
-    const val SmallDp = 10f
-    // Mochi 规范：圆角矩形/胶囊统一 G2 连续曲率
-    // （MochiRoundedRectangle/MochiCapsule），不用
-    // 系统圆角；正圆才用 CircleShape。
-    val Window = MochiRoundedRectangle(24.dp)
     val Card = MochiRoundedRectangle(28.dp)
-    val Inner = MochiRoundedRectangle(20.dp)
-    val Small = MochiRoundedRectangle(10.dp)
-    val Capsule = MochiCapsule
+    val Inner = MochiRoundedRectangle(16.dp)
 }
 
 /** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
@@ -428,14 +421,23 @@ internal fun TitleBarButton(
     closeStyle: Boolean = false,
     onClick: () -> Unit,
 ) {
-    // 窗口按钮统一：热区 44x42（文件框标题栏高 42），三颗
+    // 窗口按钮统一：热区 44x44（文件框标题栏同步抬 44），三颗
     // 成簇不散开；内芯换 MochiIconButton（Tonal 纯色绘制，
     // 半透明底透出标题栏、按压放大/高光由库给），圆角 10
     // 与旧内芯一致，芯宽 30 同旧、芯高随库方形 30（旧 24，
     // 仍在 42 热区内不顶栏）。关闭钮红底/红字语义不变。
     val style = MochiButtonStyle.Tonal
+    // 外层本身可点，44x44 热区名实相符（旧版只撑 44x42
+    // 尺寸、内芯仅 30，点芯外空白无反应）；内芯子级消费。
     Box(
-        Modifier.width(44.dp).height(42.dp),
+        Modifier.width(44.dp).height(44.dp)
+            .clickable(
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                role = Role.Button,
+            ) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         MochiIconButton(

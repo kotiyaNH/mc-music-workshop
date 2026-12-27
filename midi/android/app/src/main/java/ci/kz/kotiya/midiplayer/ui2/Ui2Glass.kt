@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -261,10 +262,21 @@ internal fun Ui2Chip(
     onClick: () -> Unit,
 ) {
     val guard = remember { Ui2ClickGuard(250L) }
+    // 热区真 48：外层 Box 本身可点（旧版只撑尺寸不可点，
+    // 点 chip 上下空白无反应=点不动同类）；内芯点击被子级
+    // 消费、守卫防双触发。
     Box(
         modifier
             .heightIn(min = ShellTokens.TouchTarget)
             .widthIn(min = ShellTokens.TouchTarget)
+            .clickable(
+                interactionSource = remember {
+                    MutableInteractionSource()
+                },
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+            ) { if (guard.tryAcquire()) onClick() }
             .semantics(mergeDescendants = true) {
                 contentDescription = text
                 stateDescription = when {

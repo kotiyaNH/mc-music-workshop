@@ -2497,8 +2497,8 @@ private fun EditorChip(
     }
     MochiButton(
         onClick = onClick,
-        modifier = Modifier.height(32.dp)
-            .widthIn(min = 32.dp)
+        modifier = Modifier.height(44.dp)
+            .widthIn(min = 44.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (!enabled) stateDescription = "已禁用"
@@ -2519,7 +2519,7 @@ private fun EditorChip(
         contentPadding = PaddingValues(
             horizontal = 10.dp, vertical = 0.dp,
         ),
-        minHeight = 32.dp,
+        minHeight = 44.dp,
     ) {
         Text(
             label,

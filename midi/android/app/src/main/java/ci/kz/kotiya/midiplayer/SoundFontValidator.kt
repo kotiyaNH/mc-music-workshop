@@ -1,25 +1,7 @@
 package ci.kz.kotiya.midiplayer
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.io.File
-import java.io.IOException
 import java.io.RandomAccessFile
-import java.net.ConnectException
-import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
-import java.net.URL
-import java.net.UnknownHostException
-import java.security.MessageDigest
 import java.util.Locale
 // 模块化拆分：自 SoundFonts.kt 纯搬移，入口与逻辑不变。
 

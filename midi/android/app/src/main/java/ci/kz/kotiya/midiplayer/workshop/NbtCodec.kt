@@ -1,15 +1,6 @@
 package ci.kz.kotiya.midiplayer.workshop
 
-import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
-import kotlin.math.min
-import kotlin.math.round
-import kotlin.math.sqrt
 // 模块化拆分：自 MusicExporter.kt 纯搬移，入口与逻辑不变。
 
 /** 极简小端 NBT 读取（回读校验用）。 */

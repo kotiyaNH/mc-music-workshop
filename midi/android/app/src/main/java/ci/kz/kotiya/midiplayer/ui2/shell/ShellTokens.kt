@@ -29,12 +29,8 @@ object ShellTokens {
         } else {
             Color.Black.copy(alpha = 0.62f)
         }
-    val TextDisabled: Color
-        get() = if (Win.isDark) {
-            Color.White.copy(alpha = 0.38f)
-        } else {
-            Color.Black.copy(alpha = 0.38f)
-        }
+    // TextDisabled 死 token 已删（零引用、alpha 0.38 对比度
+    // 不达标，与 Win.TextDisabled 同名双源易误用重蹈黑配黑）。
 
     /** 窗口背景模糊强度（%），用户定版 25。 */
     const val WindowBlurPercent = 25f
