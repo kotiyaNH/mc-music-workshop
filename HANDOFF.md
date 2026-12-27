@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.22 自定义指令名（build120/vc86，本地未推送）
+- 工坊曲名字段下新增自定义指令名字段（双端、所选歌+存档来源）：默认随曲名自动填净化名，不改保持内容哈希防同名双跑；用户改后合法名原样作 /function 名（不加哈希），函数文件/tick/stop、行为包文件名、注入双写注册、完成卡/回执全部随报告 functionName 跟随。活动栏歌名自定义保留，两字段互不影响。
+- 校验双端同口径：小写字母开头、仅小写字母/数字/_/-、≤41、禁空格中文大写、禁 _tick/_stop/_sched/_b数字/6位哈希结尾；字段下红字提示且导出/注入拦截，核心生成层再验抛错不交坏包。
+- 自查10轮：1校验模拟9例全对 2iOS字段/会话/options链grep 3iOS生成exactBase/注入双写base链 4iOS存档来源预览快照含custom 5安卓字段/来源键map 6安卓预览key含指令名 7安卓生成/注入custom透传 8文件名/完成卡跟随grep 9版本27.8.22/120/vc86+预览读回 10preflight quick+diff压仓不入。未验双端编译真机。
+
 ## 2026-12-27 · v27.8.21 黑滑块+液态动效（build119/vc85，本地未推送）
 - 选中灰改黑：barSelectedFill 深浅纯黑+白字21:1（旧#66666B真机嫌灰），内容区分段 liquidSelectionSlider 渐变改#2A2A2E→纯黑、选中字改白；安卓 Dock 三处选中同步纯黑，Ui2Theme 深#333/浅#DEDEE4选中同步纯黑白字（Mochi分段经primaryContainer/onPrimaryContainer同源受益）。
 - 动效无感根因：滑块 snappy0.28/0.25太利落、按压等比缩0.96太小。新增 UI2Motion.sliderCurve 弹簧response0.42阻尼0.68过冲滑动、pressCurve response0.24阻尼0.55；LiquidPressButtonStyle 按下横拉x1.04纵压y0.92液滴形变松开过冲弹回（顶/底栏+内容分段），全局 PressScale 0.96→0.92同pressCurve；安卓 Dock 按压0.92 tween110→0.88弹簧阻尼0.55过冲。减弱动态/优雅动画关仍瞬时闸门不变，命中帧不变（scaleEffect不改布局）。

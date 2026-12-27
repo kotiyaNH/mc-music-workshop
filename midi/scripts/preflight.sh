@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.21}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-119}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-85}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.22}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-120}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-86}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -572,6 +572,10 @@ grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/mid
 grep -rq "selectedBg = Color.Black" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中纯黑同源丢失(27.8.21)"
 grep -rq "sliderCurve" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块液态弹簧丢失(27.8.21)"
 grep -rq "LiquidPressButtonStyle" midi/App/DesignSystem/GlassComponents.swift || bad "液态按压形变丢失(27.8.21)"
+grep -rq "customCommandNameError" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS自定义指令校验丢失(27.8.22)"
+grep -rq "customCommandNameError" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓自定义指令校验丢失(27.8.22)"
+grep -rq "自定义指令名（/function" midi/App/UI2/WorkshopUI.swift || bad "iOS自定义指令字段丢失(27.8.22)"
+grep -rq "自定义指令名（/function" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓自定义指令字段丢失(27.8.22)"
 # 命名参数缺逗号门（#98 Ui2CoverPicker shape 未解析：modifier 链后漏逗号，
 # 编译器把 shape= 当未解析引用；同批共 9 处。扫 modifier 链/命名参数后
 # 直接跟 shape/color/contentColor/enabled 等命名参数且上一行无逗号）

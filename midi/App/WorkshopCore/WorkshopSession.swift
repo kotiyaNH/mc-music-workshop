@@ -116,7 +116,28 @@ final class WCWorkshopSession: ObservableObject {
         didSet { refreshDerived() }
     }
     @Published var title: String = "" {
-        didSet { refreshDerived() }
+        didSet {
+            if !commandNameEdited {
+                commandName = WCMcFolder.functionName(
+                    outputName: title.isEmpty
+                        ? (song?.title ?? "") : title)
+            }
+            refreshDerived()
+        }
+    }
+    /// 自定义指令名：默认随曲名自动填净化名；
+    /// 用户改过后原样用作 /function 名（不加哈希）。
+    @Published var commandName: String = ""
+    private(set) var commandNameEdited = false
+    var commandNameError: String? {
+        commandNameEdited
+            ? WCMcFolder.customCommandNameError(commandName)
+            : nil
+    }
+    func setCommandName(_ value: String) {
+        commandName = value
+        commandNameEdited = true
+        confirmedWarningKey = nil
     }
     @Published var structureName: String = "mystructure:音乐" {
         didSet { refreshDerived() }
@@ -176,7 +197,10 @@ final class WCWorkshopSession: ObservableObject {
         preMixerSnapshot = nil
         lastReceipt = nil
         confirmedWarningKey = nil
+        commandNameEdited = false
         title = newSong?.title ?? ""
+        commandName = WCMcFolder.functionName(
+            outputName: title)
         isSelecting = false
         song = newSong
         setStatus(nil)
@@ -211,6 +235,7 @@ final class WCWorkshopSession: ObservableObject {
     func options(for kind: WCExportKind) -> WCOptions {
         WCOptions(
             title: title.isEmpty ? (song?.title ?? "音乐") : title,
+            commandName: commandNameEdited ? commandName : "",
             structureName: structureName.isEmpty
                 ? "mystructure:音乐" : structureName,
             layout: layout, side: side, autoSide: autoSide,
@@ -324,6 +349,9 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         if isExporting { return }
+        if kind.isFunctionKind, let commandNameError {
+            setStatus(commandNameError, .error); return
+        }
         if interceptSyntaxWarning(kind: kind) { return }
         guard let estimate else {
             setStatus("正在估算命令数，等估算完成再导出。", .warning)
@@ -342,10 +370,13 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         let opt = options(for: kind)
-        let fileName = kind.fileName(
-            base: WCEngine.sanitizeFileBase(opt.title,
-                                            fallback: "音乐"),
-            syntax: opt.syntax)
+        let fileName = kind == .functionPack
+            && !opt.commandName.isEmpty
+            ? opt.commandName + ".mcpack"
+            : kind.fileName(
+                base: WCEngine.sanitizeFileBase(
+                    opt.title, fallback: "音乐"),
+                syntax: opt.syntax)
         runExport { token, progress in
             try WCExporter.exportToFile(
                 kind: kind, song: song, opt: opt,
@@ -365,6 +396,9 @@ final class WCWorkshopSession: ObservableObject {
             return
         }
         if isExporting { return }
+        if kind.isFunctionKind, let commandNameError {
+            setStatus(commandNameError, .error); return
+        }
         if interceptSyntaxWarning(kind: kind) { return }
         // 与 export 同守卫：旧版注入不查估算，超 150k/体积
         // 也直冲注入器先建全量命令串才拦截，内存峰值正是

@@ -92,8 +92,14 @@ enum WCExporter {
         // 曲名口径：用户改名（opt.title）优先，未改名
         // 用原曲名；函数名与活动栏同源，不再对不上。
         let title = opt.title.isEmpty ? song.title : opt.title
-        let sanitized = WCMcFolder.functionName(
-            outputName: title)
+        if !opt.commandName.isEmpty,
+           let error = WCMcFolder.customCommandNameError(
+               opt.commandName) {
+            throw WCError(error)
+        }
+        let sanitized = opt.commandName.isEmpty
+            ? WCMcFolder.functionName(outputName: title)
+            : opt.commandName
         // 24/tick 密度限幅摊开不删音（主音钉原
         // tick、伴奏顺延，不级联漂移），duration
         // 取 max(摊开后最后音, 原曲时长) 不截尾。
@@ -145,8 +151,10 @@ enum WCExporter {
         for (tick, command) in zip(spread, sorted) {
             signature += "\(tick)|\(command.command);"
         }
-        let base = WCMcFolder.contentBase(
-            sanitized: sanitized, signature: signature)
+        let base = opt.commandName.isEmpty
+            ? WCMcFolder.contentBase(
+                sanitized: sanitized, signature: signature)
+            : sanitized
         if droppedZeroVolume > 0 {
             warnings.append("丢弃音量归零 "
                 + "\(droppedZeroVolume) 音（不发声）。")

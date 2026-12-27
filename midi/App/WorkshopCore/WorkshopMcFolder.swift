@@ -1876,6 +1876,43 @@ enum WCMcFolder {
         sanitizeOutputName(outputName, fallback: "playsound")
     }
 
+    /// 自定义指令名校验：合法才原样用作函数名，
+    /// 不净化不加哈希。空格/中文/大写进游戏必报
+    /// 找不到函数，必须拦下提示用户改。
+    static func customCommandNameError(
+        _ raw: String
+    ) -> String? {
+        let name = raw.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if name.isEmpty { return "指令名不能为空" }
+        if name.count > 41 {
+            return "指令名最长 41 个字符"
+        }
+        guard let first = name.unicodeScalars.first,
+              (97...122).contains(first.value) else {
+            return "指令名须小写字母开头，不能空格/中文/大写/数字开头"
+        }
+        guard name.unicodeScalars.allSatisfy({
+            (97...122).contains($0.value)
+                || (48...57).contains($0.value)
+                || $0 == "_" || $0 == "-"
+        }) else {
+            return "指令名只能小写字母、数字、下划线、连字符，不能空格/中文/大写"
+        }
+        if name.hasSuffix("_") || name.hasSuffix("-")
+            || name == "tick"
+            || name.hasSuffix("_tick")
+            || name.hasSuffix("_stop")
+            || name.hasSuffix("_sched")
+            || name.range(of: "_b[0-9]+$",
+                          options: .regularExpression) != nil
+            || name.range(of: "_[0-9a-f]{6}$",
+                          options: .regularExpression) != nil {
+            return "指令名不能以 _、-、_tick、_stop、_sched 或 _b数字结尾"
+        }
+        return nil
+    }
+
     /// 实际函数名 = 净化名 + 内容短哈希：
     /// 同名不同曲/同曲改版/不同语法在同一世界
     /// 不再同名跨包并存（两份 tick.json 同名
@@ -2209,12 +2246,20 @@ enum WCMcFolder {
     /// 与实际生成一致，UI 显示与回执共用。
     static func generationReport(
         result: WCMcScanResult, outputName: String,
-        syntax: WCCommandSyntax
+        syntax: WCCommandSyntax,
+        customCommandName: String? = nil
     ) throws -> WCMcGenerationReport {
-        try selectGeneration(
+        if let customCommandName,
+           let error = customCommandNameError(
+               customCommandName) {
+            throw WCError(error)
+        }
+        return try selectGeneration(
             result: result,
-            base: functionName(outputName: outputName),
-            syntax: syntax).report
+            base: customCommandName
+                ?? functionName(outputName: outputName),
+            syntax: syntax,
+            exactBase: customCommandName != nil).report
     }
 
     /// 声音名严格校验：只认小写 ASCII
@@ -2393,7 +2438,8 @@ enum WCMcFolder {
     /// 进报告。返回实际生成事件（已摊开）与报告。
     private static func selectGeneration(
         result: WCMcScanResult, base: String,
-        syntax: WCCommandSyntax
+        syntax: WCCommandSyntax,
+        exactBase: Bool = false
     ) throws -> (events: [WCMcPlaysoundEvent],
                  report: WCMcGenerationReport) {
         struct Group {
@@ -2817,7 +2863,7 @@ enum WCMcFolder {
                 + formatCommandNumber(event.pitch ?? 1)
                 + ";"
         }
-        let actualBase = contentBase(
+        let actualBase = exactBase ? base : contentBase(
             sanitized: base, signature: signature)
         let report = WCMcGenerationReport(
             generatedNoteCount: included.count,
@@ -3228,12 +3274,20 @@ enum WCMcFolder {
     static func makeExportFilesWithReport(
         result: WCMcScanResult, outputName: String,
         displayName: String? = nil,
-        syntax: WCCommandSyntax
+        syntax: WCCommandSyntax,
+        customCommandName: String? = nil
     ) throws -> (files: [(fileName: String, data: Data)],
                  report: WCMcGenerationReport) {
-        let sanitized = functionName(outputName: outputName)
+        if let customCommandName,
+           let error = customCommandNameError(
+               customCommandName) {
+            throw WCError(error)
+        }
+        let sanitized = customCommandName
+            ?? functionName(outputName: outputName)
         let selection = try selectGeneration(
-            result: result, base: sanitized, syntax: syntax)
+            result: result, base: sanitized, syntax: syntax,
+            exactBase: customCommandName != nil)
         var report = selection.report
         // 实际函数名以报告为准（净化名+内容哈希）
         let base = report.functionName
@@ -3360,11 +3414,13 @@ enum WCMcFolder {
     static func makeExportFiles(
         result: WCMcScanResult, outputName: String,
         displayName: String? = nil,
-        syntax: WCCommandSyntax
+        syntax: WCCommandSyntax,
+        customCommandName: String? = nil
     ) throws -> [(fileName: String, data: Data)] {
         try makeExportFilesWithReport(
             result: result, outputName: outputName,
-            displayName: displayName, syntax: syntax).files
+            displayName: displayName, syntax: syntax,
+            customCommandName: customCommandName).files
     }
 
     // MARK: 函数包自检（生成/注入回读共用）

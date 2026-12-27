@@ -59,7 +59,19 @@ final class WCMcFolderStore: ObservableObject {
     var generationPreviewIsCurrent: Bool {
         generationPreview != nil
             && generationPreviewOutputName == outputName
+            && generationPreviewCustomName == customCommandName
             && generationPreviewSyntax == currentSyntax
+    }
+    /// 手改且合法的输出名原样作指令名；自动名走哈希。
+    var customCommandName: String? {
+        outputNameEdited
+            && WCMcFolder.customCommandNameError(
+                outputName) == nil ? outputName : nil
+    }
+    var customCommandNameError: String? {
+        outputNameEdited
+            ? WCMcFolder.customCommandNameError(outputName)
+            : nil
     }
     /// 完成卡（存档来源）：生成时快照，字段后改
     /// 只标过期；分享按钮重开同一批文件。
@@ -97,6 +109,7 @@ final class WCMcFolderStore: ObservableObject {
     private var songNameSaveID: String?
     private var autoOutputName: String?
     private var outputNameEdited = false
+    private var generationPreviewCustomName: String?
 
     /// 用户编辑导入曲名时调用（自动预填不算）。
     func markSongDisplayNameEdited() {
@@ -128,12 +141,14 @@ final class WCMcFolderStore: ObservableObject {
             return
         }
         let name = outputName
+        let custom = customCommandName
         let syntax = currentSyntax
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try WCMcFolder.generationReport(
                     result: scanResult, outputName: name,
-                    syntax: syntax)
+                    syntax: syntax,
+                    customCommandName: custom)
             }
             await MainActor.run { [weak self] in
                 guard let self,
@@ -144,6 +159,7 @@ final class WCMcFolderStore: ObservableObject {
                     self.generationPreview = report
                     self.generationPreviewError = nil
                     self.generationPreviewOutputName = name
+                    self.generationPreviewCustomName = custom
                     self.generationPreviewSyntax = syntax
                 case .failure(let error):
                     self.generationPreview = nil
@@ -395,7 +411,12 @@ final class WCMcFolderStore: ObservableObject {
         guard let save = selectedSave,
               let scanResult else { return }
         guard let gen = beginOperation() else { return }
+        if let customCommandNameError {
+            setStatus(customCommandNameError, error: true)
+            return
+        }
         let name = outputName
+        let custom = customCommandName
         let disp = activityBarTitle(outputName: name)
         let syntax = currentSyntax
         let ext = (archiveName?.lowercased()
@@ -408,7 +429,8 @@ final class WCMcFolderStore: ObservableObject {
                 let (files, report) = try WCMcFolder
                     .makeExportFilesWithReport(
                         result: scanResult, outputName: name,
-                        displayName: disp, syntax: syntax)
+                        displayName: disp, syntax: syntax,
+                        customCommandName: custom)
                 guard report.syntax == syntax else {
                     throw WCError("生成语法口径不一致，"
                         + "已取消注入。")
@@ -711,8 +733,8 @@ final class WCMcFolderStore: ObservableObject {
                             + "播放；不用再启用行为包。",
                         title: disp,
                         customCommandName:
-                            mcWorkshopFunctionName(
-                                outputName: name),
+                            WCMcFolder.sanitizedStem(
+                                ofBase: fn),
                         durationTicks: parts.count > 2
                             ? Int(parts[2]) : nil,
                         functionName: fn,
@@ -893,7 +915,12 @@ final class WCMcFolderStore: ObservableObject {
     func generateAndShare() {
         guard let scanResult else { return }
         guard let gen = beginOperation() else { return }
+        if let customCommandNameError {
+            setStatus(customCommandNameError, error: true)
+            return
+        }
         let name = outputName
+        let custom = customCommandName
         let disp = activityBarTitle(outputName: name)
         let syntax = currentSyntax
         Task.detached(priority: .userInitiated) {
@@ -901,7 +928,8 @@ final class WCMcFolderStore: ObservableObject {
                 let (files, report) = try WCMcFolder
                     .makeExportFilesWithReport(
                         result: scanResult, outputName: name,
-                        displayName: disp, syntax: syntax)
+                        displayName: disp, syntax: syntax,
+                        customCommandName: custom)
                 let dir = FileManager.default.temporaryDirectory
                     .appendingPathComponent(
                         "McFolderExports", isDirectory: true)
@@ -1031,8 +1059,8 @@ final class WCMcFolderStore: ObservableObject {
                                 + "世界里播放。",
                             title: disp,
                             customCommandName:
-                                mcWorkshopFunctionName(
-                                    outputName: name),
+                                WCMcFolder.sanitizedStem(
+                                    ofBase: triple.3),
                             durationTicks: triple.4,
                             functionName: triple.3,
                             fileName: packURL?
@@ -1648,6 +1676,7 @@ struct WCMcFolderSection: View {
             : sanitized
         let playCommand = "/function \(base)"
         let ready = store.scanResult != nil && !store.isBusy
+            && store.customCommandNameError == nil
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("曲名（活动栏显示，已自动填好可改）")
@@ -1704,9 +1733,12 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                Text(previewCurrent
-                     ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
-                     : "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。")
+                Text(store.customCommandNameError
+                     ?? (store.customCommandName != nil
+                        ? "将原样生成 /function \(store.outputName)，文件名 \(store.outputName).mcpack。"
+                        : previewCurrent
+                        ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
+                        : "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.65))
                     .multilineTextAlignment(.leading)

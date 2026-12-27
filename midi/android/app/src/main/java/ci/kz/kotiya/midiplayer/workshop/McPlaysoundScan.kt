@@ -1871,6 +1871,32 @@ object McPlaysoundScan {
         return cleaned
     }
 
+    /** 自定义指令名校验（同 iOS）：合法原样用。 */
+    fun customCommandNameError(raw: String): String? {
+        val name = raw.trim()
+        if (name.isEmpty()) return "指令名不能为空"
+        if (name.length > 41) return "指令名最长 41 个字符"
+        if (name.first() !in 'a'..'z') {
+            return "指令名须小写字母开头，不能空格/中文/大写/数字开头"
+        }
+        if (!name.all {
+                it in 'a'..'z' || it in '0'..'9' ||
+                    it == '_' || it == '-'
+            }) {
+            return "指令名只能小写字母、数字、下划线、连字符，不能空格/中文/大写"
+        }
+        if (name.endsWith("_") || name.endsWith("-") ||
+            name == "tick" || name.endsWith("_tick") ||
+            name.endsWith("_stop") ||
+            name.endsWith("_sched") ||
+            Regex("_b[0-9]+$").containsMatchIn(name) ||
+            Regex("_[0-9a-f]{6}$").containsMatchIn(name)
+        ) {
+            return "指令名不能以 _、-、_tick、_stop、_sched、_b数字或6位哈希结尾"
+        }
+        return null
+    }
+
     fun shortHash(text: String): String {
         var hash = 0x811c9dc5.toInt()
         for (byte in text.toByteArray(Charsets.UTF_8)) {
@@ -2346,8 +2372,10 @@ object McPlaysoundScan {
         outputName: String,
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         displayName: String? = null,
+        customCommandName: String? = null,
     ): List<ExportFile> = makeExportFilesWithReceipt(
         result, outputName, syntax, displayName,
+        customCommandName,
     ).first
 
     /**
@@ -2360,7 +2388,14 @@ object McPlaysoundScan {
         result: ScanResult,
         outputName: String,
         syntax: CommandSyntax = CommandSyntax.NETEASE,
+        customCommandName: String? = null,
     ): String {
+        customCommandName?.let {
+            require(customCommandNameError(it) == null) {
+                customCommandNameError(it)!!
+            }
+            return it
+        }
         val sanitized = sanitizeOutputName(
             outputName, "playsound",
         )
@@ -2407,10 +2442,15 @@ object McPlaysoundScan {
         outputName: String,
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         displayName: String? = null,
+        customCommandName: String? = null,
     ): Pair<List<ExportFile>, GenerationReceipt> {
-        val sanitized = sanitizeOutputName(
-            outputName, "playsound",
-        )
+        customCommandName?.let {
+            require(customCommandNameError(it) == null) {
+                customCommandNameError(it)!!
+            }
+        }
+        val sanitized = customCommandName
+            ?: sanitizeOutputName(outputName, "playsound")
         // 压扁拦截（同 iOS）：无时钟节拍生成只会
         // 把整曲压成几秒齐响，拒绝并指明正路。
         require(result.flattenedIncludedCount == 0) {
@@ -2451,7 +2491,8 @@ object McPlaysoundScan {
                     .append(fmtPitchNum(note.pitch)).append(";")
             }
         }
-        val base = contentBase(sanitized, signature)
+        val base = customCommandName
+            ?: contentBase(sanitized, signature)
         val title = listOfNotNull(
             result.detectedTitle, displayName, result.title,
         ).firstOrNull { it.isNotBlank() }
@@ -3107,6 +3148,7 @@ object McPlaysoundScan {
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         syntaxAutoDetect: Boolean = false,
         displayName: String? = null,
+        customCommandName: String? = null,
     ): InjectFunctionResult {
         var registration: String? = null
         var neteaseRegistration: String? = null
@@ -3262,6 +3304,7 @@ object McPlaysoundScan {
         }
         val (packFiles, receipt) = makeExportFilesWithReceipt(
             result, outputName, effectiveSyntax, displayName,
+            customCommandName,
         )
         val inner = readZipEntries(packFiles[0].bytes)
         val patchedLevelDat =

@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 /// （见 UI2WorkshopView.focusedField）。
 enum UI2WorkshopField: Hashable {
     // heroTitle 是顶部面板曲名框焦点（曲名只此一处）
-    case title, heroTitle, structureName, outputName
+    case title, heroTitle, structureName, outputName, commandName
 }
 
 /// CoreParsedMIDI -> WCSong：gameTick = 5 + round(秒*20)，
@@ -1317,18 +1317,31 @@ struct UI2WorkshopView: View {
                     focus: .heroTitle)
                     .disabled(session.isExporting)
                     .opacity(session.isExporting ? 0.5 : 1)
-                Text("自定义指令名随曲名走：/function "
-                     + mcWorkshopFunctionName(
-                        outputName: effectiveExportTitle)
-                     + "（改曲名立刻变；实际带内容哈希，"
-                     + "以完成卡为准）"
-                     + (session.estimate.map {
-                        " · 将生成 \($0.functionEvents.formatted()) 音"
-                            + " · 时长 \(WCMcFolder.mmss($0.functionDurationTicks))"
-                     } ?? ""))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.leading)
+                workshopField(
+                    label: "自定义指令名（/function 后面填这个）",
+                    placeholder: mcWorkshopFunctionName(
+                        outputName: effectiveExportTitle),
+                    text: Binding(
+                        get: { session.commandName },
+                        set: { session.setCommandName($0) }),
+                    hint: session.commandNameError
+                        ?? (session.commandNameEdited
+                            ? "将原样生成 /function "
+                                + session.commandName
+                                + "，文件名 "
+                                + session.commandName
+                                + ".mcpack"
+                            : "已自动填好；不改则带内容哈希防同名，改了原样用你的名字"),
+                    isError: session.commandNameError != nil,
+                    focus: .commandName)
+                    .disabled(session.isExporting)
+                    .opacity(session.isExporting ? 0.5 : 1)
+                if let estimate = session.estimate {
+                    Text("将生成 \(estimate.functionEvents.formatted()) 音"
+                         + " · 时长 \(WCMcFolder.mmss(estimate.functionDurationTicks))")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
             }
             if session.isExporting {
                 ProgressView(value: session.exportProgress)
@@ -1415,6 +1428,9 @@ struct UI2WorkshopView: View {
             doneCardView(
                 card,
                 stale: effectiveExportTitle != card.title
+                    || (session.commandNameEdited
+                        && session.commandName
+                            != card.functionName)
                     || (card.functionName != nil
                         && session.commandStyle != .follow
                         && session.commandStyle.resolve(
@@ -3244,6 +3260,10 @@ struct UI2WorkshopView: View {
     }
 
     private func startExport(_ kind: WCExportKind) {
+        if kind.isFunctionKind,
+           let error = session.commandNameError {
+            session.setStatus(error, .error); return
+        }
         if session.applyMixer, sameTrackAsPlaying,
            player.isPreparing {
             session.setStatus(
@@ -3277,7 +3297,11 @@ struct UI2WorkshopView: View {
         session.export(
             kind: kind,
             destination: exportDestination(
-                fileName: kind.fileName(base: base, syntax: syntax)))
+                fileName: kind == .functionPack
+                    && session.commandNameEdited
+                    ? session.commandName + ".mcpack"
+                    : kind.fileName(
+                        base: base, syntax: syntax)))
     }
 
     /// 混音台警告拦截：第一次点展示警告，同 kind+同设置
@@ -3492,7 +3516,10 @@ struct UI2WorkshopView: View {
             inGameText: inGame,
             title: title,
             customCommandName: receipt.kind.isFunctionKind
-                ? mcWorkshopFunctionName(outputName: title)
+                ? (functionName.map {
+                    WCMcFolder.sanitizedStem(ofBase: $0)
+                  } ?? mcWorkshopFunctionName(
+                    outputName: title))
                 : nil,
             durationTicks: pendingCardDurationTicks,
             functionName: functionName,

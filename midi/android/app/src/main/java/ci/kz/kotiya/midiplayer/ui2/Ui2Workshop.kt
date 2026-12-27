@@ -451,6 +451,9 @@ internal fun Ui2WorkshopPanel(
     var sourceNameEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
+    var sourceCommandEdits by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
     var selectedArchivePath by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -710,6 +713,21 @@ internal fun Ui2WorkshopPanel(
             archiveExportName(it)
         } ?: currentSourceDefaultName()
     }
+    fun currentCommandDefault(): String =
+        McPlaysoundScan.sanitizeOutputName(
+            currentSourceName(), "playsound",
+        )
+    fun currentCommandName(): String =
+        sourceCommandEdits[currentSourceKey()]
+            ?: currentCommandDefault()
+    fun currentCustomCommand(): String? =
+        sourceCommandEdits[currentSourceKey()]?.takeIf {
+            McPlaysoundScan.customCommandNameError(it) == null
+        }
+    fun currentCommandError(): String? =
+        sourceCommandEdits[currentSourceKey()]?.let {
+            McPlaysoundScan.customCommandNameError(it)
+        }
     val visibleReceipt = receipt?.takeIf {
         it.sourceKey == currentSourceKey()
     }
@@ -942,6 +960,10 @@ internal fun Ui2WorkshopPanel(
         }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
+        currentCommandError()?.let {
+            status = it; statusError = true; return
+        }
+        val customCommand = currentCustomCommand()
         archiveBusy = true
         // 启动时定死来源/名字：生成途中改名或切来源，
         // 回执仍绑启动那一份，不串到新名字下。
@@ -960,6 +982,7 @@ internal fun Ui2WorkshopPanel(
                         .makeExportFilesWithReceipt(
                             scanned, outputName, syntax,
                             displayName = outputName,
+                            customCommandName = customCommand,
                         )
                     receiptWarnings = receipt.warnings
                     genBase = receipt.base
@@ -1053,6 +1076,10 @@ internal fun Ui2WorkshopPanel(
         }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
+        currentCommandError()?.let {
+            status = it; statusError = true; return
+        }
+        val customCommand = currentCustomCommand()
         archiveBusy = true
         val outputName = archiveExportName(entry)
         val sourceKey = archiveSourceKey(entry)
@@ -1079,6 +1106,7 @@ internal fun Ui2WorkshopPanel(
                                 commandStyle ==
                                 CommandStyle.FOLLOW,
                             displayName = outputName,
+                            customCommandName = customCommand,
                         )
                     val grownKB = ((out.length() -
                         tmp.length()).coerceAtLeast(0) / 1024)
@@ -1326,6 +1354,15 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         if (exporting) return false
+        if ((kind == Ui2ExportKind.FUNCTION_PACK ||
+                kind == Ui2ExportKind.INJECT_FUNCTION) &&
+            currentCommandError() != null
+        ) {
+            status = currentCommandError()
+            statusError = true
+            return false
+        }
+        val customCommand = currentCustomCommand()
         if (estimating || (estimate?.events ?: 0) <= 0) {
             status = if (estimating) {
                 "正在按当前设置估算，稍等完成再导出"
@@ -1385,7 +1422,8 @@ internal fun Ui2WorkshopPanel(
                 saveFile?.nameWithoutExtension ?: title, "存档",
             ) + "-注入音乐-$tag.zip"
             Ui2ExportKind.FUNCTION_PACK ->
-                McPlaysoundScan.sanitizeOutputName(rawTitle, "playsound") +
+                (customCommand ?: McPlaysoundScan
+                    .sanitizeOutputName(rawTitle, "playsound")) +
                     ".mcpack"
             Ui2ExportKind.INJECT_FUNCTION ->
                 MusicExporter.sanitizeFileBase(
@@ -1528,6 +1566,8 @@ internal fun Ui2WorkshopPanel(
                                     .makeExportFilesWithReceipt(
                                         result, rawTitle, eff,
                                         displayName = rawTitle,
+                                        customCommandName =
+                                            customCommand,
                                     )
                             val bytes = packFiles[0].bytes
                             fileReceipt = MusicExporter.writeAtomically(
@@ -1587,6 +1627,8 @@ internal fun Ui2WorkshopPanel(
                                         commandStyle ==
                                         CommandStyle.FOLLOW,
                                     displayName = rawTitle,
+                                    customCommandName =
+                                        customCommand,
                                 )
                             actualPlayCommand =
                                 injected.playCommand
@@ -1901,7 +1943,7 @@ internal fun Ui2WorkshopPanel(
             null
         } else {
             "song|" + currentSourceKey() + "|" +
-                songExportTitle() + "|" +
+                songExportTitle() + "|" + currentCommandName() + "|" +
                 previewSyntaxForKind.name + "|" + optionsKey
         }
         Ui2SourceKind.ARCHIVE -> {
@@ -1913,7 +1955,7 @@ internal fun Ui2WorkshopPanel(
                 null
             } else {
                 "archive|" + currentSourceKey() + "|" +
-                    archiveExportName(entry) + "|" +
+                    archiveExportName(entry) + "|" + currentCommandName() + "|" +
                     previewSyntaxForKind.name + "|" +
                     System.identityHashCode(scanned) + "|" +
                     scanned.playsoundCount + "|" +
@@ -1963,6 +2005,7 @@ internal fun Ui2WorkshopPanel(
                             McPlaysoundScan.previewBase(
                                 result, songExportTitle(),
                                 previewSyntaxForKind,
+                                currentCustomCommand(),
                             )
                         }
                     }
@@ -1974,6 +2017,7 @@ internal fun Ui2WorkshopPanel(
                         McPlaysoundScan.previewBase(
                             scanned, archiveExportName(entry),
                             previewSyntaxForKind,
+                            currentCustomCommand(),
                         )
                     }
                 }
@@ -2808,8 +2852,7 @@ internal fun Ui2WorkshopPanel(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "歌曲名 / 自定义指令名（已自动填好，" +
-                            "不用先填；改了立刻生效）",
+                        "曲名（活动栏显示，已自动填好可改）",
                         color = Color.White.copy(alpha = 0.8f),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -2831,7 +2874,7 @@ internal fun Ui2WorkshopPanel(
                             copiedPlayCommand = null
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = "歌曲名 / 自定义指令名",
+                        placeholder = "曲名（活动栏显示）",
                         singleLine = true,
                         clearButton = false,
                         textStyle = TextStyle(
@@ -2849,6 +2892,69 @@ internal fun Ui2WorkshopPanel(
                             supporting = Color.White
                                 .copy(alpha = 0.65f),
                         ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "自定义指令名（/function 后面填这个）",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    MochiTextField(
+                        value = currentCommandName(),
+                        onValueChange = { value ->
+                            val key = currentSourceKey()
+                            sourceCommandEdits =
+                                if (value ==
+                                    currentCommandDefault()
+                                ) {
+                                    sourceCommandEdits - key
+                                } else {
+                                    sourceCommandEdits +
+                                        (key to value)
+                                }
+                            copiedPlayCommand = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "自定义指令名",
+                        singleLine = true,
+                        clearButton = false,
+                        textStyle = TextStyle(
+                            color = Color.White,
+                            fontSize = 14.sp,
+                        ),
+                        colors = MochiTextFieldDefaults.colors(
+                            container = Color.White
+                                .copy(alpha = 0.14f),
+                            content = Color.White,
+                            placeholder = Color.White
+                                .copy(alpha = 0.5f),
+                            cursor = Color.White,
+                            icon = Color.White.copy(alpha = 0.7f),
+                            supporting = Color.White
+                                .copy(alpha = 0.65f),
+                        ),
+                    )
+                    Text(
+                        currentCommandError()
+                            ?: if (currentCustomCommand() != null) {
+                                "将原样生成 /function " +
+                                    currentCommandName() +
+                                    "，文件名 " +
+                                    currentCommandName() +
+                                    ".mcpack"
+                            } else {
+                                "已自动填好；不改则带内容哈希防同名，改了原样用你的名字"
+                            },
+                        color = if (
+                            currentCommandError() != null
+                        ) {
+                            Color(0xFFFF9D94)
+                        } else {
+                            Color.White.copy(alpha = 0.65f)
+                        },
+                        fontSize = 11.sp,
                     )
                     Spacer(Modifier.height(6.dp))
                     // 预览与生成同源：实际函数名带内容

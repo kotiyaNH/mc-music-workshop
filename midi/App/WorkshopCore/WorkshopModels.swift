@@ -486,6 +486,8 @@ struct WCInventoryPreset: Equatable, Sendable {
 /// 注入走 WCExporter.inject 时由 commandStyle+探测在引擎内解析）。
 struct WCOptions: Equatable, Sendable {
     var title: String
+    /// 自定义指令名（空=随曲名自动+哈希；非空须合法且原样用）
+    var commandName: String
     var structureName: String
     var layout: WCLayout
     /// 占地边长；autoSide 为 true 时忽略此值按块数自动定。
@@ -508,6 +510,7 @@ struct WCOptions: Equatable, Sendable {
     var saveEncryption: WCSaveEncryption
 
     init(title: String,
+         commandName: String = "",
          structureName: String = "mystructure:音乐",
          layout: WCLayout = .spiral,
          side: Int = 16,
@@ -523,6 +526,7 @@ struct WCOptions: Equatable, Sendable {
          layerSound: WCSound = .bell,
          saveEncryption: WCSaveEncryption = .decrypted) {
         self.title = String(title.prefix(256))
+        self.commandName = commandName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.structureName = String(structureName.prefix(128))
         self.layout = layout
         self.side = min(max(side, 2), 2048)
@@ -545,7 +549,8 @@ struct WCOptions: Equatable, Sendable {
     }
 
     func validated() -> WCOptions {
-        WCOptions(title: title, structureName: structureName,
+        WCOptions(title: title, commandName: commandName,
+                  structureName: structureName,
                   layout: layout, side: side, autoSide: autoSide,
                   mutedChannels: mutedChannels,
                   soundOverrides: soundOverrides,
@@ -577,7 +582,7 @@ struct WCOptions: Equatable, Sendable {
             : "-"
         let layer = layerEnabled ? layerSound.rawValue : "-"
         let encryption = saveEncryption.rawValue
-        return [title, structureName, layout.rawValue,
+        return [title, commandName, structureName, layout.rawValue,
                 autoSide ? "auto" : String(side), muted,
                 String(transpose), String(speed), volumes,
                 overrides, syntax.rawValue, preset, layer,
