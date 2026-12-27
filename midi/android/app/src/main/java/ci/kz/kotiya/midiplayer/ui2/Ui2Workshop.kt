@@ -489,6 +489,16 @@ internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed 
     if (dropped > 0) {
         warnings += "$dropped 个音符时间超出可导出范围，已截断丢弃"
     }
+    // 弯音轮：播放能听滑音，导出/注入的命令只有固定
+    // 音高，滑音带不走——明说，不静默丢（夜审第2轮）
+    val bendCount = core.events.count {
+        it.kind == CoreEvent.PITCH_BEND &&
+            it.pitchBendValue != 8192
+    }
+    if (bendCount > 0) {
+        warnings += "这首歌有 $bendCount 处弯音（滑音），" +
+            "导出/注入后滑音不会保留，音高按原音符走"
+    }
     return Ui2WsParsed(
         song = MidiSong(
             fileName = fileName,
@@ -6102,22 +6112,48 @@ internal fun Ui2WorkshopPanel(
                 MochiIconButton(
                     onClick = {
                         tab = 0
-                        expanded = 5
+                        // 方式隔离（夜审第2轮，iOS 顶栏
+                        // 分享同类）：快速钮只导网易版世界
+                        // zip，只在世界包方式真导出；其它
+                        // 方式不冒充当前产物，明说并展开
+                        // 当前方式的主按钮步
                         if (sourceKind ==
-                            Ui2SourceKind.SONG
+                            Ui2SourceKind.SONG &&
+                            method ==
+                            Ui2PipelineMethod.WORLD
                         ) {
+                            expanded = 6
                             startExport(Ui2ExportKind.FLAT_ZIP)
+                        } else {
+                            expanded = method.steps.last()
+                            if (sourceKind ==
+                                Ui2SourceKind.SONG
+                            ) {
+                                status = "顶栏快速钮只导出" +
+                                    "网易版世界 zip，不是当前" +
+                                    "「${method.title}」的产物。" +
+                                    "已展开当前方式的主按钮步，" +
+                                    "用那里的按钮生成；要世界" +
+                                    " zip 先在方式条切到" +
+                                    "「世界包导出」。"
+                                statusError = false
+                            }
                         }
                     },
                     modifier = Modifier.semantics(
                         mergeDescendants = true,
                     ) {
-                        contentDescription = if (sourceKind ==
-                            Ui2SourceKind.SONG
-                        ) {
-                            "快速导出网易版世界 zip"
-                        } else {
-                            "去 06 函数注入（存档来源）"
+                        contentDescription = when {
+                            sourceKind !=
+                                Ui2SourceKind.SONG ->
+                                "去当前方式主按钮步（存档来源）"
+                            method ==
+                                Ui2PipelineMethod.WORLD ->
+                                "快速导出网易版世界 zip"
+                            else ->
+                                "去当前方式主按钮步" +
+                                    "（快速导出只适用于" +
+                                    "世界包方式）"
                         }
                     },
                     enabled = !exporting,

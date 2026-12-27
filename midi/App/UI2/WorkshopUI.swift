@@ -85,7 +85,14 @@ private enum WCWorkshopSongFactory {
         return WCSong(id: track.id, title: title,
                       fileName: track.id, notes: notes,
                       channels: channels,
-                      durationSec: parsed.duration)
+                      durationSec: parsed.duration,
+                      bendEventCount: parsed.events.reduce(into: 0) { count, event in
+                          if event.kind == 0xE0,
+                             (Int(event.data2) << 7
+                              | Int(event.data1)) != 8192 {
+                              count += 1
+                          }
+                      })
     }
 }
 
@@ -2715,6 +2722,15 @@ struct UI2WorkshopView: View {
                      + "\(song.notes.count.formatted()) 个音符")
                     .font(.system(size: 12))
                     .foregroundStyle(onCard(0.7))
+                if song.bendEventCount > 0 {
+                    // 弯音明示：播放有滑音，导出/注入
+                    // 命令只有固定音高，滑音带不走
+                    Text("这首歌有 \(song.bendEventCount) 处"
+                         + "弯音（滑音），导出/注入后滑音"
+                         + "不会保留，音高按原音符走")
+                        .font(.system(size: 12))
+                        .foregroundStyle(canvasWarning)
+                }
             }
         }
     }

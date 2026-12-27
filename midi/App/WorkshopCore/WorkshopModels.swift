@@ -158,15 +158,20 @@ struct WCSong: Identifiable, Sendable {
     var notes: [WCNote]
     var channels: [WCChannel]
     var durationSec: Double
+    /// 弯音事件数（偏离中位）：播放有滑音，导出/注入
+    /// 命令只有固定音高带不走，01 明示不静默丢
+    var bendEventCount: Int = 0
 
     init(id: String, title: String, fileName: String = "",
          notes: [WCNote], channels: [WCChannel] = [],
-         durationSec: Double = 0) {
+         durationSec: Double = 0,
+         bendEventCount: Int = 0) {
         self.id = id
         self.title = title
         self.fileName = fileName
         self.notes = notes
         self.durationSec = durationSec
+        self.bendEventCount = bendEventCount
         self.channels = channels.isEmpty
             ? Self.deriveChannels(notes) : channels
     }

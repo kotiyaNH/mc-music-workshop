@@ -1822,7 +1822,14 @@ struct UI2BatchExportView: View {
         return WCSong(id: track.id, title: title,
                       fileName: title + ".mid", notes: notes,
                       channels: channels,
-                      durationSec: parsed.duration)
+                      durationSec: parsed.duration,
+                      bendEventCount: parsed.events.reduce(into: 0) { count, event in
+                          if event.kind == 0xE0,
+                             (Int(event.data2) << 7
+                              | Int(event.data1)) != 8192 {
+                              count += 1
+                          }
+                      })
     }
 }
 
