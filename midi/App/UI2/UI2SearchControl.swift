@@ -302,7 +302,7 @@ struct UI2SearchSoundView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(DesignTokens.inkSecondary)
             TextField("搜索曲目", text: $query)
-                .font(.system(size: 16))
+                .scaledFont(size: 16, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -525,7 +525,7 @@ struct UI2SearchSoundView: View {
     private var batchBar: some View {
         HStack(spacing: 8) {
             Text("已选 \(selectedIDs.count)")
-                .font(.system(size: 13, weight: .bold))
+                .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.ink)
                 .fixedSize()
             Button("全选") {
@@ -576,7 +576,7 @@ struct UI2SearchSoundView: View {
             .disabled(selectedIDs.isEmpty)
             .accessibilityLabel("删除选中")
         }
-        .font(.system(size: 13, weight: .semibold))
+        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
         .foregroundStyle(DesignTokens.ink)
         .padding(.horizontal, DesignTokens.margin)
         .frame(height: isLandscape ? 46 : 52)
@@ -819,8 +819,7 @@ struct UI2SearchSoundView: View {
                         .lineLimit(1)
                     Text(track.subtitle(displayTitle: title))
                         .truncationMode(.middle)
-                        .font(.system(size: 12, weight: .medium,
-                                      design: .monospaced))
+                        .scaledFont(size: 12, weight: .medium, design: .monospaced, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkTertiary)
                         .lineLimit(1)
                 }
@@ -851,7 +850,7 @@ struct UI2SearchSoundView: View {
                         reduceMotion: searchReduceMotion,
                         .snappy(duration: 0.25)),
                         value: isCurrent && engine.isPlaying)
-                    .font(.system(size: 14, weight: .bold))
+                    .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                     .foregroundStyle(isCurrent
                                      ? DesignTokens.accent
                                      : DesignTokens.inkTertiary)
@@ -910,7 +909,7 @@ struct UI2SearchSoundView: View {
                     .controlSize(.large)
                     .tint(DesignTokens.accent)
                 Text("正在加载曲库")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.inkSecondary)
             } else {
                 Image(systemName: "magnifyingglass")
@@ -919,7 +918,7 @@ struct UI2SearchSoundView: View {
                 Text(emptyMessage(searching: searching,
                                   filtering: filtering,
                                   trimmedQuery: trimmedQuery))
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     // 长搜索词空态居中换行，不横向溢出
                     .multilineTextAlignment(.center)
@@ -967,7 +966,7 @@ struct UI2SearchSoundView: View {
                              action: @escaping () -> Void)
         -> some View {
         Button(title, action: action)
-            .font(.system(size: 14, weight: .bold))
+            .scaledFont(size: 14, weight: .bold, relativeTo: .body)
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 18)
             .frame(minHeight: 44)
@@ -1082,7 +1081,7 @@ struct UI2ControlView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             Text("首曲目 · \(totalNotes.formatted()) 音符")
-                .font(.system(size: 15, weight: .medium))
+                .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -1122,7 +1121,7 @@ struct UI2ControlView: View {
                 Text(library.isLoading && library.tracks.isEmpty
                          ? "正在加载曲库…"
                          : "播放一首曲目后会出现在这里")
-                    .font(.system(size: 13, weight: .medium))
+                    .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -1216,7 +1215,7 @@ struct UI2ControlView: View {
                         }
                     }
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.ink.opacity(0.75))
                     .lineLimit(1)
                     .frame(width: isLandscape ? 60 : 76,

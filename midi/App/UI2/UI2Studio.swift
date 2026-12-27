@@ -401,7 +401,7 @@ struct UI2StudioView: View {
             Text(library.isLoading
                  ? "正在加载曲库…"
                  : "曲库是空的，先导入 MIDI")
-                .font(.system(size: 15, weight: .medium))
+                .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
             if !library.isLoading {
@@ -749,7 +749,7 @@ struct UI2StudioView: View {
     private var editorStatusRow: some View {
         HStack(spacing: 8) {
             Text(editorStatus ?? "")
-                .font(.system(size: 12, weight: .medium))
+                .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1086,8 +1086,7 @@ struct UI2StudioView: View {
                     displayTitle: library
                         .displayTitle(for: track)))
                     .truncationMode(.middle)
-                    .font(.system(size: 12, weight: .medium,
-                                  design: .monospaced))
+                    .scaledFont(size: 12, weight: .medium, design: .monospaced, relativeTo: .footnote)
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
                     .lineLimit(1)
@@ -1280,8 +1279,7 @@ struct UI2StudioView: View {
         } else {
             VStack(spacing: 18) {
                 Text("先播放一首曲目再编辑")
-                    .font(.system(size: 15,
-                                  weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
                 WhiteCapsuleButton(title: "关闭") {
@@ -1508,8 +1506,7 @@ extension UI2StudioView {
         -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 13, weight: .bold,
-                              design: .monospaced))
+                .scaledFont(size: 13, weight: .bold, design: .monospaced, relativeTo: .subheadline)
                 .foregroundStyle(set ? DesignTokens.primaryInk
                                      : DesignTokens.ink)
                 .frame(width: 36, height: 36)
@@ -1543,8 +1540,7 @@ extension UI2StudioView {
             }
         } label: {
             Text(speedText(engine.rate))
-                .font(.system(size: 14, weight: .semibold,
-                              design: .monospaced))
+                .scaledFont(size: 14, weight: .semibold, design: .monospaced, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
                 .frame(minWidth: 58, minHeight: 44)
                 .liquidGlassSurface(in: Capsule(),
@@ -1568,8 +1564,7 @@ extension UI2StudioView {
             .opacity(engine.transpose <= -12 ? 0.35 : 1)
             .accessibilityLabel("降半音")
             Text(transposeText)
-                .font(.system(size: 14, weight: .semibold,
-                              design: .monospaced))
+                .scaledFont(size: 14, weight: .semibold, design: .monospaced, relativeTo: .body)
                 .frame(minWidth: 34)
             Button {
                 engine.setTranspose(engine.transpose + 1)
@@ -1832,7 +1827,7 @@ extension UI2StudioView {
                 // 竖屏顶栏恒在，曲目信息不重复
                 if isCompactHeight, let track {
                     Text(library.displayTitle(for: track))
-                        .font(.system(size: 12, weight: .medium))
+                        .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
                         .foregroundStyle(
                             DesignTokens.inkSecondary)
                         .lineLimit(1)
@@ -1891,8 +1886,7 @@ extension UI2StudioView {
                     .font(.system(size: 15,
                                   weight: .semibold))
                 Text(effectiveFull ? "半屏" : "全屏")
-                    .font(.system(size: 15,
-                                  weight: .semibold))
+                    .scaledFont(size: 15, weight: .semibold, relativeTo: .body)
                     .lineLimit(1)
                     .fixedSize(horizontal: true,
                                vertical: false)
@@ -2266,7 +2260,7 @@ extension UI2StudioView {
 
     private func emptyPanelText(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 15, weight: .medium))
+            .scaledFont(size: 15, weight: .medium, relativeTo: .body)
             .foregroundStyle(DesignTokens.inkSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -2322,12 +2316,11 @@ private func lcdCell(_ caption: String, _ value: String)
     -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(caption)
-            .font(.system(size: 12, weight: .medium))
+            .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
             .foregroundStyle(DesignTokens.inkSecondary)
         Spacer(minLength: 4)
         Text(value)
-            .font(.system(size: 20, weight: .semibold,
-                          design: .monospaced))
+            .scaledFont(size: 20, weight: .semibold, design: .monospaced, relativeTo: .title3)
             .lineLimit(1)
             .minimumScaleFactor(0.6)
     }
@@ -2363,8 +2356,7 @@ VStack(spacing: 4) {
         Spacer()
         Text("-\(formatTime(max(0, engine.duration - (seekDrag ?? clock.position))))")
     }
-    .font(.system(size: 12, weight: .medium,
-                  design: .monospaced))
+    .scaledFont(size: 12, weight: .medium, design: .monospaced, relativeTo: .footnote)
     .foregroundStyle(DesignTokens.inkSecondary)
 }
 }

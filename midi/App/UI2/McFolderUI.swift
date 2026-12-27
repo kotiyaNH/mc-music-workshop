@@ -1500,7 +1500,7 @@ struct WCMcFolderSection: View {
             HStack(spacing: 8) {
                 Text("选存档识别 → 曲名指令已填好可改 → "
                      + "点主按钮生成 → 完成卡在下方")
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(onCard)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -1515,7 +1515,7 @@ struct WCMcFolderSection: View {
             } label: {
                 Label("选存档压缩包进来识别（.zip / .mcworld）",
                       systemImage: "archivebox")
-                    .font(.system(size: 14, weight: .bold))
+                    .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .foregroundStyle(DesignTokens.primaryInk)
@@ -1532,7 +1532,7 @@ struct WCMcFolderSection: View {
                 HStack(spacing: 8) {
                     Text("当前来源：压缩包「\(archiveName)」"
                         + "（临时解压的副本，原包不动）")
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(onCard(0.8))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -1547,7 +1547,7 @@ struct WCMcFolderSection: View {
                     + ".mcworld 文件，点上面选进来识别即可。"
                     + "网易版存档文件夹在「文件」里看不到，"
                     + "选文件时找不到存档目录是正常的。")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(onCard(0.7))
             }
 
@@ -1630,7 +1630,7 @@ struct WCMcFolderSection: View {
         if store.saves.isEmpty, !store.isBusy {
             Text("没找到存档。确认压缩的是存档文件夹本身，"
                 + "或包含 minecraftWorlds 的包。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.7))
         }
         ForEach(store.saves) { save in
@@ -1642,15 +1642,14 @@ struct WCMcFolderSection: View {
                         .foregroundStyle(onCard)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(save.name)
-                            .font(.system(size: 14,
-                                          weight: .semibold))
+                            .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                             .foregroundStyle(onCard)
                             .lineLimit(1)
                         Text(save.hasDb
                              ? "当前：\(save.encryptionState.label)"
                                 + " · 点按自动解密只读识别"
                              : "缺少数据库，无法识别")
-                            .font(.system(size: 11))
+                            .scaledFont(size: 11, relativeTo: .caption)
                             .foregroundStyle(onCard(0.65))
                             .lineLimit(1)
                     }
@@ -1715,7 +1714,7 @@ struct WCMcFolderSection: View {
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("曲名（活动栏显示，已自动填好可改）")
-                    .font(.system(size: 11, weight: .bold))
+                    .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                     .foregroundStyle(onCard(0.8))
                 TextField("填写存档曲名（活动栏显示）",
                           text: Binding(
@@ -1724,7 +1723,7 @@ struct WCMcFolderSection: View {
                         store.songDisplayName = $0
                         store.markSongDisplayNameEdited()
                     }))
-                    .font(.system(size: 14))
+                    .scaledFont(size: 14, relativeTo: .body)
                     .foregroundStyle(onCard)
                     .autocorrectionDisabled()
                     .padding(.horizontal, 12)
@@ -1740,13 +1739,13 @@ struct WCMcFolderSection: View {
                         .isEmpty
                         ? "（还没识别到原曲名，填上才显示对的名字）"
                         : "，改曲名立刻生效"))
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.65))
                     .multilineTextAlignment(.leading)
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text("自定义指令名（输出名称，文件名与函数名随改）")
-                    .font(.system(size: 11, weight: .bold))
+                    .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                     .foregroundStyle(onCard(0.8))
                 TextField("输出名称", text: Binding(
                     get: { store.outputName },
@@ -1754,7 +1753,7 @@ struct WCMcFolderSection: View {
                         store.outputName = $0
                         store.markOutputNameEdited()
                     }))
-                    .font(.system(size: 14))
+                    .scaledFont(size: 14, relativeTo: .body)
                     .foregroundStyle(onCard)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -1774,7 +1773,7 @@ struct WCMcFolderSection: View {
                         : previewCurrent
                         ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
                         : "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。"))
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.65))
                     .multilineTextAlignment(.leading)
             }
@@ -1788,18 +1787,17 @@ struct WCMcFolderSection: View {
                     Text("存档里已有同名/旧版函数，注入时"
                         + "会自动移除旧包防双跑；只生成"
                         + "行为包手动导入时请先停用旧包。")
-                        .font(.system(size: 11, weight: .bold))
+                        .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                         .foregroundStyle(DesignTokens.themed(hex: colorScheme == .dark ? 0xFF9500 : 0x9A3412))
                 }
                 Text(previewCurrent
                      ? "播放指令（改上面自定义指令名立刻变）"
                      : "播放指令预览（更新中，实际以完成卡为准）")
-                    .font(.system(size: 11, weight: .bold))
+                    .scaledFont(size: 11, weight: .bold, relativeTo: .caption)
                     .foregroundStyle(onCard(0.8))
                 HStack(spacing: 8) {
                     Text(playCommand)
-                        .font(.system(size: 13, weight: .semibold,
-                                      design: .monospaced))
+                        .scaledFont(size: 13, weight: .semibold, design: .monospaced, relativeTo: .subheadline)
                         .foregroundStyle(onCard)
                         .textSelection(.enabled)
                         .lineLimit(2)
@@ -1819,7 +1817,7 @@ struct WCMcFolderSection: View {
                 }
                 if copiedPlayCommand {
                     Text("已复制，进游戏粘贴输入即可播放。")
-                        .font(.system(size: 11, weight: .semibold))
+                        .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                         .foregroundStyle(onCard)
                 }
             }
@@ -1829,12 +1827,12 @@ struct WCMcFolderSection: View {
                 } label: {
                     Text(store.scanResult == nil
                          ? "先选存档识别" : "注入回存档副本")
-                        .font(.system(size: 15, weight: .bold))
+                        .scaledFont(size: 15, weight: .bold, relativeTo: .body)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 54)
+                        .frame(minHeight: 54)
                         .background(DesignTokens.primaryFill,
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
@@ -1848,11 +1846,12 @@ struct WCMcFolderSection: View {
                     store.generateAndShare()
                 } label: {
                     Text("导出行为包")
-                        .font(.system(size: 15, weight: .bold))
+                        .scaledFont(size: 15, weight: .bold, relativeTo: .body)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundStyle(onCard)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 54)
+                        .frame(minHeight: 54)
                         .background(onCardFill(0.16),
                                     in: RoundedRectangle(
                                         cornerRadius: DesignTokens.smallCardRadius,
@@ -1867,7 +1866,7 @@ struct WCMcFolderSection: View {
                 + "写进副本并导出，原存档不动。"
                 + "点「导出行为包」不注入存档，直接"
                 + "生成 .mcpack。播放按 tick 间隔调度。")
-                .font(.system(size: 11))
+                .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(onCard(0.65))
                 .multilineTextAlignment(.leading)
         }
@@ -1887,7 +1886,7 @@ struct WCMcFolderSection: View {
                     ? "已复制" : "一键复制命令",
                   systemImage: copiedPlayCommand
                     ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 12, weight: .bold))
+                .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .lineLimit(1)
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 14)
@@ -1937,14 +1936,14 @@ struct WCMcFolderSection: View {
                     + "时长 \(preview.durationTicks.formatted()) tick"
                     + "（\(WCMcFolder.mmss(preview.durationTicks))）· "
                     + "\(preview.syntax.label)")
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(onCard)
                 Text(scanDetailLine(preview, result))
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.7))
                 ForEach(preview.warnings, id: \.self) { warning in
                     Text(warning)
-                        .font(.system(size: 11, weight: .semibold))
+                        .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                         .foregroundStyle(DesignTokens.themed(hex: colorScheme == .dark ? 0xFF9500 : 0x9A3412))
                 }
             } else if let previewError =
@@ -1952,7 +1951,7 @@ struct WCMcFolderSection: View {
                 Text("扫描 \(result.playsoundCount.formatted()) 音 · "
                     + "\(result.sequenceCount) 段 · 生成预览"
                     + "失败：\(previewError)")
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(
                         DesignTokens.danger)
             } else {
@@ -1961,7 +1960,7 @@ struct WCMcFolderSection: View {
                     + "生成预览计算中…（实际生成音数/"
                     + "时长以预览为准）· 命令方块 "
                     + "\(result.commandBlockCount.formatted()) 个")
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(onCard)
             }
             // 当前状态实况明示 + 加密回去/解密入口
@@ -2023,14 +2022,14 @@ struct WCMcFolderSection: View {
                 Text("没识别到 playsound 音乐：仍可改名、"
                      + "复制指令与生成（函数为空），"
                      + "确认选的是带音乐的存档。")
-                    .font(.system(size: 12, weight: .semibold))
+                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(
                         DesignTokens.danger)
                     .multilineTextAlignment(.leading)
             }
             ForEach(result.warnings, id: \.self) { warning in
                 Text(warning)
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.65))
                     .multilineTextAlignment(.leading)
             }
@@ -2053,7 +2052,7 @@ struct WCMcFolderSection: View {
     ) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .foregroundStyle(onCard)
