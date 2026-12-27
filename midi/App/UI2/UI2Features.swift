@@ -693,8 +693,10 @@ struct UI2FeaturesView: View {
             }
             .padding(4)
         }
+        // 文字容器不用 clear 玻璃：压任意壁纸对比
+        // 不可控，regular 自带磨砂保字可读
         .liquidGlassSurface(in: Capsule(),
-                            interactive: true, clear: true)
+                            interactive: true)
         .scrollEdgeGradientBlur(axis: .horizontal,
                                 leading: 24, trailing: 24)
         .animation(UI2Motion.resolve(
@@ -1154,9 +1156,9 @@ func featureChip(_ title: String, _ selected: Bool,
                     Capsule().fill(Color.black.opacity(0.72))
                 }
             }
+            // 文字容器不用 clear 玻璃（对比不可控）
             .liquidGlassSurface(in: Capsule(),
-                                interactive: true,
-                                clear: true)
+                                interactive: true)
             .contentShape(Capsule())
     }
     .buttonStyle(PressScaleButtonStyle())

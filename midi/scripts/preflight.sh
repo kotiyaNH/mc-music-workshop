@@ -1042,6 +1042,21 @@ print("热区/胶囊/重复+未用import门通过")
 PYEOF
 echo "热区名实相符门通过"
 
+say "6aa. 夜审第2轮门 (命中44/VO进度/死代码/clear玻璃)"
+# 死代码 UI2DepthModalContainer 已删，不许回归
+! grep -rq "UI2DepthModal" midi/App --include=*.swift || bad "UI2DepthModal死代码回归"
+# 文字容器不许 clear 玻璃（压壁纸对比不可控）
+! grep -rq "clear: true" midi/App --include=*.swift || bad "clear玻璃文字容器回归"
+# 文字钮统一命中面不得少于本轮 20 处套用
+[ "$(grep -r "textButtonHitTarget()" midi/App --include=*.swift | wc -l)" -ge 20 ] || bad "textButtonHitTarget套用被删"
+# 进度条 VoiceOver 可调 + 命中 44
+grep -q "accessibilityAdjustableAction" midi/App/UI2/UI2Studio.swift || bad "进度条VO可调丢失"
+grep -q "上下滑动快进或快退" midi/App/UI2/UI2Studio.swift || bad "进度条VO提示丢失"
+# 分段横屏命中扩 44 + 次级分段扩 4 不回 3
+grep -q "max(0, (44 - (height - 8)) / 2)" midi/App/DesignSystem/GlassComponents.swift || bad "分段横屏命中44丢失"
+grep -q "expandedTouchTarget(vertical: 4)" midi/App/DesignSystem/GlassComponents.swift || bad "次级分段命中扩4丢失"
+echo "夜审第2轮门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

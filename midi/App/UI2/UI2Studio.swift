@@ -1093,9 +1093,9 @@ struct UI2StudioView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 16)
                     .frame(height: buttonSize)
+                    // 文字容器不用 clear 玻璃（对比不可控）
                     .liquidGlassSurface(in: Capsule(),
-                                        interactive: true,
-                                        clear: true)
+                                        interactive: true)
             }
             Spacer()
             Color.clear.frame(width: buttonSize,
