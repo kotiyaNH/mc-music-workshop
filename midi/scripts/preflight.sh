@@ -744,17 +744,24 @@ grep -q 'if !onboardingSeen' midi/App/UI2/UI2RootContainer.swift || bad "iOS自�
 grep -q 'onboardingSeen = true' midi/App/UI2/UI2RootContainer.swift || bad "iOS看完未落盘标记"
 grep -q 'duet_onboarding_seen_v1' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓缺首次标记"
 grep -q 'putBoolean("duet_onboarding_seen_v1", true)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓看完未落盘标记"
-python3 - <<'PYEOF' || bad "二次启动模拟断言失败(引导会重复弹)"
-# 模拟双端门控逻辑：seen=False 首次显示并落盘；
-# 二次启动 seen=True 断言不显示；设置重播不改标记
-for platform in ("iOS", "Android"):
-    seen = False
-    assert (not seen) is True, platform + " 首次应显示"
-    seen = True  # 看完/跳过落盘
-    assert (not seen) is False, platform + " 二次启动不得显示"
-    replay = True  # 设置手动重播
-    assert replay and seen, platform + " 重播不重置标记"
-print("二次启动模拟断言通过：首次显示一次，之后不自动弹")
+python3 - <<'PYEOF' || bad "二次启动门控源码断言失败(引导会重复弹)"
+# 真读源码断言门控形状（旧版在脚本内自演 seen
+# 变量恒真，源码改坏也拦不住，夜审第5轮根治）：
+# iOS 自动显示须被 !onboardingSeen 守卫、看完落盘；
+# 安卓自动显示须读 seen 标记、看完 putBoolean 落盘；
+# 设置重播入口不得清标记。
+import pathlib, re
+ios = pathlib.Path("midi/App/UI2/UI2RootContainer.swift").read_text()
+assert "if !onboardingSeen" in ios, "iOS自动显示未受标记守卫"
+assert "onboardingSeen = true" in ios, "iOS看完未落盘"
+assert ios.count("onboardingSeen = false") == 1, "iOS标记被重置会重复弹"
+kt = pathlib.Path(
+ "midi/android/app/src/main/java/ci/kz/kotiya/"
+ "midiplayer/MainActivity.kt").read_text()
+assert "duet_onboarding_seen_v1" in kt, "安卓缺首次标记"
+assert 'putBoolean("duet_onboarding_seen_v1", true)' in kt
+assert 'putBoolean("duet_onboarding_seen_v1", false)' not in kt
+print("二次启动门控源码断言通过：首次显示一次，之后不自动弹")
 PYEOF
 echo "开屏引导门通过"
 
@@ -956,19 +963,34 @@ grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡
 grep -q "Ui2PipelineMethod" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓缺方式枚举"
 grep -q "method.steps" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓卡组未按方式过滤"
 grep -q "spacedBy((-8).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡形式丢失"
-python3 - <<'PYEOF' || bad "方式卡组隔离模拟失败"
-groups = {
- "单首": [1,2,3,6], "多首": [1,2,6], "行为包": [1,2,3,6],
- "塔": [1,2,3,4,5,7], "世界": [1,2,3,4,5,7],
- "结构": [1,2,3,4,5,7], "存档音乐": [1,2,6],
-}
-assert 7 not in groups["单首"] and 4 not in groups["单首"]
-assert 3 not in groups["多首"] and 7 not in groups["多首"]
-assert 6 not in groups["塔"] and 6 not in groups["结构"]
-# 自动识别: 勾1单、勾多批量
-assert ("单" if 1 == 1 else "批") == "单"
-assert ("单" if 3 == 1 else "批") == "批"
-print("方式卡组隔离模拟通过")
+python3 - <<'PYEOF' || bad "方式卡组隔离源码断言失败"
+# 真解析双端 steps 定义（旧版脚本内写死 groups
+# 自证恒真，夜审第5轮根治）：函数类不得含导出步，
+# 塔/世界/结构不得含函数注入步，多首不得含声部步。
+import pathlib, re
+swift = pathlib.Path("midi/App/UI2/WorkshopUI.swift").read_text()
+m = re.search(r"var steps: \[UI2WorkshopStep\] \{(.*?)\n    \}",
+              swift, re.S)
+assert m, "iOS steps 定义未找到"
+body = m.group(1)
+assert ".export" not in body.split(".towerInject")[0], \
+    "iOS函数类卡组混入导出步"
+tower = body.split(".towerInject")[1].split(".archiveMusic")[0]
+assert ".functionInject" not in tower, "iOS塔类卡组混入函数步"
+assert ".export" in tower, "iOS塔类卡组缺导出步"
+kt = pathlib.Path(
+ "midi/android/app/src/main/java/ci/kz/kotiya/"
+ "midiplayer/ui2/Ui2Workshop.kt").read_text()
+steps = re.findall(r"listOf\(([0-9, ]+)\)", kt)
+assert len(steps) >= 7, "安卓方式 steps 未解析到"
+parsed = [[int(x) for x in s.split(",")] for s in steps[:7]]
+# 0基步号：函数类(0,2)无6导出、多首(1)无2声部/6、
+# 塔类(3,4,5)无5函数注入
+assert 6 not in parsed[0] and 6 not in parsed[2]
+assert 2 not in parsed[1] and 6 not in parsed[1]
+assert all(5 not in parsed[i] for i in (3, 4, 5))
+assert parsed[0] == [0, 1, 2, 5] and parsed[3] == [0, 1, 2, 3, 4, 6]
+print("方式卡组隔离源码断言通过")
 PYEOF
 echo "开局选方式/卡组隔离门通过"
 
@@ -986,6 +1008,16 @@ grep -q 'if (isDark) Color(0xFF2D2520) else Color.White' midi/android/app/src/ma
 grep -q 'alpha = 0.62f' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓封面罩未保AA"
 grep -q 'tint = Color(0xFF2D2520)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓Dock音符未深墨(白压亮accent)"
 python3 - <<'PYEOF' || bad "对比度数值模拟失败"
+# 模拟输入须先与源码 token 对上（旧版只算脚本内
+# 常量，源码改色也恒过，夜审第5轮根治）
+import pathlib
+ws = pathlib.Path("midi/App/UI2/WorkshopUI.swift").read_text()
+assert "0xF5F0E9" in ws and "max(alpha, 0.72)" in ws
+assert "min(alpha, 0.22)" in ws
+kt = pathlib.Path(
+ "midi/android/app/src/main/java/ci/kz/kotiya/"
+ "midiplayer/ui2/Ui2Workshop.kt").read_text()
+assert "B44A24" in kt and "F0A583" in kt, "安卓橙字双态色漂移"
 def lum(h):
  c=[int(h[i:i+2],16)/255 for i in (0,2,4)]
  c=[x/12.92 if x<=0.03928 else ((x+0.055)/1.055)**2.4 for x in c]
@@ -1128,6 +1160,27 @@ grep -q 'MIXER("混音台", 340f, 460f)' midi/android/app/src/main/java/ci/kz/ko
 grep -q "restoredLayout" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "首次桌面尺寸迁移丢失"
 ! grep -rq "exportSourceSelector" midi/App --include=*.swift || bad "iOS导出来源死代码回潮"
 echo "夜审第4轮门通过"
+
+say "6ad. 夜审第5轮门 (回归收尾: 动画总闸/读屏/壁纸遮罩/min_engine)"
+# 安卓动画总闸漏网不回潮：窗口几何/按压/入场须走
+# ui2MotionEnabled，ModuleEnter 须同时认优雅动画
+! grep -q "DesktopStore.config.elegantMotion && !dragging" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "窗口几何动画闸漏网回归"
+grep -q "val motionEnabled" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "窗口动画总闸丢失"
+! grep -q "val elegant = DesktopStore.config.elegantMotion" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "入场交错动画闸漏网回归"
+grep -q "DesktopStore.config.elegantMotion &&" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "ModuleEnter优雅动画闸丢失"
+# 标题栏外层热区读屏合并（无标签双节点回归）
+grep -q "contentDescription = description" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "标题栏读屏标签丢失"
+# iOS播放页壁纸保底遮罩与底布同口径
+grep -q "wallpaper.hasImage" midi/App/UI2/UI2Studio.swift || bad "播放页壁纸遮罩配套漏回归"
+grep -q "DesignTokens.wallpaperVeil" midi/App/UI2/UI2Studio.swift || bad "播放页壁纸保底遮罩丢失"
+# 函数播放硬规矩 min_engine 双端 [1,16,0]
+grep -q '"min_engine_version": \[1, 16, 0\]' midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS min_engine非[1,16,0]"
+grep -q 'min_engine_version\\": \[1, 16, 0\]' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓 min_engine非[1,16,0]"
+# Dynamic Type 三元文字不回写死（标题/和弦/搜索行）
+! grep -q ".font(.system(size: landscape ?" midi/App/DesignSystem/GlassComponents.swift || bad "顶栏标题DT回退"
+! grep -q ".font(.system(size: compactHeight ?" midi/App/LyricsChordsView.swift || bad "歌词和弦DT回退"
+! grep -q ".font(.system(size: isLandscape ?" midi/App/UI2/UI2SearchControl.swift || bad "搜索行标题DT回退"
+echo "夜审第5轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

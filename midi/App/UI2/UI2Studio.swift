@@ -34,6 +34,8 @@ struct UI2StudioView: View {
     }
     @ObservedObject private var themeStore = UI2ThemeStore.shared
     @ObservedObject private var desktop = DesktopStore.shared
+    @ObservedObject private var wallpaper =
+        UI2WallpaperStore.shared
     /// 显示歌词开关（同旧引擎 UserDefaults 键，
     /// 设置页与本页共用 AppStorage 真生效）
     @AppStorage("showLyrics") private var showLyrics = true
@@ -380,11 +382,20 @@ struct UI2StudioView: View {
                 melt: palette.cardBottomMeltColor,
                 glow: palette.ambientGlowColor,
                 start: 0.30, strength: glowScale)
-            LinearGradient(
-                colors: [DesignTokens.ambientVeil.opacity(0.3),
-                         DesignTokens.ambientVeil],
-                startPoint: UnitPoint(x: 0.5, y: 0.38),
-                endPoint: .bottom)
+            // 自定义壁纸时换保底遮罩（同 UI2Backdrop
+            // 口径）：只走 ambientVeil 渐变时顶部仅
+            // 0.3 倍遮罩，反亮度壁纸会把歌名/歌词
+            // 直压背景打到不可读（夜审第5轮配套漏）
+            if wallpaper.hasImage {
+                DesignTokens.wallpaperVeil
+            } else {
+                LinearGradient(
+                    colors: [
+                        DesignTokens.ambientVeil.opacity(0.3),
+                        DesignTokens.ambientVeil],
+                    startPoint: UnitPoint(x: 0.5, y: 0.38),
+                    endPoint: .bottom)
+            }
         }
         .ignoresSafeArea()
     }
