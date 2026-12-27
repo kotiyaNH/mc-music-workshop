@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.16 顶底栏回归 8941c06（build114/vc80，本地提交未推送）
+- kotiya 定：按旧图恢复、不能出现原来的问题、实在不行回归再回归。旧图样子对应 8941c06（27.8.12 高分段胶囊/浅色选中/纯图标 Dock），顶栏 GlassSegmentedBar+GlassCircleLabel、底栏三段 Dock 原样回归；最小触摸修复仅拆 GlassEffectContainer 罩整排按钮层，承载改 safeAreaInset(edge:.bottom)，无 overlay 双 ignoresSafeArea、无空附件条、每钮震动含已选中。
+- 中间筛选转盘压缩 100→72 高、文字去倾斜水平、刻度对齐。安卓底栏本为纯图标无标签，仅升 vc80 同步。
+- 自查10轮：1 历史定位8941c06对照旧图 2 容器代码清零仅注释 3 功能清单导入4项/四tab/隐藏动态/封面环/顶栏菜单 4 筛选高度倾斜grep 5 版本双端27.8.16/114/vc80 6 preflight门改回归口径后quick通过 7 预览真实曲名读回 8 diff终检压仓workflow不入 9 描边0.5合Spec门 10 git status核对。未验：双端编译与真机逐钮。
 ## 2026-12-27 · v27.8.15 安卓构建 #98 shape 未解析修复（版本不变）
 
 - #98 真错误 Ui2CoverPicker.kt:109 Unresolved reference 'shape'。根因：MochiSurface 的 modifier 链 `.heightIn(max = 640.dp)` 后漏逗号，编译器把下一行 `shape = Ui2CardShape` 当独立表达式。Mochi 规范批（14ffa12）批量换芯时同类共 9 处：Ui2CoverPicker 1、Ui2EditorSettings 1、Ui2ExtraPanels 2、Ui2Features 1、Ui2Panels 3、Ui2Workshop 1（enabled= 前漏逗号），全补。

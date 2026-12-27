@@ -272,7 +272,136 @@ struct UI2Backdrop: View {
     }
 }
 
-// MARK: - 封面钮（bottomAccessory 内，封面 + 进度环）
+// MARK: - 三段悬浮 Dock
+
+/// 三段悬浮 Dock（27.8.12 全部重做）：左玻璃圆钮
+/// 三点（导入 MIDI / .sf2 / 同步包，
+/// confirmationDialog 系统呈现）；中玻璃胶囊
+/// 四图标段，选中滑块液态滑动；右圆形封面 +
+/// 进度环 + 玻璃环底衬，点击开播放页。三件同高
+/// 56（横屏缩放），每钮按压缩放 + 点按震动
+/// （含点已选中 tab），无死按钮。
+struct UI2Dock: View {
+    @Binding var tab: UI2Tab
+    let onImportMidi: () -> Void
+    let onImportSoundFont: () -> Void
+    let onImportSync: () -> Void
+    let onOpenStudio: () -> Void
+
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
+    @ObservedObject private var desktop = DesktopStore.shared
+
+    /// 横屏紧凑：Dock 整体缩小并限宽居中，
+    /// 390pt 高里不挤内容、不遮末行。
+    private var isLandscape: Bool {
+        UI2Landscape.isCompact(verticalSizeClass)
+    }
+    private var capsuleHeight: CGFloat {
+        DesignTokens.scaled(
+            DesignTokens.dockCapsuleHeight,
+            landscape: isLandscape)
+    }
+    private var iconSize: CGFloat { isLandscape ? 19 : 22 }
+
+    /// 模块隐藏消费：被隐藏的 tab 不进 Dock；
+    /// 走带（transport）隐藏时右封面钮一并移除，
+    /// 中控台恒显保设置恢复入口。
+    private var visibleTabs: [UI2Tab] {
+        UI2Tab.allCases.filter { item in
+            guard let kind = item.windowKind else { return true }
+            return !desktop.isHidden(kind)
+        }
+    }
+
+    /// 底栏点按震动：命中即震（含点已选中 tab，
+    /// onReselect 补震），
+    /// 真机一测分清「没点中」还是「点了没切」。
+    /// 与顶栏 topBarHaptic 同档（.light）。
+    private func dockHaptic() {
+        UIImpactFeedbackGenerator(style: .light)
+            .impactOccurred()
+    }
+
+    var body: some View {
+        // 27.8.16 最小触摸修复：原样回归 8941c06，
+        // 仅拆 GlassEffectContainer 罩整排按钮层
+        // （宿主层压按钮吃触摸+折射滑块成波浪）；
+        // 玻璃底衬各自 non-interactive 关命中。
+        HStack(alignment: .center,
+               spacing: isLandscape ? 10 : 12) {
+            importMenuButton
+            tabCapsule
+            if !desktop.isHidden(.transport) {
+                UI2DockCoverButton(size: capsuleHeight) {
+                    dockHaptic()
+                    onOpenStudio()
+                }
+            }
+        }
+        .frame(maxWidth: isLandscape ? 560 : .infinity)
+        .padding(.horizontal, DesignTokens.margin)
+        .padding(.bottom, DesignTokens.dockBottomPadding(
+            landscape: isLandscape))
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .easeInOut(duration: 0.3)),
+            value: isLandscape)
+    }
+
+    // MARK: 左：导入菜单
+
+    private var importMenuButton: some View {
+        // 玻璃圆钮三点：视觉与胶囊同高 56，命中
+        // 整圆；confirmationDialog 三导入+取消不变
+        // （Menu 与 DocumentPicker 呈现竞态老坑）。
+        Button {
+            dockHaptic()
+            showImportDialog = true
+        } label: {
+            GlassCircleLabel(
+                systemImage: "ellipsis",
+                diameter: capsuleHeight,
+                iconSize: iconSize)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel("导入：MIDI、音色、同步包")
+        .confirmationDialog("导入", isPresented: $showImportDialog,
+                            titleVisibility: .visible) {
+            Button("导入 MIDI") { onImportMidi() }
+            Button("导入 .sf2 音色") { onImportSoundFont() }
+            Button("导入同步包") { onImportSync() }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    // MARK: 中：四图标玻璃分段
+
+    private var tabCapsule: some View {
+        // 玻璃底衬胶囊 + 图标段：隐藏模块动态
+        // 增删段，选中滑块液态滑动，点已选中
+        // 震动；程序化切 tab 不震（回调只在点按）。
+        GlassSegmentedBar(
+            options: visibleTabs.map {
+                .init(value: $0, systemImage: $0.icon,
+                      label: $0.accessibilityTitle)
+            },
+            selection: Binding(
+                get: { tab },
+                set: { newTab in
+                    dockHaptic()
+                    tab = newTab
+                }),
+            height: capsuleHeight,
+            iconSize: iconSize,
+            onReselect: { dockHaptic() })
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - 封面钮（Dock 右圆钮，封面 + 进度环）
 
 /// 右 48 圆钮：currentTrack ?? 曲库首曲封面
 /// （未播放显首曲，不退音符）；曲库全空才显音符占位。
@@ -405,7 +534,7 @@ struct UI2DockCoverButton: View {
 
 // MARK: - 根视图（系统原生 TabView）
 
-/// UI2 根视图（27.8.15）：系统 TabView 承载四 tab
+/// UI2 根视图（27.8.15）：8941c06 三段 Dock 原样回归，safeAreaInset 承载
 /// （iOS 26 原生液态玻璃 tab bar，触摸/选中态/
 /// 折射全系统行为），导入三点与封面进度钮进
 /// 系统 tabViewBottomAccessory（原生玻璃胶囊）。
@@ -423,7 +552,6 @@ struct UI2RootView: View {
     private let onImportSync: () -> Void
 
     @ObservedObject private var desktop = DesktopStore.shared
-    @State private var showImportDialog = false
 
     private let explore: () -> AnyView
     private let workshop: () -> AnyView
@@ -479,18 +607,17 @@ struct UI2RootView: View {
     var body: some View {
         ZStack {
             UI2Backdrop()
-            TabView(selection: tabBinding) {
-                ForEach(visibleTabs) { item in
-                    Tab(item.accessibilityTitle,
-                        systemImage: item.icon,
-                        value: item) {
-                        page(for: item)
-                    }
+            page(for: tab)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    UI2Dock(
+                        tab: $tab,
+                        onImportMidi: onImportMidi,
+                        onImportSoundFont: onImportSoundFont,
+                        onImportSync: onImportSync,
+                        onOpenStudio: {
+                            showStudio = true
+                        })
                 }
-            }
-            .tabViewBottomAccessory {
-                bottomAccessory
-            }
         }
         .fullScreenCover(isPresented: $showStudio) {
             studio()
@@ -516,47 +643,6 @@ struct UI2RootView: View {
         case .searchSound: searchSound()
         case .control: control()
         }
-    }
-
-    /// 系统 bottomAccessory：左导入三点（confirmation
-    /// Dialog 三导入+取消，避 DocumentPicker 竞态，
-    /// 不改 Menu）+ 右封面进度钮开播放页。
-    private var bottomAccessory: some View {
-        HStack(spacing: 12) {
-            Button {
-                UIImpactFeedbackGenerator(style: .light)
-                    .impactOccurred()
-                showImportDialog = true
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17,
-                                  weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("导入：MIDI、音色、同步包")
-            .confirmationDialog(
-                "导入", isPresented: $showImportDialog,
-                titleVisibility: .visible) {
-                Button("导入 MIDI") { onImportMidi() }
-                Button("导入 .sf2 音色") {
-                    onImportSoundFont()
-                }
-                Button("导入同步包") { onImportSync() }
-                Button("取消", role: .cancel) {}
-            }
-            Spacer(minLength: 0)
-                .allowsHitTesting(false)
-            if !desktop.isHidden(.transport) {
-                UI2DockCoverButton(size: 44) {
-                    UIImpactFeedbackGenerator(
-                        style: .light).impactOccurred()
-                    showStudio = true
-                }
-            }
-        }
-        .padding(.horizontal, 8)
     }
 
     /// 当前 tab 被模块隐藏时切到首个可见 tab。

@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.15}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-113}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-79}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.16}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-114}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-80}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -295,7 +295,7 @@ explore = read("midi/App/UI2/UI2Explore.swift")
 explore_code = "\n".join(l for _, l in code_lines(explore))
 if ".safeAreaBar(edge: .top" in explore_code:
     fail(gate, "UI2Explore 顶栏又走 safeAreaBar，须 overlay 贴顶"); gate_bad = 1
-for needle in ("NativeCircleLabel", "pickerStyle(.segmented)",
+for needle in ("GlassCircleLabel", "GlassSegmentedBar(",
                "collectionBinding.wrappedValue",
                "topBarHaptic()"):
     if needle not in explore_code:
@@ -321,12 +321,10 @@ shell_code_nc = "\n".join(l for _, l in code_lines(shell_code))
 explore_nc = explore_code
 if "GlassEffectContainer" in explore_nc or "GlassEffectContainer" in shell_code_nc:
     fail(gate, "GlassEffectContainer 回归顶/底栏")
-elif "TabView(selection:" not in shell_code_nc or "tabViewBottomAccessory" not in shell_code_nc:
-    fail(gate, "底栏未走系统 TabView/bottomAccessory")
-elif "GlassSegmentedBar" in shell_code_nc or "GlassPlatter" in shell_code_nc:
-    fail(gate, "自研玻璃底衬/分段回归")
+elif "UI2Dock(" not in shell_code_nc or "safeAreaInset(edge: .bottom" not in shell_code_nc:
+    fail(gate, "底栏未走 8941c06 回归 Dock+safeAreaInset")
 else:
-    ok(gate, "系统 TabView+bottomAccessory，无自研容器/底衬")
+    ok(gate, "8941c06 顶底栏回归，无 GlassEffectContainer 罩按钮")
 
 # 门10 间距体系（2026-12-26 kotiya 提示词）：4 倍数层级
 # 页边距24/卡间16/标题说明8/文字图标4，真实视觉间距
@@ -547,16 +545,13 @@ grep -q "真实音色" midi/App/Core/CorePlayer.swift || bad "iOS 预览真实�
 grep -q "真实音色" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓预览真实音色标注丢失"
 echo "预览音色门通过"
 
-say "6m. 原生导航门 (27.8.15，拆自研 Dock/顶栏)"
-if grep -rn "struct GlassPlatter\|struct GlassSegmentedBar\|struct GlassCircleLabel\|struct UI2Dock:" midi/App --include='*.swift' | grep -q .; then
-  bad "自研玻璃底衬/分段/Dock 回归"
-fi
+say "6m. 顶底栏回归门 (27.8.16，8941c06 原样回归只拆容器)"
 if grep -rn "GlassEffectContainer" midi/App/UI2/UI2Shell.swift midi/App/UI2/UI2Explore.swift midi/App/UI2/UI2Studio.swift | grep -v "^[^:]*:[0-9]*: *//" | grep -q .; then
   bad "GlassEffectContainer 罩按钮组回归"
 fi
-grep -q "TabView(selection:" midi/App/UI2/UI2Shell.swift || bad "系统 TabView 丢失"
-grep -q "tabViewBottomAccessory" midi/App/UI2/UI2Shell.swift || bad "bottomAccessory 丢失"
-grep -q "pickerStyle(.segmented)" midi/App/DesignSystem/GlassComponents.swift || bad "原生 segmented 丢失"
+grep -q "UI2Dock(" midi/App/UI2/UI2Shell.swift || bad "回归 Dock 丢失"
+grep -q "safeAreaInset(edge: .bottom" midi/App/UI2/UI2Shell.swift || bad "Dock safeAreaInset 承载丢失"
+grep -q "struct GlassSegmentedBar" midi/App/DesignSystem/GlassComponents.swift || bad "回归玻璃分段丢失"
 if grep -q "mochiPressDeform" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt; then bad "安卓 Dock 黑盒形变回归"; fi
 echo "原生导航门通过"
 

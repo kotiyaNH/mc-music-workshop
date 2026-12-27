@@ -1364,3 +1364,183 @@ extension View {
         }
     }
 }
+
+// MARK: - 悬浮栏玻璃底衬（27.8.12 原样回归（27.8.16），仅拆 GlassEffectContainer 罩按钮层）
+//
+// 根因定性（真机多轮）：UISegmentedControl 静息态
+// 本来就是深灰平色轨道（内容层控件，玻璃只在
+// 按压拖动时短暂成透镜），指望它静息有液态
+// 玻璃反光永远等不到；UIButton glass 在纯黑
+// 画布上没内容可折射只剩暗色。正确结构：
+// 玻璃做浮动底衬（platter），控件坐在玻璃上。
+// 铁律：底衬是兄弟层非祖先层，non-interactive
+// + allowsHitTesting(false) 关死，永远不进命中
+// 链；interactive 只给控件本体；每钮显式
+// contentShape 与视觉形状一致。禁 clear 玻璃
+// （不自适应明暗、纯黑下近全透明）。
+
+/// 玻璃底衬：tint 身体 + regular 玻璃折射 +
+/// 边缘高光渐变描边 + 柔和投影。只长相不命中。
+struct GlassPlatter<S: Shape>: View {
+    let shape: S
+    var body: some View {
+        shape
+            .fill(DesignTokens.barGlassTint)
+            .glassEffect(.regular, in: shape)
+            .overlay(shape.stroke(
+                LinearGradient(
+                    colors: [DesignTokens.glassHighlight,
+                             DesignTokens.glassHighlightLow,
+                             DesignTokens.glassStroke],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing),
+                lineWidth: 0.5))
+            .shadow(color: DesignTokens.shadow,
+                    radius: 12, x: 0, y: 4)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 玻璃栏分段：胶囊玻璃底衬 + plain Button 段 +
+/// 选中滑块液态滑动。文字段（顶栏）与图标段
+/// （底栏）共用；点已选中段走 onReselect
+/// （震动反馈不缺席）。段高撑满胶囊，命中面
+/// = 整段矩形，不靠字形。
+struct GlassSegmentedBar<T: Hashable>: View {
+    struct Option {
+        let value: T
+        let title: String?
+        let systemImage: String?
+        let label: String
+        init(value: T, title: String) {
+            self.value = value
+            self.title = title
+            self.systemImage = nil
+            self.label = title
+        }
+        init(value: T, systemImage: String,
+             label: String) {
+            self.value = value
+            self.title = nil
+            self.systemImage = systemImage
+            self.label = label
+        }
+    }
+    let options: [Option]
+    @Binding var selection: T
+    var height: CGFloat = 48
+    /// 单段宽；nil = 等分撑满（底栏图标段）
+    var segmentWidth: CGFloat? = nil
+    var fontSize: CGFloat = 17
+    var iconSize: CGFloat = 22
+    var onReselect: (() -> Void)? = nil
+    @Namespace private var ns
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            GlassPlatter(shape: Capsule())
+            HStack(spacing: 2) {
+                ForEach(options, id: \.value) { option in
+                    segmentButton(option)
+                }
+            }
+            .padding(4)
+        }
+        .frame(height: height)
+        .animation(UI2Motion.resolve(
+            reduceMotion: reduceMotion,
+            .snappy(duration: 0.28)), value: selection)
+    }
+
+    private func segmentButton(_ option: Option)
+        -> some View {
+        let selected = selection == option.value
+        return Button {
+            if selected {
+                onReselect?()
+            } else {
+                selection = option.value
+            }
+        } label: {
+            Group {
+                if let title = option.title {
+                    Text(title)
+                        .font(.system(
+                            size: fontSize,
+                            weight: selected
+                                ? .bold : .semibold))
+                        .lineLimit(1)
+                } else if let image = option.systemImage {
+                    Image(systemName: image)
+                        .font(.system(
+                            size: iconSize,
+                            weight: .semibold))
+                }
+            }
+            .foregroundStyle(selected
+                ? DesignTokens.primaryInk
+                : DesignTokens.ink)
+            .frame(width: segmentWidth,
+                   height: height - 8)
+            .frame(maxWidth: segmentWidth == nil
+                   ? .infinity : nil)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(DesignTokens.primaryFill)
+                        .overlay(Capsule().stroke(
+                            LinearGradient(
+                                colors: [
+                                    DesignTokens
+                                        .glassHighlight,
+                                    DesignTokens
+                                        .glassHighlightLow],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 0.5))
+                        .matchedGeometryEffect(
+                            id: "glassSegmentSlider",
+                            in: ns)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(option.label)
+        .accessibilityAddTraits(
+            selected ? .isSelected : [])
+    }
+}
+
+/// 玻璃圆钮面：玻璃底衬圆 + 图标，Button/Menu
+/// 共用同一张脸。命中面整圆（contentShape），
+/// 不靠图标字形。
+struct GlassCircleLabel: View {
+    let systemImage: String
+    var diameter: CGFloat = 48
+    var iconSize: CGFloat = 17
+    var filled: Bool = false
+    var body: some View {
+        ZStack {
+            if filled {
+                Circle().fill(DesignTokens.primaryFill)
+                    .allowsHitTesting(false)
+            } else {
+                GlassPlatter(shape: Circle())
+            }
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize,
+                              weight: .semibold))
+                .foregroundStyle(filled
+                    ? DesignTokens.primaryInk
+                    : DesignTokens.ink)
+                .allowsHitTesting(false)
+        }
+        .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+    }
+}
+

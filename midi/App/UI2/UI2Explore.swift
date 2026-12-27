@@ -548,7 +548,7 @@ extension UI2ExploreView {
             topBarHaptic()
             chromeHidden.toggle()
         } label: {
-            NativeCircleLabel(
+            GlassCircleLabel(
                 systemImage: chromeHidden
                     ? "chevron.down" : "chevron.up",
                 diameter: chromeButtonSize,
@@ -608,7 +608,7 @@ extension UI2ExploreView {
                         : "rectangle.stack")
             }
         } label: {
-            NativeCircleLabel(
+            GlassCircleLabel(
                 systemImage: "line.3.horizontal",
                 diameter: chromeButtonSize,
                 iconSize: isLandscape ? 15 : 17)
@@ -643,24 +643,24 @@ extension UI2ExploreView {
     /// 三段恒显玻璃胶囊：高与圆钮齐（竖 48/横 41），
     /// 段宽约 72×3，393 宽组间隙约 16.5 不溢出。
     private var collectionSegment: some View {
-        // 系统原生 segmented Picker（27.8.15 拆
-        // 自研玻璃分段）：三段恒显、总宽 216，
-        // 切换震动经 Binding set，状态清理同旧。
-        Picker("", selection: Binding(
-            get: { collectionMode },
-            set: { mode in
-                topBarHaptic()
-                collectionBinding.wrappedValue = mode
-            })) {
-            ForEach(segmentModes, id: \.self) { mode in
-                Text(mode.label).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: DesignTokens.scaled(
-                   72, landscape: isLandscape) * 3,
-               height: chromeButtonSize)
+        // 玻璃底衬胶囊 + plain 段（GlassSegmentedBar）：
+        // 静息即有反光折射，选中滑块实心反色；
+        // 点已选中段震动。段宽 72×3、高与圆钮齐。
+        GlassSegmentedBar(
+            options: segmentModes.map {
+                .init(value: $0, title: $0.label)
+            },
+            selection: Binding(
+                get: { collectionMode },
+                set: { mode in
+                    topBarHaptic()
+                    collectionBinding.wrappedValue = mode
+                }),
+            height: chromeButtonSize,
+            segmentWidth: DesignTokens.scaled(
+                72, landscape: isLandscape) - 4,
+            fontSize: isLandscape ? 15 : 17,
+            onReselect: { topBarHaptic() })
     }
 
     private var timbreLabel: String {
@@ -1556,7 +1556,7 @@ extension UI2ExploreView {
                 }
             }
             .frame(width: geo.size.width,
-                   height: isLandscape ? 64 : 100)
+                   height: isLandscape ? 56 : 72)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 .snappy(duration: 0.28)), value: filter)
@@ -1566,7 +1566,7 @@ extension UI2ExploreView {
             .contentShape(Rectangle())
             .simultaneousGesture(dialDrag)
         }
-        .frame(height: isLandscape ? 64 : 100)
+        .frame(height: isLandscape ? 56 : 72)
         .sensoryFeedback(.selection, trigger: filter)
         .sensoryFeedback(.selection, trigger: exportFilter)
     }
@@ -1610,9 +1610,9 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
-        .rotationEffect(.radians(Double(x / 1040)))
+        // 27.8.16 文字水平不倾斜
         .offset(x: x,
-                y: (isLandscape ? -24 : -38) + arcDrop(x))
+                y: isLandscape ? -16 : -20)
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1651,9 +1651,9 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .scaleEffect(selected ? 1.08 : 1)
-        .rotationEffect(.radians(Double(x / 1040)))
+        // 27.8.16 文字水平不倾斜
         .offset(x: x,
-                y: (isLandscape ? 6 : 0) + arcDrop(x))
+                y: isLandscape ? 10 : 12)
         .accessibilityLabel(item.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1667,8 +1667,8 @@ extension UI2ExploreView {
                 .fill(DesignTokens.ink.opacity(center ? 0.95 : 0.25))
                 .frame(width: center ? 2 : 1.5,
                        height: center ? 13 : 7)
-                .rotationEffect(.radians(Double(x / 1040)))
-                .offset(x: x, y: (isLandscape ? 26 : 34) + arcDrop(x))
+                // 27.8.16 文字水平不倾斜
+                .offset(x: x, y: isLandscape ? 24 : 30)
         }
     }
 
