@@ -1428,6 +1428,9 @@ extension UI2ExploreView {
                 }
                 .padding(.leading, DesignTokens.gap)
             }
+            // 尾部给 overlay 三点菜单预留 44，
+            // 收藏星/播放状态图标不再被菜单压住
+            .padding(.trailing, 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -1482,7 +1485,7 @@ extension UI2ExploreView {
                     .font(.system(size: 11, weight: .bold))
             }
             .foregroundStyle(DesignTokens.inkSecondary)
-            .frame(minHeight: 32)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
