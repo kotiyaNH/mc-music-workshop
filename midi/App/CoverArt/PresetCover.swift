@@ -688,6 +688,8 @@ struct CoverPickerView: View {
             Text("预制封面")
                 .font(.headline)
                 .foregroundStyle(DesignTokens.ink)
+            // 预制格限宽 560：iPad sheet 格不再
+            // 涨到 155，手机 4 列口径不变
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(PresetCover.all) { preset in
                     Button {
@@ -705,6 +707,7 @@ struct CoverPickerView: View {
                     .accessibilityLabel("预制封面 \(preset.name)")
                 }
             }
+            .frame(maxWidth: 560, alignment: .leading)
         }
     }
 

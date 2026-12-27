@@ -765,9 +765,15 @@ struct UI2FeaturesView: View {
     /// 已入单显示行数（按歌单存）：网格格内
     /// Lazy 不生效，大歌单全量建行展开即卡。
     @State private var visibleTrackCounts: [String: Int] = [:]
+    /// 歌单页实测内宽：列数按宽分档
+    @State private var playlistsWidth: CGFloat = 0
 
     private var playlistsTab: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        // 列数按可用宽：手机竖 1、横屏/iPad 2、
+        // 宽屏 3，最大化窗歌单卡不再拉满整行
+        let playlistCols = playlistsWidth >= 1000 ? 3
+            : (playlistsWidth >= 640 ? 2 : 1)
+        return ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 12) {
                 HStack(spacing: 8) {
                     featureField($newName, hint: "新歌单名称")
@@ -802,27 +808,26 @@ struct UI2FeaturesView: View {
                         .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
-                // 横屏双列/竖屏单列同一网格只改列数：
-                // 旧版横网格竖 ForEach 两棵树，旋转
-                // 歌单卡重建、重命名框焦点与键盘丢失。
+                // 同一网格只改列数：旧版横网格竖
+                // ForEach 两棵树，旋转歌单卡重建、
+                // 重命名框焦点与键盘丢失。
                 let trackIndex = UI2PlaylistStore
                     .trackIndex(library.tracks)
                 LazyVGrid(columns: Array(
                     repeating: GridItem(.flexible(),
                                         spacing: 12),
-                    count: isCompactHeight ? 2 : 1),
+                    count: playlistCols),
                     spacing: 12) {
                     ForEach(store.playlists) { playlist in
                         playlistCard(playlist, trackIndex: trackIndex)
                             .frame(maxHeight: .infinity,
                                    alignment: .top)
-                            // 横屏展开的歌单横跨双列，
+                            // 展开的歌单横跨整行，
                             // 曲目行不被半宽挤压、
                             // 另一列不留整行空洞
                             .gridCellColumns(
-                                isCompactHeight
-                                    && expandedID == playlist.id
-                                    ? 2 : 1)
+                                expandedID == playlist.id
+                                    ? playlistCols : 1)
                     }
                 }
             }
@@ -831,6 +836,15 @@ struct UI2FeaturesView: View {
         .contentMargins(.bottom, 24, for: .scrollContent)
         // 滑列表交互式收键盘（新建/重命名输入时）
         .scrollDismissesKeyboard(.interactively)
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear {
+                    playlistsWidth = geo.size.width
+                }
+                .onChange(of: geo.size.width) { _, w in
+                    playlistsWidth = w
+                }
+        })
     }
 
     @ViewBuilder

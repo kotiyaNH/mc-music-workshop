@@ -92,6 +92,8 @@ struct UI2ExploreView: View {
     @Environment(\.colorScheme) private var exploreScheme
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
 
     /// iPhone 横屏紧凑（高约 390pt）：顶栏/头像行
     /// 横向并排、转盘压扁、大卡按可用高钳制；
@@ -116,8 +118,11 @@ struct UI2ExploreView: View {
     /// 转盘底与 Dock 顶间隙恒 16（不同组档，
     /// 不再人为压 4 破坏档位）。
     private var dialBottomInset: CGFloat {
-        DesignTokens.bottomClearancePadding(
-            landscape: isLandscape)
+        // 平板窗口内无 Dock：只留 16 呼吸，
+        // 旧口径含 Dock 避让悬空约 68 压末行
+        inTabletWindow ? 16
+            : DesignTokens.bottomClearancePadding(
+                landscape: isLandscape)
     }
     /// 大卡底部避让 = 筛选底距 + 筛选高
     /// （竖两行 80 / 横一行 44）+ 不同组
@@ -845,11 +850,15 @@ extension UI2ExploreView {
             let cardHeight = isLandscape
                 ? max(geo.size.height - 8, 0)
                 : min(max(geo.size.height - 8, 0),
-                      min(440, geo.size.width * 0.84) * 1.58)
+                      min(560, geo.size.width * 0.84) * 1.58)
             let cardWidth = isLandscape
                 ? min(geo.size.width * 0.46,
                       max(cardHeight * 1.85, 220))
-                : min(440, geo.size.width * 0.84)
+                // 宽屏卡宽封顶 560 并按高反推保
+                // 1.58 比例，最大化窗不再上下空一大截；
+                // 手机 0.84 宽口径不变
+                : min(560, geo.size.width * 0.84,
+                      max(cardHeight, 0) / 1.58)
             let sideMargin = max((geo.size.width - cardWidth) / 2, 0)
             // 3D 翻转闸门：scrollTransition 是滚动
             // 位置直驱、无动画曲线可 resolve，关

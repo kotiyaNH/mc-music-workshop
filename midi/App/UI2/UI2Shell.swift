@@ -53,6 +53,18 @@ enum UI2Landscape {
 
 /// 根导航四页：曲库 / 工坊 / 搜索音色 / 中控。
 /// 底栏只显 SF Symbol，title 仅供无障碍朗读。
+/// 平板多窗口内无 Dock：悬浮件底距只留呼吸，
+/// 不叠 Dock 避让悬空压内容（夜审第4轮）
+private struct UI2InTabletWindowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var ui2InTabletWindow: Bool {
+        get { self[UI2InTabletWindowKey.self] }
+        set { self[UI2InTabletWindowKey.self] = newValue }
+    }
+}
+
 enum UI2Tab: String, CaseIterable, Identifiable, Hashable {
     case explore
     case workshop
@@ -351,7 +363,9 @@ struct UI2Dock: View {
                 }
             }
         }
-        .frame(maxWidth: isLandscape ? 560 : .infinity)
+        // 宽屏单页（Stage Manager）胶囊封顶 560，
+        // 不随窗宽拉满、四段被撑成巨段
+        .frame(maxWidth: 560)
         .padding(.horizontal, DesignTokens.margin)
         // iPhone 17 贴底边恢复：safeAreaInset 内坐标
         // 须用物理口径（距物理底16），旧 dockBottomPadding
@@ -838,6 +852,7 @@ struct UI2RootView: View {
                     }
                     .onEnded { _ in dragBases[item] = nil })
             page(for: item)
+                .environment(\.ui2InTabletWindow, true)
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
                 .clipped()

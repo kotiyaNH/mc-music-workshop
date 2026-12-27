@@ -112,8 +112,11 @@ struct UI2RootContainer: View {
                 .background(.regularMaterial,
                             in: RoundedRectangle(
                                 cornerRadius: 20))
+                // 宽屏浮卡封顶 560 居中，不拉满整宽
+                .frame(maxWidth: 560)
                 .padding(.horizontal, 24)
-                .frame(maxHeight: .infinity,
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity,
                        alignment: .bottom)
                 .padding(.bottom, 96)
                 .zIndex(9)

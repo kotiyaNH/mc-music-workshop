@@ -25,6 +25,8 @@ struct UI2SearchSoundView: View {
     private var searchReduceMotion
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
 
     /// iPhone 横屏紧凑：双段+搜索框并排一行、
     /// 列表双列、Dock 避让缩小；竖屏零变化。
@@ -243,8 +245,10 @@ struct UI2SearchSoundView: View {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
                     // 批量栏底 = Dock 顶 + 10（物理）：
-                    // 末行避让含 16 间隙，减 6 即 10
-                    .padding(.bottom, dockClearance - 6)
+                    // 末行避让含 16 间隙，减 6 即 10；
+                    // 平板窗口内无 Dock 只留 16
+                    .padding(.bottom, inTabletWindow
+                        ? 16 : dockClearance - 6)
                     .transition(.gradientBlurPop)
             }
         }
@@ -1269,10 +1273,12 @@ struct UI2ControlView: View {
     // MARK: 2x2 Bento（回调注入接线）
 
     private var bentoGrid: some View {
+        // 按可用宽自适应：手机竖 2 列、横屏/iPad
+        // 4 列，最大化窗不再 2 列巨格极扁
         LazyVGrid(
-            columns: Array(
-                repeating: GridItem(.flexible(), spacing: 12),
-                count: isLandscape ? 4 : 2),
+            columns: [GridItem(
+                .adaptive(minimum: 160, maximum: 220),
+                spacing: 12)],
             spacing: 12) {
             BentoGlassTile(icon: "pencil.and.list.clipboard",
                            title: "MIDI 编辑") {

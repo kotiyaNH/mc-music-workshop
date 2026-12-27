@@ -2140,6 +2140,10 @@ struct UI2WorkshopView: View {
                             dampingFraction: 0.78)),
                     value: expanded)
             }
+            // 宽窗堆叠卡封顶 860 居中，最大化窗
+            // 不再单列拉满 1300；手机宽不变
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
             .padding(.bottom, 16)
@@ -3515,6 +3519,8 @@ struct UI2WorkshopView: View {
                     .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.6))
             }
+            // 背包格限宽 420：宽窗格不再涨到 139，
+            // 手机卡内宽不变
             LazyVGrid(columns: Array(
                 repeating: GridItem(.flexible(), spacing: 5),
                 count: 9), spacing: 5) {
@@ -3569,6 +3575,7 @@ struct UI2WorkshopView: View {
                                            ? .isSelected : [])
                 }
             }
+            .frame(maxWidth: 420, alignment: .leading)
             Text("底行 0-8 为快捷栏（描边更亮）。")
                 .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(onCard(0.6))
@@ -5003,21 +5010,17 @@ struct UI2WorkshopView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical,
                              isCompactHeight ? 28 : 60)
-                } else if isCompactHeight {
-                    // 横屏记录双列，利用宽度少滚动
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 10),
-                        GridItem(.flexible(), spacing: 10),
-                    ], spacing: 10) {
+                } else {
+                    // 按可用宽自适应列：手机 1 列、
+                    // 横屏/iPad 2 列、宽屏 3 列
+                    LazyVGrid(columns: [GridItem(
+                        .adaptive(minimum: 340),
+                        spacing: 10)], spacing: 10) {
                         ForEach(session.exportRecords) { record in
                             recordRow(record)
                                 .frame(maxHeight: .infinity,
                                        alignment: .top)
                         }
-                    }
-                } else {
-                    ForEach(session.exportRecords) { record in
-                        recordRow(record)
                     }
                 }
             }
