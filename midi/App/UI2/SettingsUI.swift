@@ -567,7 +567,7 @@ struct UI2SettingsSheet: View {
             // 标题深字、图标橙点缀，删彩虹分组色
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .foregroundStyle(DesignTokens.duetOrange)
+                    .foregroundStyle(DesignTokens.accent)
                 Text(title)
                     .foregroundStyle(DesignTokens.ink)
             }

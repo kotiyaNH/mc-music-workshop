@@ -317,9 +317,15 @@ private val WsFieldFill: Color
 
 /** 卡内警告/危险字：浅色压深保对比，深色保持亮色。 */
 private val WsWarn: Color
-    get() = if (Win.isDark) Color(0xFFFFD166) else Color(0xFF8A6D1F)
+    get() = if (Win.isDark) Color(0xFFFFD166) else Color(0xFF7A5E14)
 private val WsDanger: Color
-    get() = if (Win.isDark) Color(0xFFF2A9B8) else Color(0xFFA94F63)
+    get() = if (Win.isDark) Color(0xFFF2A9B8) else Color(0xFF96455A)
+
+/** 橙色当字色双态：D97757 小字浅卡仅 2.3:1、深卡 3.9:1
+ * 双挂 AA；浅压 B44A24（4.6:1）、深提 F0A583（6+:1）。
+ * 橙作底/描边仍用 DuetTokens.Orange。 */
+private val WsOrangeText: Color
+    get() = if (Win.isDark) Color(0xFFF0A583) else Color(0xFFB44A24)
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
 internal data class Ui2WsParsed(val song: MidiSong, val warning: String?)
@@ -3267,7 +3273,7 @@ internal fun Ui2WorkshopPanel(
             parseWarning?.let {
                 Text(
                     "⚠ $it",
-                    color = Color(0xFFB7791F), fontSize = 12.sp,
+                    color = WsWarn, fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -3403,7 +3409,7 @@ internal fun Ui2WorkshopPanel(
                     "当前来源是存档里已有的歌：声部/布局/" +
                         "模拟器只对所选歌生效，这一步不参与" +
                         "生成。换方式后才会显示。",
-                    color = DuetTokens.Orange.copy(alpha = 0.9f),
+                    color = WsOrangeText,
                     fontSize = if (wide) 14.sp else 13.sp,
                 )
             } else when {
@@ -3559,7 +3565,7 @@ internal fun Ui2WorkshopPanel(
                                 for (warning in scanned.warnings) {
                                     Text(
                                         warning,
-                                        color = wsInk(0.65f),
+                                        color = wsInk(0.75f),
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -3569,7 +3575,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "曲库为空：先导入一首 MIDI 再来工坊，" +
                                 "或切到「存档里已有的歌」来源。",
-                            color = DuetTokens.Orange.copy(alpha = 0.9f),
+                            color = WsOrangeText,
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
                     } else {
@@ -3589,7 +3595,7 @@ internal fun Ui2WorkshopPanel(
                                 " · 导出名默认「" +
                                 songDefaultName() +
                                 "」，去 06 可改",
-                            color = wsInk(0.65f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                         parseError?.let {
@@ -3655,10 +3661,10 @@ internal fun Ui2WorkshopPanel(
                             colors = MochiTextFieldDefaults.colors(
                                 container = WsFieldFill,
                                 content = WsInk,
-                                placeholder = wsInk(0.5f),
+                                placeholder = wsInk(0.75f),
                                 cursor = WsInk,
-                                icon = wsInk(0.7f),
-                                supporting = wsInk(0.65f),
+                                icon = wsInk(0.75f),
+                                supporting = wsInk(0.75f),
                             ),
                         )
                         Spacer(Modifier.height(8.dp))
@@ -3706,7 +3712,7 @@ internal fun Ui2WorkshopPanel(
                         if (filteredSongs.isEmpty()) {
                             Text(
                                 "没有匹配「$batchSearch」的歌",
-                                color = wsInk(0.7f),
+                                color = wsInk(0.75f),
                                 fontSize = 12.sp,
                             )
                             Spacer(Modifier.height(8.dp))
@@ -3796,7 +3802,7 @@ internal fun Ui2WorkshopPanel(
                                             Text(
                                                 item.subtitleFor(displayTitle(item)),
                                                 color = if (sel) {
-                                                    WsOnSelected.copy(alpha = 0.6f) } else { wsInk(0.65f) },
+                                                    WsOnSelected.copy(alpha = 0.6f) } else { wsInk(0.75f) },
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                             )
@@ -3830,7 +3836,7 @@ internal fun Ui2WorkshopPanel(
                     val channels = parsed?.channels ?: emptyList()
                     if (channels.isEmpty()) {
                         Text("暂无声部",
-                            color = DuetTokens.Orange.copy(alpha = 0.9f),
+                            color = WsOrangeText,
                             fontSize = if (wide) 14.sp else 13.sp)
                     }
                     // 声部块：标题行 + 音色横滑行，窄窗不挤；
@@ -3866,7 +3872,7 @@ internal fun Ui2WorkshopPanel(
                                     )
                                     Text(
                                         "${ch.noteCount} 音符",
-                                        color = wsInk(0.7f),
+                                        color = wsInk(0.75f),
                                         fontSize = 11.sp,
                                     )
                                 }
@@ -3945,7 +3951,7 @@ internal fun Ui2WorkshopPanel(
                             } else {
                                 "选曲解析后自动估算占地"
                             },
-                            color = DuetTokens.Orange.copy(alpha = 0.9f),
+                            color = WsOrangeText,
                             fontSize = if (wide) 14.sp else 13.sp,
                         )
                     } else {
@@ -4066,12 +4072,12 @@ internal fun Ui2WorkshopPanel(
                                                     content =
                                                         WsInk,
                                                     placeholder =
-                                                        wsInk(0.5f),
+                                                        wsInk(0.75f),
                                                     cursor =
                                                         WsInk,
-                                                    icon = wsInk(0.7f),
+                                                    icon = wsInk(0.75f),
                                                     supporting =
-                                                        wsInk(0.65f),
+                                                        wsInk(0.75f),
                                                 ),
                                     )
                                 }
@@ -4105,7 +4111,7 @@ internal fun Ui2WorkshopPanel(
                                 "）；世界导出在出生点" +
                                 " 0,10,0 附近。"
                         },
-                        color = DuetTokens.Orange.copy(alpha = 0.9f),
+                        color = WsOrangeText,
                         fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(4.dp))
@@ -4215,7 +4221,7 @@ internal fun Ui2WorkshopPanel(
                             "一次注入同一份存档副本。每首" +
                             "各自曲名、指令名和文件拆分；" +
                             "声部/移调按原曲，不带当前混音。",
-                        color = DuetTokens.Orange.copy(alpha = 0.9f),
+                        color = WsOrangeText,
                         fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -4330,7 +4336,7 @@ internal fun Ui2WorkshopPanel(
                                             ) + " · 约 " +
                                                 "${split.fileCount} 个文件" +
                                                 "（${split.bucketCount} 桶）",
-                                            color = wsInk(0.65f),
+                                            color = wsInk(0.75f),
                                             fontSize = 11.sp,
                                             maxLines = 1,
                                         )
@@ -4370,10 +4376,10 @@ internal fun Ui2WorkshopPanel(
                                         MochiTextFieldDefaults.colors(
                                             container = WsFieldFill,
                                             content = WsInk,
-                                            placeholder = wsInk(0.5f),
+                                            placeholder = wsInk(0.75f),
                                             cursor = WsInk,
-                                            icon = wsInk(0.7f),
-                                            supporting = wsInk(0.65f),
+                                            icon = wsInk(0.75f),
+                                            supporting = wsInk(0.75f),
                                         ),
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -4424,10 +4430,10 @@ internal fun Ui2WorkshopPanel(
                                         MochiTextFieldDefaults.colors(
                                             container = WsFieldFill,
                                             content = WsInk,
-                                            placeholder = wsInk(0.5f),
+                                            placeholder = wsInk(0.75f),
                                             cursor = WsInk,
-                                            icon = wsInk(0.7f),
-                                            supporting = wsInk(0.65f),
+                                            icon = wsInk(0.75f),
+                                            supporting = wsInk(0.75f),
                                         ),
                                 )
                                 Text(
@@ -4437,7 +4443,7 @@ internal fun Ui2WorkshopPanel(
                                             ?: "将原样生成 /function " +
                                                 batchCommand(item)
                                     } ?: "已自动填好；不改带内容哈希防同名",
-                                    color = wsInk(0.65f),
+                                    color = wsInk(0.75f),
                                     fontSize = 11.sp,
                                 )
                                 split.warning?.let { warning ->
@@ -4477,7 +4483,7 @@ internal fun Ui2WorkshopPanel(
                                 "把勾选的歌全部注入生成一份" +
                                 "副本，原存档不动。进世界分别" +
                                 "输入每首的 /function 指令名播放。",
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                     }
@@ -4991,7 +4997,7 @@ internal fun Ui2WorkshopPanel(
                     if (Win.isDark) {
                         Color(0xFF5A3A28)
                     } else {
-                        Color(0xFFD97757)
+                        Color(0xFFB44A24)
                     }
                 } else {
                     Ui2.CardFill
@@ -5061,7 +5067,8 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             heroSub,
                             color = if (heroReady) {
-                                DuetTokens.Orange.copy(alpha = 0.9f)
+                                // 橙字压橙底 1.0:1 白配白同类，改白
+                                Color.White.copy(alpha = 0.92f)
                             } else {
                                 Win.TextDim
                             },
@@ -5155,10 +5162,10 @@ internal fun Ui2WorkshopPanel(
                         colors = MochiTextFieldDefaults.colors(
                             container = WsFieldFill,
                             content = WsInk,
-                            placeholder = wsInk(0.5f),
+                            placeholder = wsInk(0.75f),
                             cursor = WsInk,
-                            icon = wsInk(0.7f),
-                            supporting = wsInk(0.65f),
+                            icon = wsInk(0.75f),
+                            supporting = wsInk(0.75f),
                         ),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -5213,10 +5220,10 @@ internal fun Ui2WorkshopPanel(
                         colors = MochiTextFieldDefaults.colors(
                             container = WsFieldFill,
                             content = WsInk,
-                            placeholder = wsInk(0.5f),
+                            placeholder = wsInk(0.75f),
                             cursor = WsInk,
-                            icon = wsInk(0.7f),
-                            supporting = wsInk(0.65f),
+                            icon = wsInk(0.75f),
+                            supporting = wsInk(0.75f),
                         ),
                     )
                     Text(
@@ -5235,7 +5242,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             WsDanger
                         } else {
-                            wsInk(0.65f)
+                            wsInk(0.75f)
                         },
                         fontSize = 11.sp,
                     )
@@ -5399,7 +5406,7 @@ internal fun Ui2WorkshopPanel(
                                 } else {
                                     ""
                                 },
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -5436,7 +5443,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "只生成 .mcpack 文件，不选存档、" +
                                 "不注入",
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                     } else if (functionMode && isSongSource) {
@@ -5457,7 +5464,7 @@ internal fun Ui2WorkshopPanel(
                             "点按钮选存档 → 确认 → 自动注入" +
                                 "生成副本 → 选保存位置；" +
                                 "原存档不动",
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                     } else if (functionMode) {
@@ -5473,7 +5480,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "函数写进这个存档的副本并打包" +
                                 "导出，原存档不动",
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                         if (!sourceReady) {
@@ -5980,7 +5987,7 @@ internal fun Ui2WorkshopPanel(
                         Text(
                             "打包保持进来状态；加密/解密" +
                                 "你点了才改，原包不动。",
-                            color = wsInk(0.7f),
+                            color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -6387,9 +6394,9 @@ private fun Ui2StepCard(
                 Text(
                     step.number,
                     color = if (expanded || selected) {
-                        DuetTokens.Orange
+                        WsOrangeText
                     } else {
-                        DuetTokens.Orange.copy(alpha = 0.72f)
+                        WsOrangeText.copy(alpha = 0.85f)
                     },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -6606,7 +6613,7 @@ private fun ui2WsBlockBase(blockId: String): Color =
         "structure_void" -> Color(0xFFE5989B)
         "deny" -> Color(0xFFC0392B)
         "allow" -> Color(0xFF4C9A5B)
-        "border_block" -> Color(0xFFB7791F)
+        "border_block" -> WsWarn
         else -> Color(0xFF8A94A6)
     }
 
@@ -6766,7 +6773,7 @@ private fun Ui2WsBlockGrid(
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text(id.substringAfter(':'),
-                            color = wsInk(0.65f),
+                            color = wsInk(0.75f),
                             fontSize = 9.sp, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
@@ -6823,7 +6830,7 @@ private fun Ui2WsBackpackGrid(
                         onClick = { onSelect(index) },
                     ) {
                         Text("$index",
-                            color = wsInk(0.55f),
+                            color = wsInk(0.75f),
                             fontSize = 9.sp,
                             modifier = Modifier.align(Alignment.TopStart)
                                 .padding(start = 4.dp, top = 4.dp))
@@ -6898,7 +6905,7 @@ private fun Ui2WsLayoutPreview(kind: LayoutKind, modifier: Modifier) {
             moveTo(pts.first().x, pts.first().y)
             pts.drop(1).forEach { lineTo(it.x, it.y) }
         }
-        drawPath(path, wsInk(0.55f),
+        drawPath(path, wsInk(0.75f),
             style = Stroke(width = 2.5f, cap = StrokeCap.Round,
                 join = StrokeJoin.Round))
         pts.forEachIndexed { i, p ->
@@ -6950,7 +6957,7 @@ private fun Ui2WsLayoutGrid(
 
 private fun ui2WsSoundColor(sound: Sound): Color = when (sound) {
     // 音色语义色相保留；浅色压深一档，浅暖卡上波形可读
-    Sound.HARP -> if (Win.isDark) Color(0xFFF2C14E) else Color(0xFFB7791F)
+    Sound.HARP -> if (Win.isDark) Color(0xFFF2C14E) else WsWarn
     Sound.BASS -> if (Win.isDark) Color(0xFF7FB3D5) else Color(0xFF3E7CB1)
     Sound.GUITAR -> if (Win.isDark) Color(0xFFE5989B) else Color(0xFFC65B5B)
     Sound.FLUTE -> if (Win.isDark) Color(0xFF95D5B2) else Color(0xFF2E7D5B)
@@ -7021,7 +7028,7 @@ private fun Ui2WsSoundGrid(selected: Sound, onSelect: (Sound) -> Unit) {
                 Text(s.label, color = WsInk, fontSize = 12.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("MIDI ${s.base}",
-                    color = wsInk(0.6f),
+                    color = wsInk(0.75f),
                     fontSize = 9.sp, maxLines = 1)
             }
         }
@@ -7111,7 +7118,7 @@ private fun Ui2WsSyntaxGrid(
                     Spacer(Modifier.height(6.dp))
                     Text(label, color = WsInk, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(sample, color = wsInk(0.72f),
+                    Text(sample, color = wsInk(0.85f),
                         fontSize = 10.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                 }
@@ -7136,7 +7143,7 @@ private fun Ui2WsSyntaxGrid(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold, maxLines = 1)
                             Text(sample,
-                                color = wsInk(0.72f),
+                                color = wsInk(0.85f),
                                 fontSize = 10.sp, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
                         }

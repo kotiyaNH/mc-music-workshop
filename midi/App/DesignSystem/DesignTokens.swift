@@ -37,7 +37,7 @@ enum DesignTokens {
     /// 小字与图标不达 4.5:1，故上调（仍弱于次级）。
     static let inkTertiary = adaptive(
         dark: UIColor.white.withAlphaComponent(0.64),
-        light: UIColor(rgb: 0x7A6E62))
+        light: UIColor(rgb: 0x65584C))
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
     static var danger: Color {

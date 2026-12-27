@@ -366,13 +366,22 @@ struct UI2WorkshopView: View {
         colorScheme == .light ? DesignTokens.ink : .white
     }
     private func onCard(_ alpha: Double) -> Color {
-        onCard.opacity(alpha)
+        // AA 地板：浅卡小字 alpha<0.72 对比<4.5:1
+        // （0.6 仅 3.9:1、0.45 仅 2.6:1，黑配黑根源之一），
+        // 深卡 0.6 已 6.8:1 不动。层级靠字号字重，不靠糊字。
+        onCard.opacity(colorScheme == .light
+                       ? max(alpha, 0.72) : alpha)
     }
     /// 卡内面板/描边填充：深卡白透、浅卡墨透。
+    /// AA 上限：深卡白透 alpha 0.64 底变浅灰、白字仅
+    /// 2.0:1（命令样例白配白根源），0.51 亦仅 2.7:1；
+    /// 封顶 0.22 后白字 6.4:1 起。浅卡墨透同理封顶，
+    /// 深字压中灰不糊。描边/分隔同走此口无害。
     private func onCardFill(_ alpha: Double) -> Color {
-        colorScheme == .light
-            ? DesignTokens.ink.opacity(alpha * 0.55)
-            : Color.white.opacity(alpha)
+        let capped = min(alpha, 0.22)
+        return colorScheme == .light
+            ? DesignTokens.ink.opacity(capped * 0.55)
+            : Color.white.opacity(capped)
     }
     /// iPhone 横屏 .compact（高约 390pt）：流水线
     /// 改左步骤栏+右内容分栏；竖屏 .regular 恒走
@@ -522,13 +531,13 @@ struct UI2WorkshopView: View {
             hex: colorScheme == .dark ? dark : light)
     }
     private var canvasError: Color {
-        canvasStatusColor(dark: 0xFF9D94, light: 0xC0392B)
+        canvasStatusColor(dark: 0xFF9D94, light: 0xB91C1C)
     }
     private var canvasSuccess: Color {
-        canvasStatusColor(dark: 0x7EE2A8, light: 0x1E7A46)
+        canvasStatusColor(dark: 0x7EE2A8, light: 0x166534)
     }
     private var canvasWarning: Color {
-        canvasStatusColor(dark: 0xFF9500, light: 0xB45309)
+        canvasStatusColor(dark: 0xFF9500, light: 0x9A3412)
     }
 
     private var effectiveTrack: CoreTrack? {
@@ -1121,7 +1130,7 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(onCardFill(0.9),
+                    .background(DesignTokens.primaryFill,
                                 in: Capsule())
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -2092,7 +2101,7 @@ struct UI2WorkshopView: View {
                                 : DesignTokens.inkSecondary)
                         Text(step.title)
                             .font(DesignTokens.serifTitleFont(15))
-                            .foregroundStyle(isOpen ? .white
+                            .foregroundStyle(isOpen ? onCard
                                              : DesignTokens.ink)
                             .lineLimit(1)
                     }
@@ -2158,7 +2167,7 @@ struct UI2WorkshopView: View {
                                 .font(.system(size: 11,
                                               weight: .bold,
                                               design: .monospaced))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color(hex: 0x2D2520))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(DesignTokens.duetOrange.opacity(isOpen ? 1 : 0.72),
@@ -2365,7 +2374,9 @@ struct UI2WorkshopView: View {
             .overlay(
                 Image(systemName: "music.note")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(onCard(0.9)))
+                    // 色块恒深棕：图标恒暖白（浅色 onCard
+                    // 是深墨，黑音符压深棕仅 1.3:1 黑配黑）
+                    .foregroundStyle(Color(hex: 0xF5F0E9)))
             .frame(width: 44, height: 44)
     }
 
@@ -2947,7 +2958,7 @@ struct UI2WorkshopView: View {
                     .frame(width: 42, alignment: .trailing)
             }
         }
-        .opacity(muted ? 0.55 : 1)
+        .opacity(muted ? 0.8 : 1)
     }
 
     private var mixerAnomaly: Bool {
@@ -3595,7 +3606,7 @@ struct UI2WorkshopView: View {
                     ?? session.estimate?.sizeX ?? session.side,
                 layout: session.layout,
                 layerEnabled: session.layerEnabled,
-                pal: Palette(isDark: true))
+                pal: Palette(isDark: colorScheme == .dark))
             if !session.commandPreview.isEmpty {
                 Text(commandSampleTitle)
                     .font(.system(size: 12, weight: .semibold))
@@ -3622,12 +3633,12 @@ struct UI2WorkshopView: View {
             if simulatorMode == 0 {
                 McSimulatorModule(preview: session.preview,
                                   resetKey: resetKey,
-                                  pal: Palette(isDark: true),
+                                  pal: Palette(isDark: colorScheme == .dark),
                                   entranceIndex: 4)
             } else {
                 McSimulator3DModule(preview: session.preview,
                                     resetKey: resetKey,
-                                    pal: Palette(isDark: true),
+                                    pal: Palette(isDark: colorScheme == .dark),
                                     entranceIndex: 5)
             }
         }

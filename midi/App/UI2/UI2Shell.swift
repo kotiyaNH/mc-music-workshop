@@ -228,7 +228,7 @@ struct UI2Backdrop: View {
             // 有壁纸时降至 35%（压暗改由壁纸滑杆控制，
             // 否则壁纸被遮罩埋掉）。
             DesignTokens.ambientVeil
-                .opacity(wallpaper.hasImage ? 0.35 : 1)
+                .opacity(wallpaper.hasImage ? 0.72 : 1)
             // 内容页背景不铺多线条（只开屏引导保留）：
             // 全屏游荡线压内容又费电，编号橙点缀在
             // 各页卡头保留即可。
@@ -452,7 +452,7 @@ struct UI2DockCoverButton: View {
                 PreparingPlaybackIndicator(color: .white)
                     .padding(5)
                     .background(Circle()
-                        .fill(.black.opacity(0.38)))
+                        .fill(.black.opacity(0.55)))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

@@ -286,7 +286,7 @@ struct Palette {
     // 文字
     var text: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
     var secondary: Color { isDark ? hex(0xBEB2A6) : hex(0x6E6258) }
-    var faint: Color { isDark ? hex(0x9A8D80) : hex(0x7A6E62) }
+    var faint: Color { isDark ? hex(0x9A8D80) : hex(0x65584C) }
     var border: Color { isDark ? Color.white.opacity(0.14)
                                : Color.black.opacity(0.16) }
     var borderStrong: Color { isDark ? Color.white.opacity(0.28)
@@ -342,12 +342,12 @@ struct Palette {
                                     : Color.black.opacity(0.055) }
     var keyWhite: Color { isDark ? hex(0xEDEDED) : hex(0xFFFFFF) }
     var keyBlack: Color { isDark ? hex(0x000000) : hex(0x1A1A1A) }
-    var keyLabel: Color { hex(0x666666) }
+    var keyLabel: Color { isDark ? hex(0x9A8D80) : hex(0x666666) }
 
     // LCD 走带屏（黑白灰：深色纯黑底近白字 / 浅色灰底近黑字）
     var displayBG: Color { isDark ? hex(0x000000) : hex(0xF3EDE3) }
     var displayText: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
-    var displayDim: Color { isDark ? hex(0x8E8E8E) : hex(0x6E6E6E) }
+    var displayDim: Color { isDark ? hex(0x8E8E8E) : hex(0x666666) }
 
     // 电平表（灰阶，顶部过载红保留）
     var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xF3EDE3) }
@@ -355,7 +355,7 @@ struct Palette {
     var meterYellow: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
     var meterRed: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
     var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD8CBBB) }
-    var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0xFFFFFF) }
+    var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0x2D2520) }
 
     var staffBG: Color { isDark ? hex(0x141414).opacity(0.65) : hex(0xFAF9F5).opacity(0.65) }
 

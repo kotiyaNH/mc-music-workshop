@@ -646,7 +646,7 @@ private fun SimPill(
                 selected -> Win.SelectedBg
                 else -> Win.ButtonBg
             },
-            content = if (primary) Win.OnAccent else Win.TextMain,
+            content = when { primary -> Win.OnAccent; selected -> Win.SelectedFg; else -> Win.TextMain },
             outline = if (primary) {
                 Color.Transparent
             } else {
@@ -660,7 +660,7 @@ private fun SimPill(
     ) {
         Text(
             label,
-            color = if (primary) Win.OnAccent else Win.TextMain,
+            color = when { primary -> Win.OnAccent; selected -> Win.SelectedFg; else -> Win.TextMain },
             fontSize = 12.sp,
             fontWeight = if (primary || selected) {
                 FontWeight.Bold

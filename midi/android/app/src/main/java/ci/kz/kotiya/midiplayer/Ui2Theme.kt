@@ -111,7 +111,7 @@ internal val WinDarkPalette = WinPalette(
     border = Color.White.copy(alpha = 0.20f),
     textMain = Color(0xFFF5F0E9),
     textDim = Color(0xFFBEB2A6),
-    textDisabled = Color(0xFF8A8A8A),
+    textDisabled = Color(0xFF9A8D80),
     displayBg = Color(0xFF1A1613),
     displayText = Color(0xFFF5F0E9),
     accent = Color(0xFFD97757),
@@ -120,7 +120,7 @@ internal val WinDarkPalette = WinPalette(
     selectedFg = Color.White,
     lyricBg = Color(0xFF2B231D),
     lyricFg = Color(0xFFD8D8D8),
-    closeHover = Color(0xFFA94F63),
+    closeHover = Color(0xFF96455A),
     laneEven = Color(0xFF2B231D),
     laneOdd = Color(0xFF1C1C1C),
     gridLine = Color(0xFF3A3A3A),
@@ -152,7 +152,7 @@ internal val WinLightPalette = WinPalette(
     border = Color.Black.copy(alpha = 0.11f),
     textMain = Color(0xFF2D2520),
     textDim = Color(0xFF6E6258),
-    textDisabled = Color(0xFF8A8A8A),
+    textDisabled = Color(0xFF75685C),
     displayBg = Color(0xFFFAF9F5),
     displayText = Color(0xFF2D2520),
     accent = Color(0xFFB44A24),
@@ -161,7 +161,7 @@ internal val WinLightPalette = WinPalette(
     selectedFg = Color.White,
     lyricBg = Color(0xFFF7F1E8),
     lyricFg = Color(0xFF333333),
-    closeHover = Color(0xFFA94F63),
+    closeHover = Color(0xFF96455A),
     laneEven = Color(0xFFFFFFFF),
     laneOdd = Color(0xFFF7F1E8),
     gridLine = Color(0xFFE6E6E6),
@@ -169,9 +169,9 @@ internal val WinLightPalette = WinPalette(
     rollBlackRow = Color(0xFFE7E7EC),
     keyWhite = Color(0xFFFFFFFF),
     keyBlack = Color(0xFF222222),
-    keyLabel = Color(0xFF777777),
-    playhead = Color(0xFFC65B5B),
-    green = Color(0xFF1E9E57),
+    keyLabel = Color(0xFF666666),
+    playhead = Color(0xFFB04A4A),
+    green = Color(0xFF177A44),
     greenSoft = Color.Black.copy(alpha = 0.10f),
 )
 
@@ -274,7 +274,7 @@ internal object Win {
             else Color.White.copy(alpha = a)
         }
     /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
-    val OnAccent: Color get() = Color.White
+    val OnAccent: Color get() = if (isDark) Color(0xFF2D2520) else Color.White
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
     val Danger: Color get() = if (isDark) Color(0xFFF2A9B8) else palette.closeHover
 }

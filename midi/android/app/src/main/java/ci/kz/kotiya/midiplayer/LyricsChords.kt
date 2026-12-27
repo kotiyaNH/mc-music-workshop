@@ -1107,7 +1107,7 @@ private fun ProgressionCard(
                     Text(
                         "第${seg.bar}小节·${seg.beat}拍",
                         color = if (isCurrent) {
-                            Win.OnAccent.copy(alpha = 0.75f)
+                            Win.OnAccent.copy(alpha = 0.92f)
                         } else {
                             Win.TextDisabled
                         },

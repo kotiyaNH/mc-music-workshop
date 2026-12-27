@@ -961,6 +961,36 @@ print("方式卡组隔离模拟通过")
 PYEOF
 echo "开局选方式/卡组隔离门通过"
 
+say "6y. 对比度AA门 (27.8.28 黑配黑白配白回归)"
+# iOS: onCard浅卡地板0.72/onCardFill封顶0.22/深棕块暖白音符
+grep -q 'max(alpha, 0.72)' midi/App/UI2/WorkshopUI.swift || bad "iOS onCard AA地板丢失"
+grep -q 'min(alpha, 0.22)' midi/App/UI2/WorkshopUI.swift || bad "iOS onCardFill AA上限丢失(灰底白字回归)"
+grep -q 'min(alpha, 0.22)' midi/App/UI2/McFolderUI.swift || bad "iOS McFolder onCardFill AA上限丢失"
+grep -q 'Color(hex: 0xF5F0E9)' midi/App/UI2/WorkshopUI.swift || bad "iOS深棕块音符未恒暖白(黑配黑回归)"
+! grep -q 'isOpen ? .white' midi/App/UI2/WorkshopUI.swift || bad "iOS横屏展开标题白字压浅卡残留"
+# 安卓: 橙字双态/OnAccent双态/封面罩0.62/Dock深墨音符/hero白副文
+grep -q 'WsOrangeText' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓橙字双态token丢失"
+! grep -q 'color = DuetTokens.Orange.copy(alpha = 0.9f)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓橙字压卡残留"
+grep -q 'if (isDark) Color(0xFF2D2520) else Color.White' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓OnAccent未双态(白字压橙3.1:1)"
+grep -q 'alpha = 0.62f' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓封面罩未保AA"
+grep -q 'tint = Color(0xFF2D2520)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓Dock音符未深墨(白压亮accent)"
+python3 - <<'PYEOF' || bad "对比度数值模拟失败"
+def lum(h):
+ c=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+ c=[x/12.92 if x<=0.03928 else ((x+0.055)/1.055)**2.4 for x in c]
+ return .2126*c[0]+.7152*c[1]+.0722*c[2]
+def cr(a,b):
+ x,y=sorted([lum(a),lum(b)],reverse=True);return (x+.05)/(y+.05)
+def blend(f,b,a):return ''.join(f'{round(int(f[i:i+2],16)*a+int(b[i:i+2],16)*(1-a)):02X}' for i in (0,2,4))
+assert cr('F5F0E9','4A3226')>=4.5          # 深棕块暖白音符
+assert cr(blend('FFFFFF','241D18',0.85),blend('FFFFFF','241D18',0.22))>=4.5  # 命令样例
+assert cr(blend('2D2520','F3EDE3',0.72),'F3EDE3')>=4.5  # 浅卡次级字地板
+assert cr('2D2520','D97757')>=4.5 and cr('FFFFFF','B44A24')>=4.5  # 橙底配字双态
+assert cr('B44A24','F3EDE3')>=4.5 and cr('F0A583','33291F')>=4.5  # 橙字双态
+print("对比度AA模拟通过")
+PYEOF
+echo "对比度AA门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

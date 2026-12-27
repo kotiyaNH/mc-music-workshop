@@ -1449,12 +1449,17 @@ struct WCMcFolderSection: View {
         colorScheme == .light ? DesignTokens.ink : .white
     }
     private func onCard(_ alpha: Double) -> Color {
-        onCard.opacity(alpha)
+        // AA 地板同 WorkshopUI：浅卡小字 alpha≥0.72
+        onCard.opacity(colorScheme == .light
+                       ? max(alpha, 0.72) : alpha)
     }
     private func onCardFill(_ alpha: Double) -> Color {
-        colorScheme == .light
-            ? DesignTokens.ink.opacity(alpha * 0.55)
-            : Color.white.opacity(alpha)
+        // AA 上限同 WorkshopUI：深卡白透封顶 0.22，
+        // 防灰底白字（0.64 时仅 2.0:1）
+        let capped = min(alpha, 0.22)
+        return colorScheme == .light
+            ? DesignTokens.ink.opacity(capped * 0.55)
+            : Color.white.opacity(capped)
     }
     /// 确认合并为单个 confirmationDialog+枚举：
     /// 同一视图挂多个呈现修饰符会互相吞，
@@ -1775,7 +1780,7 @@ struct WCMcFolderSection: View {
                         + "会自动移除旧包防双跑；只生成"
                         + "行为包手动导入时请先停用旧包。")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xB45309))
+                        .foregroundStyle(DesignTokens.themed(hex: colorScheme == .dark ? 0xFF9500 : 0x9A3412))
                 }
                 Text(previewCurrent
                      ? "播放指令（改上面自定义指令名立刻变）"
@@ -1930,7 +1935,7 @@ struct WCMcFolderSection: View {
                 ForEach(preview.warnings, id: \.self) { warning in
                     Text(warning)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DesignTokens.themed(hex: 0xB45309))
+                        .foregroundStyle(DesignTokens.themed(hex: colorScheme == .dark ? 0xFF9500 : 0x9A3412))
                 }
             } else if let previewError =
                         store.generationPreviewError {

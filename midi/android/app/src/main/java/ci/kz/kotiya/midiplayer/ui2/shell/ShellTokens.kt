@@ -122,7 +122,7 @@ object ShellTokens {
         get() = if (Build.VERSION.SDK_INT < 31) {
             0.92f
         } else {
-            0.88f - 0.34f * blurFraction()
+            (0.88f - 0.34f * blurFraction()).coerceAtLeast(0.72f)
         }
 
     private fun blurFraction(): Float =
@@ -131,6 +131,7 @@ object ShellTokens {
     private fun glassAlpha(focused: Boolean): Float {
         if (Build.VERSION.SDK_INT < 31) return 0.92f
         val t = blurFraction()
-        return if (focused) 0.82f - 0.38f * t else 0.90f - 0.34f * t
+        // AA 地板：亮壁纸上 tint 太透白字跌到 2.7:1，聚焦≥0.78/非聚焦≥0.82
+        return if (focused) (0.82f - 0.38f * t).coerceAtLeast(0.78f) else (0.90f - 0.34f * t).coerceAtLeast(0.82f)
     }
 }

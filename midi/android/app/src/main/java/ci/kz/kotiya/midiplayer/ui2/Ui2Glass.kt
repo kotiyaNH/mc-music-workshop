@@ -108,7 +108,7 @@ internal object Ui2 {
             Color(0xFFF3EDE3).copy(alpha = 0.94f)
         }
     /** 彩色步骤卡的压暗罩：保证白字对比 ≥4.5:1。 */
-    val Scrim: Color get() = Color.Black.copy(alpha = 0.28f)
+    val Scrim: Color get() = Color.Black.copy(alpha = 0.62f) // 0.28 时亮封面白字 2.7-3.5:1，0.62 保 AA
     val Highlight: Color
         get() = Color.White.copy(alpha = if (Win.isDark) 0.20f else 0.55f)
     val Accent: Color get() = Win.AccentBright

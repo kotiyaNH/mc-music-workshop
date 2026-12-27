@@ -1331,7 +1331,7 @@ struct UI2BatchExportView: View {
             Text(progressText)
                 .font(.system(size: 13))
                 .foregroundStyle(mismatch && confirmMismatch
-                                 ? DesignTokens.themed(.red)
+                                 ? DesignTokens.danger
                                  : DesignTokens.inkSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1345,7 +1345,7 @@ struct UI2BatchExportView: View {
     private func receiptRow(_ receipt: UI2BatchReceipt) -> some View {
         let color: Color = receipt.ok
             ? DesignTokens.ink
-            : DesignTokens.themed(.red)
+            : DesignTokens.danger
         return Text(receiptText(receipt))
             .font(.system(size: 12))
             .foregroundStyle(color)
@@ -2034,7 +2034,7 @@ struct UI2ToolsView: View {
             if let audioStatus {
                 Text(audioStatus)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(DesignTokens.themed(.red))
+                    .foregroundStyle(DesignTokens.danger)
             }
         }
         .padding(16)
@@ -2292,7 +2292,7 @@ struct UI2RecommendView: View {
                         Text(item.reason)
                             .font(.system(size: 12,
                                           weight: .semibold))
-                            .foregroundStyle(DesignTokens.accent)
+                            .foregroundStyle(DesignTokens.inkSecondary)
                             .lineLimit(1)
                         Text(track.subtitle(displayTitle: title))
                             .truncationMode(.middle)
@@ -2792,7 +2792,7 @@ struct UI2LinkImportView: View {
                         .font(.system(size: 13,
                                       weight: .semibold))
                         .foregroundStyle(model.statusIsError
-                            ? DesignTokens.themed(.red)
+                            ? DesignTokens.danger
                             : DesignTokens.inkSecondary)
                         .frame(maxWidth: .infinity,
                                alignment: .leading)
@@ -2845,7 +2845,7 @@ struct UI2LinkImportView: View {
         case .downloading:
             Button("取消") { model.cancel() }
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(DesignTokens.themed(.red))
+                .foregroundStyle(DesignTokens.danger)
                 .padding(.horizontal, 18)
                 .frame(height: 44)
                 .background(Capsule()

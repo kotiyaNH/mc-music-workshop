@@ -410,11 +410,12 @@ fun ShellDock(
                 ) {
                     if (cover.isPreparing) {
                         DuetSpinner(
-                            color = Color.White,
+                            // accent 色盘全亮色，白图标 1.5-2.4:1，改深墨
+                            color = Color(0xFF2D2520),
                             modifier = Modifier.size(19.dp),
                         )
                     } else {
-                        MochiLucideIcon("music", tint = Color.White, size = 19.dp)
+                        MochiLucideIcon("music", tint = Color(0xFF2D2520), size = 19.dp)
                     }
                 }
             }

@@ -1055,9 +1055,9 @@ extension UI2ExploreView {
                 stops: [
                     .init(color: .clear,
                           location: start + 0.14),
-                    .init(color: .black.opacity(0.38),
+                    .init(color: .black.opacity(0.50),
                           location: start + 0.38),
-                    .init(color: .black.opacity(0.62),
+                    .init(color: .black.opacity(0.74),
                           location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -1074,7 +1074,7 @@ extension UI2ExploreView {
                 if !isLandscape {
                     Text("\(track.channelCount) 通道 · \(track.noteCount.formatted()) 音符")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                 }
                 Text(displayTitle(track))
@@ -1107,14 +1107,14 @@ extension UI2ExploreView {
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
                 if !isLandscape,
                    let detail = track.unnamedDetailSubtitle(
                     displayTitle: displayTitle(track)) {
                     Text(detail)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -1202,7 +1202,7 @@ extension UI2ExploreView {
                         .foregroundStyle(.white)
                         .frame(width: isLandscape ? 34 : 38,
                                height: isLandscape ? 34 : 38)
-                        .background(.black.opacity(0.30), in: Circle())
+                        .background(.black.opacity(0.55), in: Circle())
                         .liquidGlassSurface(in: Circle())
                         .contentShape(Circle())
                         // 视觉 38/横 34，命中扩到 48
@@ -1631,7 +1631,7 @@ extension UI2ExploreView {
         HStack(spacing: DesignTokens.iconGap) {
             Image(systemName: "square.stack.3d.up")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DesignTokens.duetOrange)
+                .foregroundStyle(DesignTokens.accent)
             Text(collectionMode.tickLabel)
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(DesignTokens.ink)
@@ -2138,15 +2138,21 @@ extension UI2ExploreView {
                 .shadow(color: DesignTokens.shadow,
                         radius: 10, y: 5)
             }
-            cardBottomShade(melt: melt, track: track,
-                            start: 0.46)
-                .clipShape(RoundedRectangle(
-                    cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
+            // 无封面占位是浅奶油底：不叠黑罩、字走 ink，
+            // 否则白字压奶油 1.6:1（黑配黑同类）
+            if track != nil {
+                cardBottomShade(melt: melt, track: track,
+                                start: 0.46)
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: DesignTokens.largeCardRadius, style: .continuous))
+            }
             VStack(spacing: DesignTokens.titleGap) {
                 playlistShared(
                     Text(title)
                         .font(DesignTokens.headingFont(20))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(track != nil
+                                         ? Color.white
+                                         : DesignTokens.ink)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.7),
@@ -2154,7 +2160,9 @@ extension UI2ExploreView {
                     playlistID: matchedPlaylistID)
                 Text(subtitle)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(track != nil
+                                     ? Color.white.opacity(0.92)
+                                     : DesignTokens.inkSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity)
@@ -2497,7 +2505,7 @@ extension UI2ExploreView {
                                 .font(.system(size: 13,
                                               weight: .medium))
                                 .foregroundStyle(
-                                    .white.opacity(0.72))
+                                    .white.opacity(0.92))
                             playlistShared(
                                 Text(name)
                                     .font(DesignTokens.titleFont(
@@ -2809,7 +2817,7 @@ extension UI2ExploreView {
                 .foregroundStyle(on ? DesignTokens.accent
                                      : Color.white)
                 .frame(width: size, height: size)
-                .background(.black.opacity(0.30), in: Circle())
+                .background(.black.opacity(0.55), in: Circle())
                 .liquidGlassSurface(in: Circle())
                 .contentShape(Circle())
         }

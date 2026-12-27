@@ -113,7 +113,7 @@ import ui.feice.mochi.basic.MochiSliderDefaults
  * 无曲空态单行 + 去曲库。窗内一层玻璃：面板实色，模糊只在窗口层。
  */
 
-private val Ui2TrackColors = listOf(
+private val Ui2TrackColorsDark = listOf(
     Color(0xFF38BDF8), Color(0xFFF472B6), Color(0xFF34D399),
     Color(0xFFFBBF24), Color(0xFFA78BFA), Color(0xFFFB7185),
     Color(0xFF22D3EE), Color(0xFFA3E635), Color(0xFFF97316),
@@ -121,6 +121,16 @@ private val Ui2TrackColors = listOf(
     Color(0xFF2DD4BF), Color(0xFFFACC15), Color(0xFF818CF8),
     Color(0xFFF87171),
 )
+
+/** 轨道色：亮色盘为深底优化，浅色泳道白底上 1.4-2.3:1
+ * 音符化掉；浅色同色相压暗 0.52 倍保 ≥3:1。 */
+private fun ui2TrackColor(channel: Int): Color {
+    val c = Ui2TrackColorsDark[channel % 16]
+    return if (Win.isDark) c else Color(
+        red = c.red * 0.52f, green = c.green * 0.52f,
+        blue = c.blue * 0.52f, alpha = c.alpha,
+    )
+}
 
 private fun ui2InstrumentName(ch: CoreChannelInfo): String =
     if (ch.isDrums) "鼓组" else GmNames.nameForProgram(ch.program)
@@ -400,7 +410,7 @@ private fun Ui2TrackHeader(
     pan: Float,
     onPreview: () -> Unit,
 ) {
-    val color = Ui2TrackColors[ch.channel % 16]
+    val color = ui2TrackColor(ch.channel % 16)
     val gridLine = Win.GridLine
     Column(
         Modifier.fillMaxWidth().height(rowHeight)
@@ -419,7 +429,7 @@ private fun Ui2TrackHeader(
         verticalArrangement = Arrangement.Center,
     ) {
         val msButtons: @Composable () -> Unit = {
-            Ui2MsButton("M", muted, Color(0xFFE5484D), Color.White) {
+            Ui2MsButton("M", muted, Color(0xFFC93A3F), Color.White) {
                 CorePlayer.setChannelMuted(ch.channel, !muted)
             }
             Spacer(Modifier.width(4.dp))
@@ -1310,7 +1320,7 @@ private fun DawFrame(
                                 topLeft = Offset(0f, rowY),
                                 size = Size(size.width, rowHpx),
                             )
-                            val color = Ui2TrackColors[ch.channel % 16]
+                            val color = ui2TrackColor(ch.channel % 16)
                             val buckets = densityBuckets[ch.channel]
                             if (buckets != null) {
                                 val bucketDur = duration / buckets.size
@@ -1466,9 +1476,9 @@ private fun DawFrame(
                                     else -> 0.80f
                                 }
                                 drawRoundRect(
-                                    color = Ui2TrackColors[
+                                    color = ui2TrackColor(
                                         seg.channel % 16
-                                    ].copy(alpha = alpha),
+                                    ).copy(alpha = alpha),
                                     topLeft = Offset(x, y),
                                     size = Size(w, noteH),
                                     cornerRadius = CornerRadius(2.5f, 2.5f),
@@ -1519,7 +1529,7 @@ private fun DawFrame(
                                         0.55f + 0.40f * (n.velocity / 127f)
                                     else -> 0.80f
                                 }
-                                val color = Ui2TrackColors[n.channel % 16]
+                                val color = ui2TrackColor(n.channel % 16)
                                 drawRoundRect(
                                     color = color.copy(alpha = alpha),
                                     topLeft = Offset(x, y),

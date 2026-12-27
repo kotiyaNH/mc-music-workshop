@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.shape.MochiCapsule
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -292,6 +293,13 @@ fun ShellRoot(
                                     color = ShellTokens.TextPrimary,
                                     fontSize = 11.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    // 亮壁纸上标签无罩白字可跌 1.4:1，加反色罩
+                                    modifier = Modifier
+                                        .background(
+                                            ShellTokens.GlassTint.copy(alpha = 0.55f),
+                                            MochiCapsule,
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
                             }
                         }

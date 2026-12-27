@@ -326,7 +326,7 @@ private fun PresetThumb(presetId: String, modifier: Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "${index + 1}", color = Color.White,
+                "${index + 1}", color = Color(0xFF2D2520),
                 fontSize = 16.sp, fontWeight = FontWeight.Bold,
             )
         }
