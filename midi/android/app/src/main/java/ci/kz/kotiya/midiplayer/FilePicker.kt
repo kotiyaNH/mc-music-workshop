@@ -707,7 +707,7 @@ internal fun WinFilePickerDialog(
                     // 导航行：后退/前进/上一级 + 地址栏面包屑 + 搜索框
                     Row(
                         Modifier.fillMaxWidth().background(Win.ToolBar)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         PickerNavIconButton(
@@ -844,7 +844,7 @@ internal fun WinFilePickerDialog(
                         Row(
                             Modifier.fillMaxWidth()
                                 .background(Win.SelectedSoft)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -1127,7 +1127,7 @@ internal fun WinFilePickerDialog(
                                     else -> LazyColumn(
                                         Modifier.weight(1f).fillMaxWidth()
                                             .background(Win.LaneEven)
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
                                     ) {
                                         items(
                                             sortedEntries,
@@ -1321,7 +1321,7 @@ internal fun WinFilePickerDialog(
                     }
                     BoxWithConstraints(
                         Modifier.fillMaxWidth().background(Win.ToolBar)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                     ) {
                         if (maxWidth < 560.dp) {
                             Column(
@@ -1410,7 +1410,7 @@ internal fun WinFilePickerDialog(
                                     "」已存在，再点一次保存将覆盖",
                                 fontSize = 12.sp,
                                 color = Win.Danger,
-                                modifier = Modifier.padding(end = 10.dp),
+                                modifier = Modifier.padding(end = 8.dp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

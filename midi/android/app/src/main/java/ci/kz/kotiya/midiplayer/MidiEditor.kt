@@ -1682,12 +1682,12 @@ fun MidiEditorScreen(
                 },
             )
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (draftNotice != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
@@ -1711,7 +1711,7 @@ fun MidiEditorScreen(
         ModuleCard("01", "MIDI 编辑", enterIndex = 0) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     title,
@@ -1748,10 +1748,10 @@ fun MidiEditorScreen(
                     EditorChip("关闭") { requestClose() }
                 }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -1790,7 +1790,7 @@ fun MidiEditorScreen(
                 }
             }
             if (exportNotice != null) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     exportNotice ?: "",
                     color = Win.TextDim,
@@ -1805,7 +1805,7 @@ fun MidiEditorScreen(
         ModuleCard("02", "钢琴卷帘", enterIndex = 1) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     "点选音符 · 点空白设光标 · 长按空白加音",
@@ -1901,7 +1901,7 @@ fun MidiEditorScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             ) {
                 val has = selected != null
@@ -2029,7 +2029,7 @@ fun MidiEditorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                         ) {
                             if (isSelected) {
                                 Box(
@@ -2037,7 +2037,7 @@ fun MidiEditorScreen(
                                         .background(Win.Green, CircleShape),
                                 )
                             } else {
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(8.dp))
                             }
                             Text(
                                 "%04d".format(index + 1),

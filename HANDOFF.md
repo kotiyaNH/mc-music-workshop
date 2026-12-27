@@ -6,7 +6,7 @@ MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部
 ## 2026-12-28 · 夜审第1轮 热区名实相符+选方式横屏可滚+残留清理（本地未推送）
 - 安卓「外层撑48不可点」点不动同类根治：Ui2Chip/MochiActionChip/DuetCheckToggle/TrackRowIconButton/TitleBarButton 外层本身 clickable/toggleable（indication=null+Role，视觉仍Mochi内芯，守卫/子级消费防双触发），TitleBarButton与文件框标题栏44、列头/开关行40→44；SimPill/FpPill/EditorChip 32→44。双端开局选方式卡横屏7行装不下：iOS ScrollView、安卓限高420可滚。iOS搜索框高44/内距16注释对齐；安卓工坊9sp信息字→11sp；封面嵌套点击补读屏语义。
 - 残留：重复import2+未用import103全仓清零、ShellTokens.TextDisabled死token删、WinRadius对齐ShellTokens（Inner20→16，死档删）、README发布状态对齐。preflight新增6z门（热区外层可点/胶囊不回32/import清零），6r裸clickable改白名单。
-- preflight quick全过（18s）。版本不变27.8.28/build126/vc92，held-back Secrets workflow+release.yml未提交。未验：安卓Kotlin全量编译/iOS API签名/真机热区与横屏滚动，待批准推送构建后验；建议下版27.8.29/build127/vc93。歌词页间距已归档（安卓14→16/6→8、iOS chip/和弦块6→8）。剩余：安卓间距非4倍数约44处（模拟器/文件框/编辑器）、圆角散值14/10dp、弯音导出丢失。
+- preflight quick全过（18s）。版本不变27.8.28/build126/vc92，held-back Secrets workflow+release.yml未提交。未验：安卓Kotlin全量编译/iOS API签名/真机热区与横屏滚动，待批准推送构建后验；建议下版27.8.29/build127/vc93。间距归档：歌词页（安卓14→16/6→8、iOS6→8）、文件框/编辑器/模拟器3D非4倍数全归档，按住移动胶囊约36→44高。剩余：圆角散值14/10dp数处、弯音导出丢失。
 
 ## 2026-12-28 · v27.8.28 双端对比度AA审计修复（本地未推送）
 - kotiya真机截图黑配黑白配白：浅色深棕色块黑音符（1.2-1.5:1）、深色灰命令胶囊白字（约2.0:1）。双端全页审计（WCAG小字4.5/大字图标3.0）同类全修：iOS onCard浅卡alpha地板0.72、onCardFill封顶0.22（命令/输入框/statBox/网格一类治本）、深棕块音符恒暖白、横屏展开标题onCard、方块选中标签primaryInk、模拟器Palette跟随主题（浅色整块白字压奶油1.0:1）、空歌单占位ink字、语义色浅值加深、themed(.red)换danger、faint/inkTertiary压65584C、封面小字白92%+黑罩0.74、壁纸veil0.72、推子拇指浅色墨、keyLabel双值；安卓hero橙字压橙底1.0:1改白副文+浅底B44A24、橙字双态WsOrangeText、OnAccent双态（白压橙3.1→墨4.8）、wsInk小字抬0.75、Dock亮accent白音符改深墨、封面罩0.28→0.62、SimChip选中SelectedFg、TextDisabled双值、轨道色浅色压暗、玻璃tint alpha地板、桌面标签加罩、M钮红压深。

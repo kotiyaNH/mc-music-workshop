@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -686,7 +687,7 @@ private fun McSimulator3DCard(
             Column(
                 Modifier.fillMaxSize()
                     .background(Win.TitleBar)
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -773,7 +774,7 @@ private fun McSimulator3DContent(
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             Modifier.size(6.dp).background(Win.TextDim, CircleShape),
@@ -806,7 +807,7 @@ private fun McSimulator3DContent(
     Box(
         Modifier.fillMaxWidth()
             .height(canvasHeight)
-            .clip(MochiRoundedRectangle(14.dp))
+            .clip(MochiRoundedRectangle(16.dp))
             .background(if (Win.isDark) FP_BG_DARK else FP_BG_LIGHT),
     ) {
         FpCanvas(
@@ -836,14 +837,14 @@ private fun McSimulator3DContent(
         Column(
             modifier = Modifier.align(Alignment.BottomEnd)
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FpHoldPill("升") { state.holdUp.value = it }
                 FpHoldPill("降") { state.holdDown.value = it }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FpHoldPill("前进") { state.holdFwd.value = it }
                 FpHoldPill("后退") { state.holdBack.value = it }
             }
@@ -978,7 +979,9 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
                     }
                 }
             }
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
@@ -1074,7 +1077,7 @@ private fun FpHud(state: McFp3DState, modifier: Modifier) {
     Box(
         modifier.clip(MochiCapsule)
             .background(Win.BarGlass)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Text(
             "X %.1f · Y %.1f · Z %.1f · %d°".format(
@@ -1099,9 +1102,9 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
     }
     Column(
         Modifier.fillMaxWidth()
-            .clip(MochiRoundedRectangle(14.dp))
+            .clip(MochiRoundedRectangle(16.dp))
             .background(Win.ButtonBg)
-            .padding(10.dp),
+            .padding(12.dp),
     ) {
         Text(
             when {
@@ -1134,7 +1137,7 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
         }
         if (sel != -2) {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FpPill("飞到此块") { state.flyToSelected(sim) }
                 FpPill("清除选中") { state.selectedIndex.value = -2 }
             }
