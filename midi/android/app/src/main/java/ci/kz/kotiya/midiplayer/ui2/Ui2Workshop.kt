@@ -2345,6 +2345,14 @@ internal fun Ui2WorkshopPanel(
                                 (result.warning?.let { "；$it" } ?: "")
                             fileReceipt = MusicExporter.receiptOf(cacheFile)
                         }
+                        Ui2ExportKind.BATCH_INJECT_FUNCTION -> {
+                            // 07 批量注入走 startBatchExport
+                            // 多首链，单首入口到这里是接线错，
+                            // 明说不冒充单首注入。
+                            throw IllegalStateException(
+                                "07 批量注入请从 07 模块进入",
+                            )
+                        }
                     }
                 }
                 if (injectNote == null) {
@@ -6733,6 +6741,8 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
         Ui2ExportKind.INJECT -> Color(0xFFD9822B) to "注入"
         Ui2ExportKind.FUNCTION_PACK -> Color(0xFF2E7D6B) to "函数"
         Ui2ExportKind.INJECT_FUNCTION -> Color(0xFF7D2E5A) to "注函"
+        Ui2ExportKind.BATCH_INJECT_FUNCTION ->
+            Color(0xFF0E4D4A) to "批量"
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(modifier) {
@@ -6760,7 +6770,8 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             val lw = 3f
             when (kind) {
                 Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,
-                Ui2ExportKind.INJECT_FUNCTION -> {
+                Ui2ExportKind.INJECT_FUNCTION,
+                Ui2ExportKind.BATCH_INJECT_FUNCTION -> {
                     // 压缩包拉链齿
                     for (i in 0 until 4) {
                         val y = h * (0.18f + i * 0.11f)

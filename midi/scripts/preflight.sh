@@ -73,6 +73,49 @@ print("WCExportKind 穷举门:", "FAIL" if bad else f"过 ({len(kinds)} 种格�
 sys.exit(bad)
 PYEOF
 
+say "1c2. 安卓 Ui2ExportKind when 穷举门 (27.8.27 漏 BATCH 分支三处构建失败后加)"
+python3 - <<'PYEOF' || FAIL=1
+import pathlib, re, sys
+src = pathlib.Path(
+    "midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt"
+).read_text(encoding="utf-8", errors="ignore")
+enum = re.search(r"enum class Ui2ExportKind[^{]*\{(.*?)\n\}", src, re.S).group(1)
+kinds = re.findall(r"^\s{4}([A-Z][A-Z0-9_]*)\b", enum, re.M)
+lines = src.splitlines()
+bad = []
+for i, l in enumerate(lines):
+    if not re.search(r"\bwhen\s*(\(|{)", l):
+        continue
+    depth = 0; started = False; end = i
+    for j in range(i, min(len(lines), i + 600)):
+        s = re.sub(r'"(?:\\.|[^"\\])*"', '""', lines[j])
+        s = re.sub(r"//.*", "", s)
+        depth += s.count("{") - s.count("}")
+        if "{" in s:
+            started = True
+        end = j
+        if started and depth <= 0 and j > i:
+            break
+    block = lines[i:end + 1]
+    if any(re.match(r"\s*else\s*->", b) for b in block):
+        continue
+    hits = set()
+    for b in block:
+        if "==" in b or "!=" in b:
+            continue
+        for m in re.finditer(r"(?:^|,)\s*Ui2ExportKind\.([A-Z][A-Z0-9_]*)", b):
+            hits.add(m.group(1))
+    if len(hits) >= 2:
+        missing = [k for k in kinds if k not in hits]
+        if missing:
+            bad.append((i + 1, missing))
+for line_no, missing in bad:
+    print(f"FAIL: Ui2Workshop.kt:{line_no} when 缺分支 {missing}")
+print("Ui2ExportKind when 穷举门:",
+      "FAIL" if bad else f"过 ({len(kinds)} 种格式)")
+sys.exit(1 if bad else 0)
+PYEOF
+
 say "1d. v27.8.4 修复批回归门（安卓导出when/顶栏触摸/函数名fallback/多人叠份/#play过期针/双写注册/标题胶囊/曲库顶栏原生组件/顶栏玻璃容器）"
 # 静态断言局限明写：只抓已知的字面回归形状，抓不到运行时语义（如函数路径把塔命令
 # 原样喂给逐人 execute 包装、Spacer 换成 Color.clear 占位等新形状），真机验收仍要做。
