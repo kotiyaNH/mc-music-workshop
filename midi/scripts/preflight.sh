@@ -1113,6 +1113,20 @@ grep -q "tabletForm" midi/App/UI2/UI2Shell.swift || bad "平板形态滞回丢�
 # 宽屏封顶/增列
 grep -q "adaptive(minimum: 340)" midi/App/UI2/UI2Features.swift || bad "功能页自适应列丢失"
 grep -q "maxWidth: 860" midi/App/UI2/WorkshopUI.swift || bad "工坊堆叠卡封顶丢失"
+# 安卓根层避 IME/挖孔（edge-to-edge 下 adjustResize 不替代）
+grep -q "WindowInsets.ime.union" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓IME避让丢失"
+grep -q "WindowInsets.displayCutout" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓挖孔避让丢失"
+# 3D全屏画布吃剩余高、编辑器窄行横滚、文件大小列窄屏收窄
+grep -q "Modifier.weight(1f).heightIn(max = 640.dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/McSimulator3D.kt || bad "3D全屏剩余高丢失"
+grep -q "sizeColWidth" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/FilePickerRows.kt || bad "文件大小列窄屏收窄丢失"
+# 封面缓存降采样 + 扫描正则常量 + 窗口缩放读屏动作
+grep -q "bitmapCache" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CoreCoverStore.kt || bad "封面图缓存丢失"
+grep -q "WHITESPACE_RE" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "扫描正则常量丢失"
+grep -q "CustomAccessibilityAction" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "窗口缩放读屏动作丢失"
+# DAW最小高 + 首次桌面尺寸迁移 + iOS死代码不回潮
+grep -q 'MIXER("混音台", 340f, 460f)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "混音台最小高回退"
+grep -q "restoredLayout" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "首次桌面尺寸迁移丢失"
+! grep -rq "exportSourceSelector" midi/App --include=*.swift || bad "iOS导出来源死代码回潮"
 echo "夜审第4轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
