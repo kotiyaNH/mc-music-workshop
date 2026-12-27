@@ -34,6 +34,22 @@ object McPlaysoundScan {
     private const val MAX_MANIFEST_BYTES = 16L * 1024 * 1024
     private const val MAX_CURRENT_BYTES = 64L * 1024
 
+    // 热路径正则只编译一次：旧每块/每命令现场 Regex(...)
+    // 编译，塔量级两万块全量遍历时纯浪费。
+    private val WHITESPACE_RE = Regex("[ \t]+")
+    private val SPACE_RE = Regex(" +")
+    private val JSON_TEXT_RE =
+        Regex("\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val SOUND_ID_RE = Regex("[a-z0-9][a-z0-9_.:-]*")
+    private val BATCH_SUFFIX_RE = Regex("_b[0-9]+$")
+    private val HASH_SUFFIX_RE = Regex("_[0-9a-f]{6}$")
+    private val QUOTED_RE = Regex("\"([^\"]+)\"")
+    private val FUNCTION_NAME_RE = Regex("[a-z][a-z0-9_-]*")
+    private val PLAYSOUND_ALL_RE =
+        Regex("playsound\\s+\\S+\\s+@a\\b")
+    private val UUID_RE =
+        Regex("\"uuid\"\\s*:\\s*\"([0-9a-fA-F-]{36})\"")
+
     /** 一个 playsound 事件（节拍表一行），字段与 iOS 一致。 */
     data class Event(
         val sequence: Int,
@@ -115,7 +131,7 @@ object McPlaysoundScan {
                 val inner = stripExecutePrefix(
                     normalizeCommand(command),
                 )
-                val head = inner.split(Regex("[ \t]+"))
+                val head = inner.split(WHITESPACE_RE)
                     .firstOrNull()?.lowercase(Locale.US)
                 return head == "playsound"
             }
@@ -776,7 +792,7 @@ object McPlaysoundScan {
             val command = stripExecutePrefix(
                 normalizeCommand(block.command),
             )
-            val tokens = command.split(Regex("[ \t]+"))
+            val tokens = command.split(WHITESPACE_RE)
                 .filter { it.isNotEmpty() }
             val head = tokens.firstOrNull()
                 ?.lowercase(Locale.US) ?: continue
@@ -791,9 +807,7 @@ object McPlaysoundScan {
             } else if (head == "titleraw" || head == "tellraw") {
                 val brace = command.indexOf('{')
                 if (brace >= 0) {
-                    val texts = Regex(
-                        "\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"",
-                    ).findAll(command.substring(brace))
+                    val texts = JSON_TEXT_RE.findAll(command.substring(brace))
                         .map {
                             it.groupValues[1]
                                 .replace("\\n", "\n")
@@ -1800,7 +1814,7 @@ object McPlaysoundScan {
             sound = sound.drop(1).dropLast(1)
         }
         sound = sound.lowercase(Locale.US)
-        if (!sound.matches(Regex("[a-z0-9][a-z0-9_.:-]*"))) {
+        if (!sound.matches(SOUND_ID_RE)) {
             return Triple("", null, null)
         }
         var rest = tokens.drop(at + 2)
@@ -1896,8 +1910,8 @@ object McPlaysoundScan {
             name == "tick" || name.endsWith("_tick") ||
             name.endsWith("_stop") ||
             name.endsWith("_sched") ||
-            Regex("_b[0-9]+$").containsMatchIn(name) ||
-            Regex("_[0-9a-f]{6}$").containsMatchIn(name)
+            BATCH_SUFFIX_RE.containsMatchIn(name) ||
+            HASH_SUFFIX_RE.containsMatchIn(name)
         ) {
             return "指令名不能以 _、-、_tick、_stop、_sched、_b数字或6位哈希结尾"
         }
@@ -1962,7 +1976,7 @@ object McPlaysoundScan {
             }
         }
         val collapsed = sb.toString()
-            .split(Regex(" +")).filter { it.isNotEmpty() }
+            .split(SPACE_RE).filter { it.isNotEmpty() }
             .joinToString(" ")
         return if (collapsed.length > 48) {
             collapsed.take(48) + "…"
@@ -2013,7 +2027,7 @@ object McPlaysoundScan {
                 break
             }
         }
-        core = core.replace(Regex("_b[0-9]+$"), "")
+        core = core.replace(BATCH_SUFFIX_RE, "")
         if (core == sanitized) return true
         if (!core.startsWith(sanitized + "_")) return false
         val hash = core.drop(sanitized.length + 1)
@@ -2028,7 +2042,7 @@ object McPlaysoundScan {
     fun prunedTickJSON(
         text: String, sanitized: String,
     ): String? {
-        val values = Regex("\"([^\"]+)\"")
+        val values = QUOTED_RE
             .findAll(text).map { it.groupValues[1] }
             .filter { it != "values" }.toList()
         if (!text.contains("\"values\"")) return null
@@ -2980,7 +2994,7 @@ object McPlaysoundScan {
         expectedUuid: String? = null,
         expectedVersion: List<Int>? = null,
     ) {
-        require(base.matches(Regex("[a-z][a-z0-9_-]*"))) {
+        require(base.matches(FUNCTION_NAME_RE)) {
             "函数名不合法：$base"
         }
         val inner = readZipEntries(packBytes)
@@ -3079,8 +3093,7 @@ object McPlaysoundScan {
                 if (!line.contains(" playsound ")) continue
                 noteLines++
                 require(
-                    !Regex("playsound\\s+\\S+\\s+@a\\b")
-                        .containsMatchIn(line),
+                    !PLAYSOUND_ALL_RE.containsMatchIn(line),
                 ) {
                     "行为包自检失败：桶内 playsound @a 嵌套"
                 }
@@ -3327,10 +3340,7 @@ object McPlaysoundScan {
                                 if (parts.size == 2 &&
                                     parts[1] == "manifest.json"
                                 ) {
-                                    Regex(
-                                        "\"uuid\"\\s*:\\s*" +
-                                            "\"([0-9a-fA-F-]{36})\"",
-                                    ).find(
+                                    UUID_RE.find(
                                         data.toString(
                                             Charsets.UTF_8,
                                         ),

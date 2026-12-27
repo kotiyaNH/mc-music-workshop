@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
+import java.io.InputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +54,71 @@ object CoreCoverStore {
     val overrides: StateFlow<Map<String, CoreCoverOverride>> =
         _overrides.asStateFlow()
     private var loaded = false
+
+    /**
+     * 覆盖图缓存（16MiB）：列表行回收重进不再重解码。
+     * 解码降采样到长边约 512（行内只显几十 dp、播放页
+     * 大图 512 亦够），旧全尺寸 1024² 约 4MiB/张且在
+     * 组合线程同步解，滚动必掉帧。
+     */
+    private val bitmapCache =
+        object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+            override fun sizeOf(
+                key: String,
+                value: Bitmap,
+            ): Int = value.byteCount
+        }
+
+    private fun cacheKey(
+        context: Context,
+        override: CoreCoverOverride,
+    ): String? = when (override.kind) {
+        CoreCoverKind.PRESET -> "preset:" + override.ref
+        CoreCoverKind.CUSTOM -> {
+            val file = File(customDir(context), override.ref)
+            if (file.isFile) {
+                "custom:" + override.ref + ":" +
+                    file.lastModified() + ":" + file.length()
+            } else {
+                null
+            }
+        }
+    }
+
+    /** 只查缓存不解码（组合期同步取，命中零闪烁）。 */
+    fun cachedBitmapFor(
+        context: Context,
+        override: CoreCoverOverride,
+    ): Bitmap? = cacheKey(context, override)
+        ?.let { bitmapCache.get(it) }
+
+    private fun decodeSampled(
+        open: () -> InputStream?,
+    ): Bitmap? {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        open()?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null
+        }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 512 &&
+            bounds.outHeight / (sample * 2) >= 512
+        ) {
+            sample *= 2
+        }
+        return open()?.use {
+            BitmapFactory.decodeStream(
+                it, null,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                },
+            )
+        }
+    }
 
     fun trackKey(trackId: String) = "track:$trackId"
     fun playlistKey(playlistId: String) = "playlist:$playlistId"
@@ -274,34 +341,46 @@ object CoreCoverStore {
     fun bitmapFor(
         context: Context,
         override: CoreCoverOverride,
-    ): Bitmap? = try {
-        when (override.kind) {
-            CoreCoverKind.PRESET -> {
-                var found: Bitmap? = null
-                for (ext in PRESET_EXTS) {
-                    try {
-                        context.applicationContext.assets
-                            .open("covers/${override.ref}.$ext").use {
-                                found = BitmapFactory.decodeStream(it)
+    ): Bitmap? {
+        val key = cacheKey(context, override) ?: return null
+        bitmapCache.get(key)?.let { return it }
+        val decoded = try {
+            when (override.kind) {
+                CoreCoverKind.PRESET -> {
+                    var found: Bitmap? = null
+                    for (ext in PRESET_EXTS) {
+                        found = try {
+                            decodeSampled {
+                                context.applicationContext.assets
+                                    .open(
+                                        "covers/" +
+                                            override.ref + "." + ext,
+                                    )
                             }
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (found != null) break
-                    } catch (_: Exception) {
-                        // 该扩展名素材不存在，试下一个
+                    }
+                    found
+                }
+                CoreCoverKind.CUSTOM -> {
+                    val file =
+                        File(customDir(context), override.ref)
+                    decodeSampled {
+                        if (file.isFile) {
+                            file.inputStream()
+                        } else {
+                            null
+                        }
                     }
                 }
-                found
             }
-            CoreCoverKind.CUSTOM -> {
-                val file = File(customDir(context), override.ref)
-                if (file.isFile) {
-                    BitmapFactory.decodeFile(file.path)
-                } else {
-                    null
-                }
-            }
+        } catch (_: Exception) {
+            null
         }
-    } catch (_: Exception) {
-        null
+        if (decoded != null) bitmapCache.put(key, decoded)
+        return decoded
     }
 
     /** 预制素材是否已进包（网格占位/报告用）。 */

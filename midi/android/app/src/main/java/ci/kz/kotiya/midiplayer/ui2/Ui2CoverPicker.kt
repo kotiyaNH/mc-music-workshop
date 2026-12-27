@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -301,11 +302,18 @@ internal fun Ui2CoverPickerDialog(
 @Composable
 private fun PresetThumb(presetId: String, modifier: Modifier) {
     val context = LocalContext.current
-    val bitmap = remember(presetId) {
-        CoreCoverStore.bitmapFor(
-            context,
-            CoreCoverOverride(CoreCoverKind.PRESET, presetId),
-        )
+    val presetOverride = remember(presetId) {
+        CoreCoverOverride(CoreCoverKind.PRESET, presetId)
+    }
+    val bitmap by produceState<Bitmap?>(
+        CoreCoverStore.cachedBitmapFor(context, presetOverride),
+        presetId,
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                CoreCoverStore.bitmapFor(context, presetOverride)
+            }
+        }
     }
     if (bitmap != null) {
         Image(
@@ -355,11 +363,19 @@ internal fun Ui2OverrideCover(
     LaunchedEffect(Unit) { CoreCoverStore.ensureLoaded(context) }
     val overrides by CoreCoverStore.overrides.collectAsState()
     val override = overrides[scopeKey] ?: return false
-    val bitmap = remember(scopeKey, override) {
-        CoreCoverStore.bitmapFor(context, override)
-    } ?: return false
+    val bitmap by produceState<Bitmap?>(
+        CoreCoverStore.cachedBitmapFor(context, override),
+        scopeKey, override,
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                CoreCoverStore.bitmapFor(context, override)
+            }
+        }
+    }
+    val shown = bitmap ?: return false
     Image(
-        bitmap = bitmap.asImageBitmap(),
+        bitmap = shown.asImageBitmap(),
         contentDescription = "封面",
         contentScale = ContentScale.Crop,
         modifier = modifier,
