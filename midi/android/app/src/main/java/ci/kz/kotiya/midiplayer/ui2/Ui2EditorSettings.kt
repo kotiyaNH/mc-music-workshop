@@ -1097,7 +1097,6 @@ private fun Ui2SettingsDetail(
                         Ui2StatusLine(syncStatus)
                     }
                 } }
-            }
                 item(span = StaggeredGridItemSpan.FullLine) {
                     Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader(
@@ -1186,6 +1185,7 @@ private fun Ui2SettingsDetail(
                     }
                     }
                 }
+            }
             Ui2SettingsCat.WORKSHOP -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "工坊默认语法")
