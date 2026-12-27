@@ -192,7 +192,7 @@ struct UI2SettingsSheet: View {
                        spacing: isLandscape ? 14 : 22) {
                     if let statusText {
                         Text(statusText)
-                            .font(.system(size: 13, weight: .medium))
+                            .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
                             // 错误文案不恒绿装成功（夜审 P2）
                             .foregroundStyle(
                                 statusText.contains("失败")
@@ -578,7 +578,7 @@ struct UI2SettingsSheet: View {
                 Text(title)
                     .foregroundStyle(DesignTokens.ink)
             }
-            .font(.system(size: 13, weight: .bold))
+            .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
             .tracking(1)
             VStack(alignment: .leading,
                    spacing: isLandscape ? 10 : 14) {
@@ -603,11 +603,11 @@ struct UI2SettingsSheet: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
@@ -627,7 +627,7 @@ struct UI2SettingsSheet: View {
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 24)
                 Text(title)
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .bold))
@@ -652,7 +652,7 @@ struct UI2SettingsSheet: View {
                         selection.wrappedValue = option.0
                     } label: {
                         Text(option.1)
-                            .font(.system(size: 13, weight: .semibold))
+                            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(
                                 selection.wrappedValue == option.0
                                     ? DesignTokens.primaryInk : DesignTokens.ink)
@@ -694,7 +694,7 @@ struct UI2SettingsSheet: View {
             // 强调色莫奈色板（单色时禁用并注明）
             VStack(alignment: .leading, spacing: 8) {
                 Text("强调色")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 LazyVGrid(columns: [GridItem(
                     .adaptive(minimum: 56), spacing: 12)],
@@ -707,7 +707,7 @@ struct UI2SettingsSheet: View {
                 .disabled(themeStore.isMono)
                 if themeStore.isMono {
                     Text("单色下不可换，切回莫奈彩色后可用。")
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
@@ -717,11 +717,11 @@ struct UI2SettingsSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("窗口模糊")
-                        .font(.system(size: 15, weight: .medium))
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                     Spacer()
                     Text("\(Int(desktop.config.blurPercent.rounded()))%")
-                        .font(.system(size: 13, design: .monospaced))
+                        .scaledFont(size: 13, weight: .regular, design: .monospaced, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 Slider(value: Binding(
@@ -731,7 +731,7 @@ struct UI2SettingsSheet: View {
                     .tint(DesignTokens.accent)
                     .accessibilityLabel("窗口模糊")
                 Text("0% 关闭，默认 25%")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
@@ -780,7 +780,7 @@ struct UI2SettingsSheet: View {
                     }
                 }
                 Text(style.label)
-                    .font(.system(size: 15, weight: .semibold))
+                    .scaledFont(size: 15, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
             }
             .padding(12)
@@ -831,8 +831,9 @@ struct UI2SettingsSheet: View {
                     .opacity(selected ? 1 : 0))
                 .frame(width: 52, height: 52)
                 Text(accent.name)
-                    .font(.system(size: 11,
-                                  weight: selected ? .bold : .medium))
+                    .scaledFont(size: 11,
+                                weight: selected ? .bold : .medium,
+                                relativeTo: .caption2)
                     .foregroundStyle(selected
                                      ? DesignTokens.ink
                                      : DesignTokens.inkSecondary)
@@ -862,11 +863,11 @@ struct UI2SettingsSheet: View {
                     value: Binding(get: { engine.transpose },
                                    set: { engine.setTranspose($0) }),
                     in: -12...12)
-                .font(.system(size: 15))
+                .scaledFont(size: 15, weight: .regular, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
             HStack(spacing: 12) {
                 Text("主音量")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 Slider(value: Binding(
                     get: { Double(previewMasterVolume
@@ -881,7 +882,7 @@ struct UI2SettingsSheet: View {
                     .tint(DesignTokens.accent)
                     .accessibilityLabel("主音量")
                 Text("\(Int(((previewMasterVolume ?? engine.masterVolume) * 100).rounded()))%")
-                    .font(.system(size: 12, design: .monospaced))
+                    .scaledFont(size: 12, weight: .regular, design: .monospaced, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(width: 42, alignment: .trailing)
             }
@@ -910,7 +911,7 @@ struct UI2SettingsSheet: View {
             }
             .pickerStyle(.menu)
             .tint(DesignTokens.accent)
-            .font(.system(size: 15))
+            .scaledFont(size: 15, weight: .regular, relativeTo: .body)
             .foregroundStyle(DesignTokens.ink)
         }
     }
@@ -924,7 +925,7 @@ struct UI2SettingsSheet: View {
                 ($0, $0.label)
             }, selection: $workshop.commandStyle)
             Text(workshop.commandStyle.detail)
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             actionRow("打开 MC 工坊", icon: "cube.box") {
                 if let onOpenWorkshop {
@@ -944,7 +945,7 @@ struct UI2SettingsSheet: View {
         group("模块", icon: "square.grid.2x2",
               color: DesignTokens.themed(hex: 0x2F6FBE)) {
             Text("隐藏后入口消失，可在此恢复。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             ForEach(SettingsModuleKind.allCases) { kind in
                 HStack(spacing: 10) {
@@ -952,11 +953,11 @@ struct UI2SettingsSheet: View {
                         .foregroundStyle(DesignTokens.ink.opacity(0.7))
                         .frame(width: 24)
                     Text(kind.title)
-                        .font(.system(size: 15, weight: .medium))
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                     if isModuleHidden(kind) {
                         Text("已隐藏")
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                             .foregroundStyle(DesignTokens.inkTertiary)
                     }
                     Spacer()
@@ -967,15 +968,14 @@ struct UI2SettingsSheet: View {
                         } label: {
                             Text(isModuleHidden(kind)
                                  ? "恢复" : "隐藏")
-                                .font(.system(size: 13,
-                                              weight: .semibold))
+                                .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                                 .foregroundStyle(
                                     isModuleHidden(kind)
                                         ? DesignTokens.ink
                                         : DesignTokens.danger)
                                 // 文字按钮命中扩到 44 高
                                 .expandedTouchTarget(
-                                    horizontal: 8, vertical: 13)
+                                    horizontal: 8, vertical: 14)
                         }
                         .buttonStyle(PressScaleButtonStyle())
                     }
@@ -1003,20 +1003,20 @@ struct UI2SettingsSheet: View {
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.shortName)
-                            .font(.system(size: 14, weight: .medium))
+                            .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(item.isDownloadable && !item.isDownloaded
                              ? "未下载 · \(item.sizeText)"
                              : item.sizeText)
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                             .foregroundStyle(DesignTokens.inkSecondary)
                     }
                     Spacer()
                     if CoreSoundFontCatalog.normalizedCoreID(
                         engine.soundFontID) == item.id {
                         Text("默认")
-                            .font(.system(size: 11, weight: .bold))
+                            .scaledFont(size: 11, weight: .bold, relativeTo: .caption2)
                             .foregroundStyle(DesignTokens.primaryInk)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
@@ -1067,7 +1067,7 @@ struct UI2SettingsSheet: View {
                 Text(library.isLoading
                      ? "正在加载曲库…"
                      : "曲库是空的，导入 MIDI 后在这里管理。")
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             // 曲库文件组懒加载：全库数百首不全量建行，
@@ -1086,12 +1086,12 @@ struct UI2SettingsSheet: View {
                         .frame(width: 40, height: 40)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(library.displayTitle(for: track))
-                                .font(.system(size: 14, weight: .medium))
+                                .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
                                 .foregroundStyle(DesignTokens.ink)
                                 .lineLimit(1)
                             Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
                                 .truncationMode(.middle)
-                                .font(.system(size: 12))
+                                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                                 .foregroundStyle(DesignTokens.inkSecondary)
                                 .lineLimit(1)
                         }
@@ -1103,8 +1103,7 @@ struct UI2SettingsSheet: View {
                             presentation = .rename(track)
                         } label: {
                             Image(systemName: "pencil")
-                                .font(.system(size: 16,
-                                              weight: .semibold))
+                                .scaledFont(size: 16, weight: .semibold, relativeTo: .body)
                                 .foregroundStyle(DesignTokens.ink)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -1135,20 +1134,20 @@ struct UI2SettingsSheet: View {
                 Text(library.isLoading
                      ? "回收站：正在加载…"
                      : "回收站是空的，删除的曲目会先到这里，可恢复。")
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             if !trashFiles.isEmpty {
                 Divider().overlay(DesignTokens.glassStroke)
                 Text("回收站（\(trashFiles.count) 首）")
-                    .font(.system(size: 13, weight: .bold))
+                    .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.ink.opacity(0.8))
                 LazyVStack(alignment: .leading,
                            spacing: isLandscape ? 10 : 14) {
                     ForEach(trashFiles, id: \.path) { trashed in
                         HStack(spacing: 10) {
                             Text(trashDisplayTitle(trashed))
-                                .font(.system(size: 14))
+                                .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
                                 .foregroundStyle(DesignTokens.ink)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -1161,11 +1160,10 @@ struct UI2SettingsSheet: View {
                                 trashTick += 1
                             } label: {
                                 Text("恢复")
-                                    .font(.system(size: 13,
-                                                  weight: .semibold))
+                                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                                     .foregroundStyle(DesignTokens.ink)
                                     .expandedTouchTarget(
-                                        horizontal: 8, vertical: 13)
+                                        horizontal: 8, vertical: 14)
                             }
                             .buttonStyle(PressScaleButtonStyle())
                         }
@@ -1188,7 +1186,7 @@ struct UI2SettingsSheet: View {
             }
             if !syncStatus.isEmpty {
                 Text(syncStatus)
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.ink.opacity(0.7))
             }
         }
@@ -1298,11 +1296,11 @@ struct UI2SettingsSheet: View {
               color: DesignTokens.themed(hex: 0x0E7490)) {
             Text("勾选要清理的缓存。曲库歌曲、用户存档、"
                  + "自定义封面、导入的音色不会删除。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             if storageItems.isEmpty {
                 Text("正在计算占用…")
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ForEach(storageItems) { item in
@@ -1332,11 +1330,10 @@ struct UI2SettingsSheet: View {
                         "选择清理\(item.category.title)")
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.category.title)
-                            .font(.system(size: 14,
-                                          weight: .medium))
+                            .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.ink)
                         Text(item.category.detail)
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                     }
@@ -1344,8 +1341,7 @@ struct UI2SettingsSheet: View {
                     Text(ByteCountFormatter.string(
                         fromByteCount: item.bytes,
                         countStyle: .file))
-                        .font(.system(size: 13,
-                                      design: .monospaced))
+                        .scaledFont(size: 13, weight: .regular, design: .monospaced, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
@@ -1354,18 +1350,17 @@ struct UI2SettingsSheet: View {
                      + ByteCountFormatter.string(
                         fromByteCount: storageSelectedBytes,
                         countStyle: .file))
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Button {
                     presentation = .clearStorage
                 } label: {
                     Text(storageBusy ? "清理中…" : "一键清理")
-                        .font(.system(size: 13,
-                                      weight: .semibold))
+                        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.danger)
                         .expandedTouchTarget(horizontal: 6,
-                                             vertical: 13)
+                                             vertical: 14)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(storageSelectedBytes == 0
@@ -1389,20 +1384,20 @@ struct UI2SettingsSheet: View {
               color: DesignTokens.duetOrange) {
             HStack {
                 Text("MC音乐工坊")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text(AppInfo.version)
-                    .font(.system(size: 14, design: .monospaced))
+                    .scaledFont(size: 14, weight: .regular, design: .monospaced, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             HStack {
                 Text("曲库")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text("\(library.tracks.count) 首")
-                    .font(.system(size: 14))
+                    .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             actionRow("使用说明", icon: "questionmark.circle") {
@@ -1421,7 +1416,7 @@ struct UI2SettingsSheet: View {
                  + "自研音符盒合成配方版权归作者及贡献者所有；仓库未"
                  + "另行声明的内容不因公开可见而自动授予复制、修改、"
                  + "再分发或商业使用许可。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("音色库：TimGM6mb 1.3（Tim Brechbill、David Bolton）"
                  + "随包附带，未修改独立数据文件，GPL-2；"
@@ -1431,7 +1426,7 @@ struct UI2SettingsSheet: View {
                  + "License v2.0 与 MIT，完整许可证文本随包附带。"
                  + "FluidR3 由官方 SF3 解码转 SF2、采样率上限 "
                  + "22050 Hz，除格式转换外不作其他修改。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("商标与文件：Minecraft 为 Mojang / Microsoft 的商标；"
                  + "本项目为非官方同人工具，与 Mojang、Microsoft、"
@@ -1439,7 +1434,7 @@ struct UI2SettingsSheet: View {
                  + "采样、贴图、模型或代码。你导入的 MIDI、音色库、"
                  + "图片与存档版权归各自原作者，转换或导出不转移版权，"
                  + "请只处理你有权使用的文件。详细声明见仓库 NOTICE.md。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
     }
@@ -1448,10 +1443,10 @@ struct UI2SettingsSheet: View {
         group("诊断日志", icon: "doc.text.magnifyingglass",
               color: DesignTokens.themed(hex: 0x64748B)) {
             Text(logSummary)
-                .font(.system(size: 13))
+                .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.ink.opacity(0.7))
             Text("记录崩溃、错误与关键操作，只存本机不自动上传。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             HStack(spacing: 18) {
                 Button {
@@ -1463,30 +1458,30 @@ struct UI2SettingsSheet: View {
                 } label: {
                     Label(showLogs ? "收起" : "查看",
                           systemImage: "doc.text.magnifyingglass")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.ink)
                         .expandedTouchTarget(horizontal: 6,
-                                             vertical: 13)
+                                             vertical: 14)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 Button {
                     exportLogs()
                 } label: {
                     Label("导出", systemImage: "square.and.arrow.up")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.ink)
                         .expandedTouchTarget(horizontal: 6,
-                                             vertical: 13)
+                                             vertical: 14)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 Button(role: .destructive) {
                     presentation = .clearLogs
                 } label: {
                     Label("清空", systemImage: "trash")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.danger)
                         .expandedTouchTarget(horizontal: 6,
-                                             vertical: 13)
+                                             vertical: 14)
                 }
                 .buttonStyle(PressScaleButtonStyle())
             }
@@ -1495,11 +1490,10 @@ struct UI2SettingsSheet: View {
                     Spacer()
                     Button { logTick += 1 } label: {
                         Text("刷新")
-                            .font(.system(size: 13,
-                                          weight: .semibold))
+                            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.ink)
                             .expandedTouchTarget(horizontal: 8,
-                                                 vertical: 13)
+                                                 vertical: 14)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                 }
@@ -1589,7 +1583,7 @@ struct UI2SettingsSheet: View {
                 .font(DesignTokens.headingFont(16))
                 .foregroundStyle(DesignTokens.ink)
             Text(body)
-                .font(.system(size: 14))
+                .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.ink.opacity(0.72))
         }
     }
@@ -1668,8 +1662,7 @@ struct UI2OnboardingView: View {
                     Spacer()
                     if page < pages.count - 1 {
                         Button("跳过") { onFinish() }
-                            .font(.system(size: 16,
-                                          weight: .medium))
+                            .scaledFont(size: 16, weight: .medium, relativeTo: .body)
                             .foregroundStyle(
                                 DesignTokens.duetInkSecondary)
                             .frame(minWidth: 56, minHeight: 44)
@@ -1692,7 +1685,7 @@ struct UI2OnboardingView: View {
                                            vertical: true)
                             if !pages[i].body.isEmpty {
                                 Text(pages[i].body)
-                                    .font(.system(size: 17))
+                                    .scaledFont(size: 17, weight: .regular, relativeTo: .headline)
                                     .foregroundStyle(
                                         DesignTokens
                                             .duetInkSecondary)
@@ -1735,8 +1728,7 @@ struct UI2OnboardingView: View {
                 } label: {
                     Text(page < pages.count - 1
                          ? "下一步" : "开始使用")
-                        .font(.system(size: 17,
-                                      weight: .semibold))
+                        .scaledFont(size: 17, weight: .semibold, relativeTo: .headline)
                         .foregroundStyle(
                             DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity,
