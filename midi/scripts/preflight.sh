@@ -34,6 +34,8 @@ if grep -rnE '^(<<<<<<<|=======|>>>>>>>)' $(find midi/App -name '*.swift') midi/
 grep -rnE '\[&[A-Za-z_]' midi/android/app/src/main/cpp/*.cpp midi/android/app/src/main/cpp/*.h | while read -r l; do echo "WARN: C++ lambda 引用捕获，确认被捕获变量非 static/thread_local: $l"; done
 # Kotlin 单参 lambda（合法场景多，仅提示核对回调签名）
 grep -rn '{ _ ->' midi/android/app/src/main/java --include=*.kt | while read -r l; do echo "WARN: 单参 lambda，核对回调是否双参: $l"; done
+# Swift 变量遮蔽标准库全局函数：let zip 会遮蔽 Swift.zip，同作用域再 zip(a,b) 编译失败（27.8.27）
+if grep -rnE '\b(let|var) (zip|min|max|abs)\b' midi/App --include='*.swift' | grep -q .; then bad "Swift 变量遮蔽标准库全局函数（zip/min/max/abs 须改名）:"; grep -rnE '\b(let|var) (zip|min|max|abs)\b' midi/App --include='*.swift'; fi
 echo "模式扫描完"
 
 say "1b. 删授权 / 死编辑器残留 grep (v27.5.0 修复批)"

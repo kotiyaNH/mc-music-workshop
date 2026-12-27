@@ -401,8 +401,8 @@ enum WCExporter {
         }
         try cancel?.check()
         onProgress(0.95, "打包 \(entries.count) 个结构文件…")
-        let zip = try WCZip.write(entries: entries)
-        try WCAtomicFile.write(zip, to: destination)
+        let zipData = try WCZip.write(entries: entries)
+        try WCAtomicFile.write(zipData, to: destination)
         // 回读校验：zip 条目数/文件名与生成一致，
         // 每条解出再验结构 size/实体数。
         do {
@@ -432,7 +432,7 @@ enum WCExporter {
         let names = entries.map(\.name).joined(separator: "、")
         return WCReceipt(
             kind: .structure, fileName: fileName,
-            url: destination, byteCount: zip.count,
+            url: destination, byteCount: zipData.count,
             syntax: items[0].opt.syntax,
             blocks: totalBlocks, events: totalEvents,
             sizeX: maxSize[0], sizeY: maxSize[1],
@@ -1129,9 +1129,9 @@ enum WCExporter {
         }
         warning = warning.map { "\($0)；\(stateNote)" }
             ?? stateNote
-        let zip = try WCZip.write(entries: entries)
+        let zipData = try WCZip.write(entries: entries)
         onProgress(1, warning.map { "导出完成（\($0)）" } ?? "导出完成")
-        return (zip, warning)
+        return (zipData, warning)
     }
 
     private static func chunkKey(_ chunkX: Int, _ chunkZ: Int,

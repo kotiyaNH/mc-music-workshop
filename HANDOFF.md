@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.27 zip 变量遮蔽 Swift.zip 修复（本地未推送）
+- 根因：WorkshopExporter.swift:404 `let zip` 遮蔽标准库全局函数 Swift.zip，同作用域 415 行 `zip(reader.entries, entries)` 编译失败。改名 zipData（404/405/435），同文件 1132 行另一处 let zip 一并改 zipData 防同类。
+- 全仓同类扫：Swift let/var zip/min/max/abs 零残留；stride/sequence 仅局部/属性且同作用域未作函数调用，不遮蔽。preflight 新增遮蔽门（let/var zip|min|max|abs 禁入）。版本不变 27.8.27/build125/vc91，preflight quick 通过。未验云端编译。
+
 ## 2026-12-27 · v27.8.27 安卓 Ui2ExportKind when 补 BATCH 分支（本地未推送）
 - 根因：27.8.26 新增枚举 BATCH_INJECT_FUNCTION 后，Ui2Workshop.kt 三处无 else 的 when 未补分支，安卓编译报 when 不穷举：单首导出分发（07 走 startBatchExport 多首链，单首入口到此明说报错不冒充单首注入）、导出图标色带/标签（07 步色 0E4D4A「批量」）、图标字形（归 zip 拉链组）。
 - 全仓同类穷举扫：安卓 30 个枚举全部 when 无 else 块核完，候选逐个人工验为合并分支/分支体内 == 误报，无真漏；iOS 65 个枚举 switch 无 default 候选逐个验为跨枚举同名 case/关联值解析误报（WCCommandStyle 的 switch 对象是已解析语法、WCSound drum/drums 命名差），无真漏。
