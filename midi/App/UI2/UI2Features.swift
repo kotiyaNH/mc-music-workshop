@@ -743,6 +743,7 @@ struct UI2FeaturesView: View {
     @State private var newName = ""
     @State private var expandedID: String?
     @State private var addingToID: String?
+    @State private var addSearch = ""
     @State private var renamingID: String?
     @State private var renameText = ""
     @State private var status: String?
@@ -902,8 +903,21 @@ struct UI2FeaturesView: View {
                              : "曲库是空的，先导入 MIDI。")
                             .font(.system(size: 13))
                             .foregroundStyle(DesignTokens.inkSecondary)
+                    } else {
+                        // 全曲库一次建行会卡（网格格内
+                        // Lazy 不生效）：搜索过滤+只建
+                        // 前 60 行，搜得到才加得到不丢功能
+                        featureField($addSearch,
+                                     hint: "搜索曲名")
                     }
-                    ForEach(library.tracks) { track in
+                    let addCandidates = library.tracks.filter {
+                        addSearch.isEmpty
+                            || library.displayTitle(for: $0)
+                                .localizedCaseInsensitiveContains(
+                                    addSearch)
+                    }
+                    ForEach(Array(addCandidates.prefix(60))) {
+                        track in
                         let inside = playlist.trackIDs.contains(track.id)
                         trackRow(track, trailing: inside
                                  ? "已在单内" : "＋ 加入",
@@ -925,6 +939,20 @@ struct UI2FeaturesView: View {
                                     + "\(UI2PlaylistStore.maxTracks) 首"
                             }
                         }
+                    }
+                    if addCandidates.count > 60 {
+                        Text("共 \(addCandidates.count) 首，"
+                             + "只显示前 60 首，搜索曲名"
+                             + "缩小范围")
+                            .font(.system(size: 12))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
+                    } else if addCandidates.isEmpty
+                        && !library.tracks.isEmpty {
+                        Text("没有匹配「\(addSearch)」的歌")
+                            .font(.system(size: 12))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
                     }
                 }
                 if resolved.isEmpty {
