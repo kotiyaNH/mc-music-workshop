@@ -113,7 +113,9 @@ internal val WinDarkPalette = WinPalette(
     border = Color.White.copy(alpha = 0.20f),
     textMain = Color(0xFFF5F0E9),
     textDim = Color(0xFFBEB2A6),
-    textDisabled = Color(0xFF9A8D80),
+    // 同 iOS faint：旧 9A8D80 压 panelHigh 仅
+    // 3.67:1，抬 B0A294（4.75:1）
+    textDisabled = Color(0xFFB0A294),
     displayBg = Color(0xFF1A1613),
     displayText = Color(0xFFF5F0E9),
     accent = Color(0xFFD97757),

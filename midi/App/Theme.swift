@@ -286,7 +286,9 @@ struct Palette {
     // 文字
     var text: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
     var secondary: Color { isDark ? hex(0xBEB2A6) : hex(0x6E6258) }
-    var faint: Color { isDark ? hex(0x9A8D80) : hex(0x65584C) }
+    // 深 faint 旧 9A8D80 压 panelAlt 仅 4.14:1，
+    // 抬 B0A294（5.38:1，仍弱于 secondary）
+    var faint: Color { isDark ? hex(0xB0A294) : hex(0x65584C) }
     var border: Color { isDark ? Color.white.opacity(0.14)
                                : Color.black.opacity(0.16) }
     var borderStrong: Color { isDark ? Color.white.opacity(0.28)
@@ -313,7 +315,9 @@ struct Palette {
                                   : Color.black.opacity(0.10) }
     var onAccent: Color { isDark ? hex(0x111111) : .white }
     var playGreen: Color { accent } // 主操作填充（名沿旧，值已中性）
-    var danger: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
+    // 浅 danger 旧 C04545 压浅面板 4.43:1，
+    // 压深 B83A3A（5.0:1）
+    var danger: Color { isDark ? hex(0xE08A8A) : hex(0xB83A3A) }
     var playhead: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
     var loopYellow: Color { accent }
     var loopFill: Color { accent.opacity(isDark ? 0.14 : 0.10) }
