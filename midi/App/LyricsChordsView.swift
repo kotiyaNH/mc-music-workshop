@@ -780,7 +780,7 @@ struct LyricsChordsView: View {
                 // 小节拍；无 chip 时也留 22 高，
                 // 本小节/下一出现消失不顶跳整段。
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         chordChips(barChord: barChord,
                                    next: next)
                     }
@@ -1074,7 +1074,7 @@ struct LyricsChordsView: View {
                 ? analysis.mergedSegments[currentMerged].id : -1
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 6) {
+                    LazyHStack(spacing: 8) {
                         ForEach(segments) { seg in
                             let isCurrent = seg.id == currentId
                             Button {

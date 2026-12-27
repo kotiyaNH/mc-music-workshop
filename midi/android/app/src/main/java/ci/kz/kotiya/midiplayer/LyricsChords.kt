@@ -809,12 +809,12 @@ fun LyricsChordsPanel(
         if (wide) {
             Row(
                 Modifier.fillMaxSize().padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     CurrentChordCard(
                         ready, currentSegment, currentMerged,
@@ -844,8 +844,8 @@ fun LyricsChordsPanel(
             Column(
                 Modifier.fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 CurrentChordCard(
                     ready, currentSegment, currentMerged,
@@ -919,9 +919,9 @@ private fun CurrentChordCard(
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement =
-                            Arrangement.spacedBy(6.dp),
+                            Arrangement.spacedBy(8.dp),
                         verticalArrangement =
-                            Arrangement.spacedBy(6.dp),
+                            Arrangement.spacedBy(8.dp),
                     ) {
                         if (barChord != null) {
                             InfoChip("本小节 ${barChord.symbol}", false)
@@ -1059,7 +1059,7 @@ private fun ProgressionCard(
         }
         LazyRow(
             state = listState,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             itemsIndexed(segments, key = { _, seg -> seg.id }) { _, seg ->
