@@ -76,7 +76,14 @@ object McPlaysoundScan {
         val nearDuplicateSequences: Int = 0,
         /** 并入生成的压扁序列数（>0 拒绝生成）。 */
         val flattenedIncludedCount: Int = 0,
-    )
+    ) {
+        /**
+         * 事件内容哈希（懒算一次）：完成卡指纹用它判
+         * 重扫后内容是否变化——计数/时长全同但音高/
+         * 位置改了，旧计数指纹判不出来会漏标过期。
+         */
+        val eventsHash: Int by lazy { events.hashCode() }
+    }
 
     /** 生成的一个导出文件（文件名 + 内容字节）。 */
     data class ExportFile(val fileName: String, val bytes: ByteArray) {

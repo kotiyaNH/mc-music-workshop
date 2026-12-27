@@ -1100,6 +1100,9 @@ grep -q 'debugImplementation("androidx.compose.ui:ui-tooling-preview")' midi/and
 grep -q "available + spacing) / (target + spacing" midi/App/UI2/UI2Explore.swift || bad "专辑网格按宽增列丢失"
 # 安卓橙线封顶约30fps与iOS同口径
 grep -q "frameMs - lastMs < 33L" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓橙线30fps封顶丢失"
+# 存档重扫内容哈希进指纹（计数全同内容变也标过期）
+grep -q "scanned.eventsHash" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "存档事件哈希指纹丢失"
+grep -q "getOrNull(11)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "节拍表指纹下标错位"
 echo "夜审第4轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"

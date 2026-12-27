@@ -316,6 +316,8 @@ private fun ui2ArchiveFingerprint(
     scanned.playsoundCount.toString(),
     scanned.sequenceCount.toString(),
     scanned.durationTicks.toString(),
+    // 内容哈希：重扫计数全同但事件变了也标过期
+    scanned.eventsHash.toString(),
     withBeatTableZip.toString(),
     // 行为包不含存档 db，加解密不影响包；注入才比。
     if (inject) scanned.encryptionState.name else "-",
@@ -1969,9 +1971,11 @@ internal fun Ui2WorkshopPanel(
                         // 会让带 zip 的卡假过期，故从
                         // 当前值回填生成时标记。
                         withBeatTableZip =
+                            // 下标 11 = withBeatTableZip
+                            // （10 为事件内容哈希，勿错位）
                             done.fingerprint
                                 .split("\u001f")
-                                .getOrNull(10) == "true",
+                                .getOrNull(11) == "true",
                     )
                 }
             }
