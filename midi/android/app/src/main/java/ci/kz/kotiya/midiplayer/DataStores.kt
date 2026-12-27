@@ -72,6 +72,7 @@ data class ExportRecordData(
  */
 object ExportHistoryStore {
     private const val KEY = "export_history"
+    private const val KEYS_KEY = "export_history_keys"
     private const val MAX_RECORDS = 20
 
     @Synchronized
@@ -96,6 +97,38 @@ object ExportHistoryStore {
         return updated
     }
 
+    /** 同一生成件重复保存/直导入只落一条记录。 */
+    @Synchronized
+    fun recordOnce(
+        context: Context,
+        recordKey: String,
+        kind: String,
+        fileName: String,
+        detail: String = "",
+    ): List<ExportRecordData> {
+        if (recordKey.isBlank()) {
+            return record(context, kind, fileName, detail)
+        }
+        val prefs = midiPrefs(context)
+        val keys = try {
+            val array = JSONArray(
+                prefs.getString(KEYS_KEY, "[]") ?: "[]",
+            )
+            List(array.length()) { array.optString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (recordKey in keys) return loadLocked(prefs)
+        val updated = record(context, kind, fileName, detail)
+        val nextKeys = (listOf(recordKey) + keys)
+            .distinct().take(MAX_RECORDS)
+        val array = JSONArray()
+        nextKeys.forEach { array.put(it) }
+        prefs.edit().putString(KEYS_KEY, array.toString())
+            .commit()
+        return updated
+    }
+
     @Synchronized
     fun clear(context: Context) {
         val prefs = midiPrefs(context)
@@ -108,7 +141,7 @@ object ExportHistoryStore {
                 CorruptDataBackup.backup(prefs, KEY, raw)
             }
         }
-        prefs.edit().remove(KEY).commit()
+        prefs.edit().remove(KEY).remove(KEYS_KEY).commit()
     }
 
     private fun loadLocked(prefs: SharedPreferences): List<ExportRecordData> {

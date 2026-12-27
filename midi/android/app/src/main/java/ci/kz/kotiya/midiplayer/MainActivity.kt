@@ -330,6 +330,8 @@ private fun winMaterialScheme(dark: Boolean): ColorScheme {
 private data class PendingSave(
     val source: File, val name: String, val kind: String,
     val detail: String = "",
+    val recordKey: String = "",
+    val onResult: (Boolean, String?) -> Unit = { _, _ -> },
 )
 
 private fun sanitizeExportName(raw: String, fallback: String): String {
@@ -688,11 +690,20 @@ private fun McApp(
     fun requestSave(
         source: File, name: String, kind: String,
         detail: String = "",
+        recordKey: String = "",
+        onResult: (Boolean, String?) -> Unit = { _, _ -> },
     ) {
-        pendingSave?.source?.delete()
+        pendingSave?.let { old ->
+            old.source.delete()
+            old.onResult(false, "已被新的保存请求取代")
+        }
         pendingSave = PendingSave(
             source, sanitizeExportName(name, "导出文件"),
             kind, detail,
+            recordKey.ifBlank {
+                source.absolutePath + "|" + source.length()
+            },
+            onResult,
         )
         pickerMode = PickerMode.SAVE
     }
@@ -1331,10 +1342,12 @@ private fun McApp(
                                 pickerForArchive = true
                                 pickerMode = PickerMode.WORKSHOP_SAVE
                             },
-                            onExport = { file, name, detail ->
+                            onExport = {
+                                file, name, detail,
+                                recordKey, onResult ->
                                 requestSave(
                                     file, name, "MC 工坊",
-                                    detail,
+                                    detail, recordKey, onResult,
                                 )
                             },
                         )
@@ -1480,7 +1493,10 @@ private fun McApp(
             mode = mode,
             onDismiss = {
                 pickerMode = null
-                pendingSave?.source?.delete()
+                pendingSave?.let { request ->
+                    request.source.delete()
+                    request.onResult(false, "已取消保存")
+                }
                 pendingSave = null
             },
             suggestedName = pendingSave?.name ?: "",
@@ -1523,21 +1539,34 @@ private fun McApp(
                                         copyFileAtomically(request.source, target)
                                     }
                                     request.source.delete()
-                                    ExportHistoryStore.record(
-                                        context, request.kind,
+                                    ExportHistoryStore.recordOnce(
+                                        context, request.recordKey,
+                                        request.kind,
                                         target.name,
                                         request.detail,
+                                    )
+                                    request.onResult(
+                                        true, target.name,
                                     )
                                     toast.show(title = "已导出：${target.name}")
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
+                                    request.onResult(
+                                        false,
+                                        e.message ?: "未知错误",
+                                    )
                                     errorMessage =
                                         "导出失败：${e.message ?: "未知错误"}"
                                 }
                             }
                         } else {
-                            pendingSave?.source?.delete()
+                            pendingSave?.let { request ->
+                                request.source.delete()
+                                request.onResult(
+                                    false, "已取消保存",
+                                )
+                            }
                             pendingSave = null
                         }
                     }

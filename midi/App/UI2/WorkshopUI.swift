@@ -100,7 +100,7 @@ private enum WCWorkshopSongFactory {
 /// （session.markShared），取消不记。
 private struct WCShareSheet: UIViewControllerRepresentable {
     let url: URL
-    let onCompleted: () -> Void
+    let onFinished: (Bool) -> Void
     @Environment(\.colorScheme) private var scheme
     func makeUIViewController(
         context: Context
@@ -110,9 +110,7 @@ private struct WCShareSheet: UIViewControllerRepresentable {
         vc.overrideUserInterfaceStyle =
             scheme == .dark ? .dark : .light
         vc.completionWithItemsHandler = { _, completed, _, _ in
-            if completed {
-                DispatchQueue.main.async { onCompleted() }
-            }
+            DispatchQueue.main.async { onFinished(completed) }
         }
         return vc
     }
@@ -828,10 +826,22 @@ struct UI2WorkshopView: View {
             }
         }
         .sheet(item: $shareItem) { item in
-            WCShareSheet(url: item.url) {
-                if recordedReceiptIDs
-                    .insert(item.receipt.id).inserted {
-                    session.markShared(item.receipt)
+            WCShareSheet(url: item.url) { completed in
+                if completed {
+                    if recordedReceiptIDs
+                        .insert(item.receipt.id).inserted {
+                        session.markShared(item.receipt)
+                    }
+                    session.setStatus(
+                        "已分享/保存「\(item.receipt.fileName)」"
+                            + "，导出记录已落。",
+                        .success)
+                } else if !recordedReceiptIDs
+                    .contains(item.receipt.id) {
+                    session.setStatus(
+                        "已生成但还没保存/分享：点完成卡"
+                            + "「分享这个文件」再保存。",
+                        .warning)
                 }
             }
             .id(item.id)
@@ -1732,6 +1742,11 @@ struct UI2WorkshopView: View {
                     && receipt.fileName.hasSuffix(".zip"))
             doneCardView(
                 card,
+                saveState: recordedReceiptIDs
+                    .contains(receipt.id)
+                    ? "已分享/保存（导出记录已落）"
+                    : "待保存/分享（生成完成不等于"
+                        + "已落到你手里）",
                 // 参数指纹：只比真正影响该产物形式
                 // 的参数；批量比勾选/曲名/指令名/
                 // 共享参数，不再整卡豁免。
@@ -1753,7 +1768,8 @@ struct UI2WorkshopView: View {
                   exportSource == .saveMusic,
                   let card = mcStore.doneCard {
             doneCardView(
-                card, stale: mcStore.receiptFieldsStale) {
+                card, stale: mcStore.receiptFieldsStale,
+                saveState: mcStore.doneCardSaveState) {
                 mcStore.reshareDoneCard()
             }
         }
@@ -1842,6 +1858,8 @@ struct UI2WorkshopView: View {
 
     private func doneCardView(
         _ card: WCExportDoneCard, stale: Bool,
+        saveState: String = "待保存/分享（生成完成"
+            + "不等于已落到你手里）",
         share: @escaping () -> Void
     ) -> some View {
         let notes = card.noteCount.map {
@@ -1873,6 +1891,7 @@ struct UI2WorkshopView: View {
                             in: Capsule())
                 }
             }
+            doneCardRow("保存状态", saveState)
             doneCardRow("导出形式", card.formLabel)
             doneCardRow("导出位置", card.locationText)
             doneCardRow("存档加解密", card.cryptoText)

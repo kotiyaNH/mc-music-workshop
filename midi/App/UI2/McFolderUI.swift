@@ -85,6 +85,15 @@ final class WCMcFolderStore: ObservableObject {
     private var doneCardEncryptionState:
         WCMcSaveEncryptionState?
     private var doneCardIsInject = false
+    /// 分享真正完成才翻已保存并落记录；取消明示待保存。
+    @Published private(set) var doneCardShared = false
+    private var doneCardRecordLabel = "存档导出"
+    var doneCardSaveState: String {
+        doneCardShared
+            ? "已分享/保存（导出记录已落）"
+            : "待保存/分享（生成完成不等于"
+                + "已落到你手里）"
+    }
     var receiptFieldsStale: Bool {
         guard doneCard != nil else { return false }
         let currentEncryption = scanResult?.encryptionState
@@ -326,6 +335,7 @@ final class WCMcFolderStore: ObservableObject {
                     self.generationPreviewSyntax = nil
                     self.doneCard = nil
                     self.doneCardShareURLs = []
+                    self.doneCardShared = false
                     // 新压缩包：导入曲名重置不串名，
                     // 识别到原曲名才预填（无则空）
                     self.songNameSaveID = nil
@@ -406,6 +416,49 @@ final class WCMcFolderStore: ObservableObject {
                 self.isBusy = false
                 switch result {
                 case .success(let pair):
+                    self.doneCardOutputName = self.outputName
+                    self.doneCardDisplayName =
+                        self.activityBarTitle(
+                            outputName: self.outputName)
+                    self.doneCardSyntax = self.currentSyntax
+                    self.doneCardSaveID = save.id
+                    self.doneCardCustomCommand =
+                        self.customCommandName
+                    self.doneCardEncryptionState =
+                        save.encryptionState
+                    self.doneCardIsInject = false
+                    self.doneCardShareURLs = [pair.0]
+                    self.doneCardShared = false
+                    self.doneCardRecordLabel =
+                        "打包存档副本（未注入新内容）"
+                    self.doneCard = WCExportDoneCard(
+                        headline: "导出完成（打包存档副本）",
+                        sourceLabel: "存档「\(save.name)」",
+                        methodLabel: "打包存档副本（未注入"
+                            + "新内容）",
+                        inGameText: "把副本导入游戏即可，"
+                            + "内容与当前存档副本一致。",
+                        title: self.activityBarTitle(
+                            outputName: self.outputName),
+                        customCommandName: nil,
+                        durationTicks: nil,
+                        functionName: nil,
+                        fileName: pair.0.lastPathComponent,
+                        fileTypeLabel: ext == "mcworld"
+                            ? "存档 .mcworld" : "存档副本 .zip",
+                        targetSaveName: nil,
+                        growthBytes: nil,
+                        byteCount: (try? pair.0
+                            .resourceValues(
+                                forKeys: [.fileSizeKey]))?
+                            .fileSize,
+                        noteCount: nil,
+                        formLabel: ext == "mcworld"
+                            ? "存档副本 .mcworld"
+                            : "存档副本 .zip",
+                        locationText: "无塔坐标：整份存档"
+                            + "副本打包",
+                        cryptoText: pair.1)
                     self.setStatus(pair.1
                         + "已打包存档，分享出去即可导入游戏。")
                     self.refreshSaves(keepStatus: true)
@@ -745,6 +798,9 @@ final class WCMcFolderStore: ObservableObject {
                         save.encryptionState
                     self.doneCardIsInject = true
                     self.doneCardShareURLs = [pair.0]
+                    self.doneCardShared = false
+                    self.doneCardRecordLabel =
+                        "注入存档里的歌回存档副本"
                     self.doneCard = WCExportDoneCard(
                         headline: "注入完成，已导出存档副本",
                         sourceLabel: "存档「\(save.name)」扫描的歌",
@@ -857,6 +913,7 @@ final class WCMcFolderStore: ObservableObject {
         generationPreviewSyntax = nil
         doneCard = nil
         doneCardShareURLs = []
+        doneCardShared = false
         // 切换存档：导入曲名重置不串名，识别到
         // 原曲名才预填（绝不拿存档名冒充）；
         // 同存档重扫保留手改。
@@ -1080,6 +1137,9 @@ final class WCMcFolderStore: ObservableObject {
                         self.doneCardEncryptionState = nil
                         self.doneCardIsInject = false
                         self.doneCardShareURLs = triple.0
+                        self.doneCardShared = false
+                        self.doneCardRecordLabel =
+                            "导出函数行为包（未注入存档）"
                         let packURL = triple.0.first {
                             $0.pathExtension == "mcpack"
                         }
@@ -1197,6 +1257,29 @@ final class WCMcFolderStore: ObservableObject {
         }
         let activity = UIActivityViewController(
             activityItems: urls, applicationActivities: nil)
+        activity.completionWithItemsHandler = {
+            [weak self] _, completed, _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if completed {
+                    self.doneCardShared = true
+                    let name = urls.first?
+                        .lastPathComponent ?? "存档导出"
+                    WCWorkshopSession.shared.markShared(
+                        key: urls.map(\.path)
+                            .joined(separator: "|"),
+                        fileName: name,
+                        kindLabel: self.doneCardRecordLabel)
+                    self.setStatus(
+                        "已分享/保存「\(name)」，"
+                            + "导出记录已落。")
+                } else if !self.doneCardShared {
+                    self.setStatus(
+                        "已生成但还没保存/分享：点完成卡"
+                            + "「分享这个文件」再保存。")
+                }
+            }
+        }
         if let popover = activity.popoverPresentationController {
             popover.sourceView = top.view
             popover.sourceRect = CGRect(

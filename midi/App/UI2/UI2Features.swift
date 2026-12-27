@@ -1246,10 +1246,16 @@ private struct UI2ShareItem: Identifiable {
 
 private struct UI2ShareSheet: UIViewControllerRepresentable {
     let url: URL
+    let onFinished: (Bool) -> Void
     func makeUIViewController(
         context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url],
-                                 applicationActivities: nil)
+        let vc = UIActivityViewController(
+            activityItems: [url],
+            applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, completed, _, _ in
+            DispatchQueue.main.async { onFinished(completed) }
+        }
+        return vc
     }
     func updateUIViewController(
         _ vc: UIActivityViewController, context: Context) {}
@@ -1269,6 +1275,8 @@ struct UI2BatchExportView: View {
     @State private var receipts: [UI2BatchReceipt] = []
     @State private var confirmMismatch = false
     @State private var shareItem: UI2ShareItem?
+    @State private var lastBatchURL: URL?
+    @State private var lastBatchShared = false
     @State private var task: Task<Void, Never>?
     @State private var batchTask: Task<
         (zipURL: URL?, receipts: [UI2BatchReceipt],
@@ -1395,6 +1403,7 @@ struct UI2BatchExportView: View {
 
     @ViewBuilder
     private var progressView: some View {
+        VStack(alignment: .leading, spacing: 8) {
         if let progressText {
             Text(progressText)
                 .scaledFont(size: 13, relativeTo: .subheadline)
@@ -1402,6 +1411,23 @@ struct UI2BatchExportView: View {
                                  ? DesignTokens.danger
                                  : DesignTokens.inkSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let lastBatchURL, !exporting {
+            featureChip(
+                lastBatchShared
+                    ? "再次分享批量 zip"
+                    : "再次分享批量 zip（待保存）",
+                false) {
+                if FileManager.default.fileExists(
+                    atPath: lastBatchURL.path) {
+                    shareItem = UI2ShareItem(url: lastBatchURL)
+                } else {
+                    progressText = "批量 zip 缓存已清理，"
+                        + "请重新导出。"
+                    self.lastBatchURL = nil
+                }
+            }
+        }
         }
     }
 
@@ -1563,7 +1589,22 @@ struct UI2BatchExportView: View {
             trackList
         }
         .sheet(item: $shareItem) { item in
-            UI2ShareSheet(url: item.url)
+            UI2ShareSheet(url: item.url) { completed in
+                if completed {
+                    lastBatchShared = true
+                    WCWorkshopSession.shared.markShared(
+                        key: item.url.path,
+                        fileName: item.url.lastPathComponent,
+                        kindLabel: "功能页批量导出")
+                    progressText = "已分享/保存批量 zip"
+                        + "「\(item.url.lastPathComponent)」"
+                        + "，导出记录已落。"
+                } else if !lastBatchShared {
+                    progressText = "批量 zip 已生成但还没"
+                        + "保存/分享：点下方「再次分享」"
+                        + "再保存。"
+                }
+            }
         }
         .onChange(of: library.tracks.map(\.id)) { _, ids in
             selected.formIntersection(Set(ids))
@@ -1600,6 +1641,8 @@ struct UI2BatchExportView: View {
             return
         }
         exporting = true
+        lastBatchURL = nil
+        lastBatchShared = false
         batchGeneration += 1
         let generation = batchGeneration
         receipts = []
@@ -1649,6 +1692,8 @@ struct UI2BatchExportView: View {
                     + "\(result.receipts.filter(\.ok).count) 首，失败 "
                     + "\(result.receipts.filter { !$0.ok }.count) 首，"
                     + "已打包 zip。"
+                lastBatchURL = url
+                lastBatchShared = false
                 shareItem = UI2ShareItem(url: url)
             } else {
                 progressText = "批量导出全部失败，没有生成文件，"

@@ -677,7 +677,10 @@ internal fun Ui2WorkshopPanel(
     onPickSave: () -> Unit = {},
     archivePick: Pair<File, Long>? = null,
     onPickArchive: () -> Unit = {},
-    onExport: (File, String, String) -> Unit,
+    onExport: (
+        File, String, String, String,
+        (Boolean, String?) -> Unit,
+    ) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1263,6 +1266,10 @@ internal fun Ui2WorkshopPanel(
             context.startActivity(
                 Intent.createChooser(intent, "分享 $name"),
             )
+            status = "已打开系统分享面板；安卓不回传" +
+                "是否真正发出去，所以不落导出记录。" +
+                "需要留档请用下方保存。"
+            statusError = false
         } catch (e: Exception) {
             status = "分享失败：" + (e.message ?: "未知错误")
             statusError = true
@@ -1297,7 +1304,25 @@ internal fun Ui2WorkshopPanel(
                     " · SHA ${fileReceipt.shortSha}，" +
                     "选择保存位置落盘"
                 statusError = false
-                onExport(copy, name, detail)
+                val recordKey = receipt?.let {
+                    it.kind + "|" + it.fingerprint + "|" +
+                        it.fileName
+                } ?: (retained.absolutePath + "|" +
+                    retained.length())
+                onExport(copy, name, detail, recordKey) {
+                    saved, message ->
+                    if (saved) {
+                        status = "已保存「${message ?: name}」" +
+                            "，导出记录已落（同一生成件" +
+                            "重复保存只记一条）。"
+                        statusError = false
+                    } else {
+                        status = "已生成但还没保存：" +
+                            (message ?: "已取消保存") +
+                            "。可用完成卡再次保存/分享。"
+                        statusError = false
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1395,7 +1420,19 @@ internal fun Ui2WorkshopPanel(
                                 entry.encryptionLabel +
                                 "、出去同状态，未操作跟随" +
                                 "原状态",
-                        )
+                            "repackage|" + entry.dir.absolutePath +
+                                "|" + entry.encryptionLabel,
+                        ) { saved, message ->
+                            status = if (saved) {
+                                "已保存「${message ?: out.name}」" +
+                                    "，导出记录已落。"
+                            } else {
+                                "已打包但还没保存：" +
+                                    (message ?: "已取消保存") +
+                                    "，可再次打包保存。"
+                            }
+                            statusError = false
+                        }
                     }
                     else -> {
                         val toEncrypted = action == "encrypt"
@@ -3274,13 +3311,35 @@ internal fun Ui2WorkshopPanel(
                     }
                     when (result) {
                         is ci.kz.kotiya.midiplayer.workshop
-                            .McDirectImport.Result.Launched ->
-                            status = (status ?: "") + "；" + result.note
+                            .McDirectImport.Result.Launched -> {
+                            ExportHistoryStore.recordOnce(
+                                context,
+                                kind.name + "|" + fingerprint +
+                                    "|" + actualFileName,
+                                "MC 工坊直接导入",
+                                actualFileName,
+                                receipt?.recordDetail() ?: "",
+                            )
+                            status = (status ?: "") + "；" +
+                                result.note +
+                                "；导出记录已落。"
+                        }
                         is ci.kz.kotiya.midiplayer.workshop
-                            .McDirectImport.Result.Installed ->
+                            .McDirectImport.Result.Installed -> {
+                            ExportHistoryStore.recordOnce(
+                                context,
+                                kind.name + "|" + fingerprint +
+                                    "|" + actualFileName,
+                                "MC 工坊直接导入",
+                                actualFileName,
+                                receipt?.recordDetail() ?: "",
+                            )
                             status = (status ?: "") +
                                 "；已直接导入 MC 世界：" +
-                                result.dir.name + "，进游戏世界列表"
+                                result.dir.name +
+                                "，进游戏世界列表；" +
+                                "导出记录已落。"
+                        }
                         is ci.kz.kotiya.midiplayer.workshop
                             .McDirectImport.Result.Failed -> {
                             status = (status ?: "") +

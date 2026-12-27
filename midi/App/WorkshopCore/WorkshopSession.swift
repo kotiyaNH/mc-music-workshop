@@ -734,6 +734,8 @@ final class WCWorkshopSession: ObservableObject {
 
     /// 已落记录的回执 id（常驻，页面重建不重复记账）。
     private var recordedReceiptIDs: Set<UUID> = []
+    /// 存档/批量分享无 WCReceipt，用生成件键去重。
+    private var recordedShareKeys: Set<String> = []
 
     /// 分享面板真正完成后落记录（取消不记，UI 回调；
     /// 同一回执重复分享只记一次）。
@@ -744,6 +746,16 @@ final class WCWorkshopSession: ObservableObject {
             fileName: receipt.fileName,
             kindLabel: "\(receipt.kind.label) · "
                 + receipt.syntax.label)
+    }
+
+    /// 存档三条路/功能页批量共用：同一生成件
+    /// 重复分享只落一条记录，取消由调用方纠正状态。
+    func markShared(key: String, fileName: String,
+                    kindLabel: String) {
+        guard recordedShareKeys.insert(key).inserted
+        else { return }
+        exportRecords = WCExportRecordStore.record(
+            fileName: fileName, kindLabel: kindLabel)
     }
 
     func clearExportRecords() {
