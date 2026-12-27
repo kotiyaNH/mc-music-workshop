@@ -229,16 +229,6 @@ enum WCExporter {
         return (pack, report)
     }
 
-    static func buildFunctionPack(
-        song: WCSong, opt: WCOptions,
-        onProgress: @escaping WCProgress = { _, _ in },
-        cancel: WCCancelToken? = nil
-    ) throws -> Data {
-        try buildFunctionPackWithReport(
-            song: song, opt: opt, onProgress: onProgress,
-            cancel: cancel).data
-    }
-
     // MARK: - 对外入口（落盘真回执版）
 
     /// 导出到 destination（原子落盘 + 回读校验），返回真回执。

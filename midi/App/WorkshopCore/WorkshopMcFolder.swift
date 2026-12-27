@@ -2418,18 +2418,6 @@ enum WCMcFolder {
             + "\(duration) tick。"
     }
 
-    /// 24/tick 摊开不删音：无优先级信息时按
-    /// 输入序（先到优先），算法同优先版。
-    static func spreadTicks(
-        _ ticks: [Int]
-    ) throws -> [Int] {
-        try spreadTicksPrioritized(
-            ticks,
-            priorities: ticks.indices.map {
-                Double(ticks.count - $0)
-            }).assigned
-    }
-
     /// 序列语义：精确重复去重；近重复备份
     /// （(tick,sound,pitch) Jaccard>=0.9）保留音多者；
     /// 其余按空间包围盒聚类（各向扩 32 相交同簇），

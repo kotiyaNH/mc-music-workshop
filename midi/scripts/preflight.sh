@@ -1077,6 +1077,14 @@ grep -q "fun ui2MotionEnabled" midi/android/app/src/main/java/ci/kz/kotiya/midip
 grep -q "struct UI2CardScrollTransition" midi/App/DesignSystem/GlassComponents.swift || bad "滚动变换动画闸丢失"
 # Dynamic Type scaledFont 套用不得回退（第3轮后 190+）
 [ "$(grep -r "scaledFont" midi/App --include=*.swift | wc -l)" -ge 190 ] || bad "scaledFont套用回退"
+# 死代码不许回潮（定义外零调用已删）
+! grep -rq "MidiEngine.parse" midi/android --include=*.kt || bad "MidiEngine.parse死代码回潮"
+! grep -rq "static func buildFunctionPack(" midi/App --include=*.swift || bad "buildFunctionPack死包装回潮"
+! grep -rq "static func spreadTicks(" midi/App --include=*.swift || bad "spreadTicks死包装回潮"
+! grep -rq "fun injectIntoSaveZip(" midi/android --include=*.kt || bad "injectIntoSaveZip ByteArray死入口回潮"
+# 歌单已入单限量与索引复用
+grep -q "visibleTrackCounts" midi/App/UI2/UI2Features.swift || bad "歌单已入单限量丢失"
+grep -q "trackIndex" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlaylists.kt || bad "安卓歌单索引复用丢失"
 echo "夜审第3轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"

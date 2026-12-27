@@ -2904,28 +2904,4 @@ object MusicExporter {
         onProgress(1f, "导出完成")
         return result ?: throw IllegalStateException("注入未完成")
     }
-
-    /** 旧 ByteArray 入口（兼容保留）：经临时文件走流式实现。 */
-    fun injectIntoSaveZip(
-        saveZip: ByteArray,
-        song: MidiSong,
-        opt: ExportOptions,
-        onProgress: ExportProgress,
-        checkCancelled: () -> Unit = {},
-        saveEncryptionAutoFollow: Boolean = true,
-    ): ByteArray {
-        val input = File.createTempFile("ws-inject-in", ".zip")
-        val output = File.createTempFile("ws-inject-out", ".zip")
-        try {
-            input.writeBytes(saveZip)
-            injectIntoSaveZipToFile(
-                input, output, song, opt, onProgress, checkCancelled,
-                saveEncryptionAutoFollow,
-            )
-            return output.readBytes()
-        } finally {
-            input.delete()
-            output.delete()
-        }
-    }
 }
