@@ -276,13 +276,17 @@ fun ShellDock(
     ambient: AmbientLayer = AmbientLayer(),
     phoneMode: Boolean = false,
 ) {
-    // 图标槽随屏宽分档（手机 48 / 竖屏平板 48 / 横屏 50 / 大平板 52），
-    // 触控区始终 >=48dp；窗口开多了图标行横向滚动，开始钮与封面钮
-    // 固定两端不被挤出屏外（原固定 48 槽开满 15 窗需约 900dp 必溢出）。
+    // 图标槽随屏宽分档（窄屏 44 / 手机平板 48 / 横屏 50 /
+    // 大平板 52），触控区始终 >=44dp；窗口开多了图标行
+    // 横向滚动，开始钮与封面钮固定两端不被挤出屏外。
+    // 窄屏账（360dp）：Dock 宽 312，固定件+内距+间距
+    // 129，图标区剩 183，48 槽四图标需 204，第 4 个
+    // 被横滚切掉一半且无提示；44 槽全宽 309 恰装下。
     val slotDp = when {
         desktopWidthDp >= ShellTokens.LargeTabletWidthDp -> 52.dp
         desktopWidthDp >= ShellTokens.TabletLandscapeWidthDp -> 50.dp
         desktopWidthDp >= ShellTokens.TabletMinWidthDp -> 48.dp
+        desktopWidthDp < 400f -> 44.dp
         else -> 48.dp
     }
     // 隐藏模块即时从 Dock 消失（固定位与运行位都不列）
