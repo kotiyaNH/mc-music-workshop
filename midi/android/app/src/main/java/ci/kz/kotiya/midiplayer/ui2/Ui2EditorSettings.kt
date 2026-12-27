@@ -73,6 +73,9 @@ import ci.kz.kotiya.midiplayer.ParsedMidi
 import ci.kz.kotiya.midiplayer.RepeatMode
 import ci.kz.kotiya.midiplayer.SoundFontEntry
 import ci.kz.kotiya.midiplayer.SoundMode
+import ci.kz.kotiya.midiplayer.StorageCategory
+import ci.kz.kotiya.midiplayer.StorageItem
+import ci.kz.kotiya.midiplayer.StorageManager
 import ci.kz.kotiya.midiplayer.ThemeMode
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.WorkshopPrefs
@@ -91,6 +94,8 @@ import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiCheckboxDefaults
 import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
@@ -508,6 +513,72 @@ private fun Ui2SettingsDetail(
     val entries = remember(logTick) {
         AppLog.entries().takeLast(60)
     }
+    var storageItems by remember {
+        mutableStateOf<List<StorageItem>>(emptyList())
+    }
+    var storageSelected by remember {
+        mutableStateOf(
+            StorageCategory.entries
+                .filter { it.defaultSelected }.toSet())
+    }
+    var storageBusy by remember { mutableStateOf(false) }
+    var confirmClearStorage by remember { mutableStateOf(false) }
+    LaunchedEffect(category) {
+        if (category == Ui2SettingsCat.FILES) {
+            storageItems = withContext(Dispatchers.IO) {
+                StorageManager.scan(context)
+            }
+        }
+    }
+    val storageSelectedBytes = storageItems
+        .filter { it.category in storageSelected }
+        .sumOf { it.bytes }
+    MochiConfirmationDialog(
+        visible = confirmClearStorage,
+        onDismissRequest = { confirmClearStorage = false },
+        title = "清理所选缓存？",
+        message = "将清理：" + storageItems
+            .filter { it.category in storageSelected }
+            .joinToString("、") { it.category.title } +
+            "，可释放约 " +
+            StorageManager.formatBytes(storageSelectedBytes) +
+            "。曲库歌曲、用户存档、自定义封面、" +
+            "导入的音色不会删除。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "清理",
+                role = MochiDialogActionRole.Destructive,
+                enabled = !storageBusy &&
+                    storageSelectedBytes > 0,
+                onClick = {
+                    val selected = storageSelected
+                    storageBusy = true
+                    scope.launch {
+                        val freed = withContext(Dispatchers.IO) {
+                            StorageManager.clear(context, selected)
+                        }
+                        if (StorageCategory.EXPORT_RECORDS
+                            in selected) recordTick++
+                        if (StorageCategory.LOGS in selected) {
+                            logTick++
+                        }
+                        storageItems =
+                            withContext(Dispatchers.IO) {
+                                StorageManager.scan(context)
+                            }
+                        storageBusy = false
+                        fileStatus = "已清理，释放 " +
+                            StorageManager.formatBytes(freed)
+                        fileStatusError = false
+                    }
+                },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
     // 同步重置确认：Mochi 玻璃确认框（危险红字/点外取消/
     // 预见式返回），确认逻辑与原 AlertDialog 逐字一致；
     // 点了先执行 onClick 再回调 onDismissRequest 关框。
@@ -1027,6 +1098,94 @@ private fun Ui2SettingsDetail(
                     }
                 } }
             }
+                item(span = StaggeredGridItemSpan.FullLine) {
+                    Ui2Card(Modifier.fillMaxWidth()) {
+                    Ui2SectionHeader(
+                        "04", "管理空间",
+                        StorageManager.formatBytes(
+                            storageItems.sumOf { it.bytes }),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "勾选要清理的缓存。曲库歌曲、" +
+                            "用户存档、自定义封面、" +
+                            "导入的音色不会删除。",
+                        color = Win.TextDim, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (storageItems.isEmpty()) {
+                        Text("正在计算占用…",
+                            color = Win.TextDim, fontSize = 13.sp)
+                    }
+                    for (item in storageItems) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            MochiCheckbox(
+                                checked = item.category
+                                    in storageSelected,
+                                onCheckedChange = { checked ->
+                                    storageSelected = if (checked) {
+                                        storageSelected +
+                                            item.category
+                                    } else {
+                                        storageSelected -
+                                            item.category
+                                    }
+                                },
+                                enabled = item.bytes > 0 &&
+                                    !storageBusy,
+                                colors =
+                                    MochiCheckboxDefaults.colors(
+                                        checked = Win.AccentBright,
+                                        ring = Win.TextDim,
+                                    ),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.category.title,
+                                    color = Win.TextMain,
+                                    fontSize = 14.sp,
+                                    fontWeight =
+                                        FontWeight.SemiBold)
+                                Text(item.category.detail,
+                                    color = Win.TextDim,
+                                    fontSize = 12.sp)
+                            }
+                            Text(
+                                StorageManager.formatBytes(
+                                    item.bytes),
+                                color = Win.TextDim,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "已选可释放 " +
+                                StorageManager.formatBytes(
+                                    storageSelectedBytes),
+                            color = Win.TextMain, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Ui2GhostButton(
+                            if (storageBusy) "清理中…"
+                            else "一键清理",
+                            enabled = storageSelectedBytes > 0 &&
+                                !storageBusy,
+                            danger = true,
+                        ) { confirmClearStorage = true }
+                    }
+                    }
+                }
             Ui2SettingsCat.WORKSHOP -> {
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("01", "工坊默认语法")

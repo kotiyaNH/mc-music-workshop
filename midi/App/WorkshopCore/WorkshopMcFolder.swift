@@ -3014,8 +3014,14 @@ enum WCMcFolder {
         }
     }
 
-    /// 分桶调度（单份时钟）：每 20 tick 一桶子函数
-    /// （无音符桶也生成，活动栏不断档）。tick.json
+    /// 分桶调度（单份时钟，27.8.23 合并）：按行数
+    /// 动态分桶，每桶最多 2000 行（音符+活动栏）。
+    /// 基岩/网易 functionCommandLimit 上限 10000，
+    /// 单次调用含子函数全算：整曲塞一个文件时
+    /// >10000 音会被截断丢音，且每 tick 全量求值
+    /// 上万行选择器必卡。2000 行/桶时每 tick 求值
+    /// 约 2000+调度行，远低于上限；几百桶并到
+    /// ceil(总行数/2000) 桶。tick.json
     /// 常驻的 <base>_tick 只做单行门控 dispatch
     /// （有人在播本曲才进 <base>_sched），没播时
     /// 每 tick 只求值两行目标初始化+一行门控，
@@ -3040,7 +3046,7 @@ enum WCMcFolder {
         duration: Int, displayName: String? = nil,
         syntax: WCCommandSyntax
     ) throws -> [(name: String, text: String)] {
-        let bucketSize = 20
+        let bucketLineCap = 2000
         let clock = objective
         let playing = objective + "p"
         let seen = objective + "s"
@@ -3110,7 +3116,6 @@ enum WCMcFolder {
         // 错开一 tick，不再同 tick 互相覆盖），
         // 桶数要盖住结束 tick。
         let endTick = effectiveDuration + 1
-        let bucketCount = endTick / bucketSize + 1
         // 桶内选择器：网易以 @s（dispatch 逐人进桶，
         // @s 即听者）；国际以 @a（单次进桶，逐人
         // 执行）。都带 playing/owner/clock 精确门控。
@@ -3122,18 +3127,86 @@ enum WCMcFolder {
                 ? "@a[scores={\(scores)}]"
                 : "@s[scores={\(scores)}]"
         }
-        var buckets: [[String]] = Array(
-            repeating: [], count: bucketCount)
+        // 时间线条目：活动栏每 20 tick 一行与音符
+        // 同桶计数，桶界不切同一 tick。
+        var timeline: [(tick: Int, order: Int, line: String)] = []
+        var barTick = 0
+        while barTick <= effectiveDuration {
+            timeline.append((barTick, -2, executeWrap(
+                syntax: syntax,
+                selector: bucketSelector(tick: barTick),
+                atEyeHeight: false,
+                command: "titleraw @s actionbar "
+                    + rawTextJSON(activityBarText(
+                        title: title, tick: barTick,
+                        duration: effectiveDuration)))))
+            barTick += 20
+        }
+        if effectiveDuration % 20 != 0 {
+            timeline.append((effectiveDuration, -1, executeWrap(
+                syntax: syntax,
+                selector: bucketSelector(
+                    tick: effectiveDuration),
+                atEyeHeight: false,
+                command: "titleraw @s actionbar "
+                    + rawTextJSON(activityBarText(
+                        title: title,
+                        tick: effectiveDuration,
+                        duration: effectiveDuration)))))
+        }
+        timeline.append((endTick, Int.max, executeWrap(
+            syntax: syntax,
+            selector: bucketSelector(tick: endTick),
+            atEyeHeight: false,
+            command: "titleraw @s actionbar "
+                + rawTextJSON("♪ \(title) 播放结束"))))
         for event in normalized {
-            buckets[event.tick / bucketSize].append(
+            timeline.append((event.tick, event.order,
                 executeWrap(
                     syntax: syntax,
                     selector: bucketSelector(tick: event.tick),
                     atEyeHeight: true,
                     command: event.command,
                     sourceHeight: WCEngine.sourceHeight(
-                        volume: event.volume)))
+                        volume: event.volume))))
         }
+        timeline.sort { ($0.tick, $0.order) < ($1.tick, $1.order) }
+        // 动态分桶：同 tick 整组入桶，每桶 <=2000 行；
+        // 桶范围 lo..hi 连续覆盖 0...endTick。
+        var bucketRanges: [(lo: Int, hi: Int)] = []
+        var buckets: [[String]] = []
+        var index = 0
+        while index < timeline.count {
+            let lo = bucketRanges.last.map { $0.hi + 1 } ?? 0
+            var lines: [String] = []
+            var hi = lo
+            while index < timeline.count {
+                let tick = timeline[index].tick
+                var group: [String] = []
+                var j = index
+                while j < timeline.count
+                    && timeline[j].tick == tick {
+                    group.append(timeline[j].line)
+                    j += 1
+                }
+                if !lines.isEmpty
+                    && lines.count + group.count > bucketLineCap {
+                    break
+                }
+                lines += group
+                hi = tick
+                index = j
+                if lines.count >= bucketLineCap { break }
+            }
+            if index >= timeline.count { hi = endTick }
+            bucketRanges.append((lo, hi))
+            buckets.append(lines)
+        }
+        if buckets.isEmpty {
+            bucketRanges = [(0, endTick)]
+            buckets = [[]]
+        }
+        let bucketCount = buckets.count
         let gate = "@a[scores={\(playing)=1,"
             + "\(ownerObjective)=\(owner)},c=1]"
         let joiners = "@a[scores={\(playing)=0,\(seen)=0}]"
@@ -3178,8 +3251,8 @@ enum WCMcFolder {
                 + "= \(holder) \(clock)",
         ]
         for bucket in 0..<bucketCount {
-            let lo = bucket * bucketSize
-            let hi = lo + bucketSize - 1
+            let lo = bucketRanges[bucket].lo
+            let hi = bucketRanges[bucket].hi
             // 网易逐人进桶（@s 发声）；国际 c=1
             // 单次进桶（桶内 as @a 逐人发声）。
             let selector = syntax == .international
@@ -3221,48 +3294,9 @@ enum WCMcFolder {
              schedLines.joined(separator: "\n") + "\n"),
         ]
         for bucket in 0..<bucketCount {
-            let lo = bucket * bucketSize
-            var lines: [String] = []
-            // 末桶可能只装结束 tick（lo=duration+1），
-            // 那里不再放活动栏，免得与结束语同
-            // tick 覆盖。
-            if lo <= effectiveDuration {
-                lines.append(executeWrap(
-                    syntax: syntax,
-                    selector: bucketSelector(tick: lo),
-                    atEyeHeight: false,
-                    command: "titleraw @s actionbar "
-                        + rawTextJSON(activityBarText(
-                            title: title, tick: lo,
-                            duration: effectiveDuration))))
-            }
-            lines.append(contentsOf: buckets[bucket])
-            if bucket == bucketCount - 1 {
-                if effectiveDuration % bucketSize != 0 {
-                    lines.append(executeWrap(
-                        syntax: syntax,
-                        selector: bucketSelector(
-                            tick: effectiveDuration),
-                        atEyeHeight: false,
-                        command: "titleraw @s actionbar "
-                            + rawTextJSON(activityBarText(
-                                title: title,
-                                tick: effectiveDuration,
-                                duration: effectiveDuration))))
-                }
-                // 结束语错开一 tick：100% 活动栏
-                // 先显示一 tick，再被结束语替换。
-                lines.append(executeWrap(
-                    syntax: syntax,
-                    selector: bucketSelector(tick: endTick),
-                    atEyeHeight: false,
-                    command: "titleraw @s actionbar "
-                        + rawTextJSON(
-                            "♪ \(title) 播放结束")))
-            }
             entries.append((
                 "functions/\(base)_b\(bucket).mcfunction",
-                lines.joined(separator: "\n") + "\n"))
+                buckets[bucket].joined(separator: "\n") + "\n"))
         }
         return entries
     }
@@ -3712,28 +3746,60 @@ enum WCMcFolder {
             add("sched 调度缺结尾关开关行")
             return problems
         }
-        // 结束语在 duration+1 tick，桶盖住结束 tick
-        let bucketCount = (duration + 1) / 20 + 1
-        // dispatch 唯一性：每桶恰一行、总数恰等桶数
-        var dispatchLines: [String] = []
-        for bucket in 0..<bucketCount {
-            let lo = bucket * 20
-            let hi = lo + 19
+        // 动态桶（27.8.23）：范围从 sched dispatch
+        // 真解析，连续覆盖 0...duration+1，每桶
+        // 行数 <=2000（functionCommandLimit 10000
+        // 的安全余量，单文件整曲会截断丢音）。
+        var bucketRanges: [(lo: Int, hi: Int)] = []
+        let dispatchPattern = "\\(clock)=(\\d+)\\.\\.(\\d+)"
+        for line in schedLines
+        where line.contains(" function \(base)_b") {
+            guard let regex = try? NSRegularExpression(
+                    pattern: dispatchPattern),
+                  let match = regex.firstMatch(
+                    in: line,
+                    range: NSRange(line.startIndex...,
+                                   in: line)),
+                  let loRange = Range(match.range(at: 1),
+                                      in: line),
+                  let hiRange = Range(match.range(at: 2),
+                                      in: line),
+                  let lo = Int(line[loRange]),
+                  let hi = Int(line[hiRange])
+            else {
+                add("sched dispatch 范围无法解析："
+                    + String(line.prefix(80)))
+                continue
+            }
+            bucketRanges.append((lo, hi))
+        }
+        let bucketCount = bucketRanges.count
+        if bucketCount == 0 {
+            add("sched 无桶 dispatch")
+            return problems
+        }
+        for (bucket, range) in bucketRanges.enumerated() {
+            let expectedLo = bucket == 0
+                ? 0 : bucketRanges[bucket - 1].hi + 1
+            if range.lo != expectedLo || range.hi < range.lo {
+                add("桶 \(bucket) 范围 \(range.lo)..\(range.hi)"
+                    + " 不连续（期望 lo=\(expectedLo)）")
+            }
             let selector = syntax == .international
                 ? "@a[scores={\(playing)=1,"
                     + "\(ownerObjective)=\(owner),"
-                    + "\(clock)=\(lo)..\(hi)},c=1]"
+                    + "\(clock)=\(range.lo)..\(range.hi)},c=1]"
                 : "@a[scores={\(playing)=1,"
                     + "\(ownerObjective)=\(owner),"
-                    + "\(clock)=\(lo)..\(hi)}]"
+                    + "\(clock)=\(range.lo)..\(range.hi)}]"
             let expected = wrap(
                 selector, "function \(base)_b\(bucket)")
-            let hits = schedLines.filter { $0 == expected }
-            if hits.count != 1 {
-                add("sched dispatch 桶 \(bucket) 有 "
-                    + "\(hits.count) 行（应恰 1 行）")
+            if schedLines.filter({ $0 == expected }).count != 1 {
+                add("sched dispatch 桶 \(bucket) 不是恰 1 行")
             }
-            dispatchLines.append(expected)
+        }
+        if bucketRanges.last?.hi != duration + 1 {
+            add("末桶未盖住结束 tick \(duration + 1)")
         }
         let actualDispatch = schedLines.filter {
             $0.contains(" function \(base)_b")
@@ -3763,27 +3829,14 @@ enum WCMcFolder {
             let bucketLines = lines(name).filter {
                 !$0.isEmpty && !$0.hasPrefix("#")
             }
-            let lo = bucket * 20
-            // 末桶可能只装结束 tick（lo=duration+1），
-            // 无活动栏首行；其余桶首行必须是活动栏。
-            var bodyLines = bucketLines
-            if lo <= duration {
-                let expectedBarPrefix = wrap(
-                    bucketSelector(tick: lo),
-                    "titleraw @s actionbar ")
-                guard let first = bucketLines.first,
-                      first.hasPrefix(expectedBarPrefix),
-                      let barText = rawText(of: first),
-                      barText.contains("%"),
-                      barText.contains("剩余")
-                else {
-                    add("桶 \(bucket) 首行活动栏不合法"
-                        + "（\(syntax.label)）")
-                    continue
-                }
-                bodyLines = Array(bucketLines.dropFirst())
+            let lo = bucketRanges[bucket].lo
+            let hi = bucketRanges[bucket].hi
+            if bucketLines.count > 2000 {
+                add("桶 \(bucket) \(bucketLines.count) 行"
+                    + "超过 2000 上限")
             }
-            if bucket == duration / 20 {
+            let bodyLines = bucketLines
+            if lo <= duration && duration <= hi {
                 let finalPrefix = wrap(
                     bucketSelector(tick: duration),
                     "titleraw @s actionbar ")
@@ -3888,8 +3941,9 @@ enum WCMcFolder {
                         + String(line.prefix(80)))
                 }
                 perTick[tick, default: 0] += 1
-                if tick / 20 != bucket {
-                    add("桶 \(bucket) 含 tick \(tick) 的音")
+                if tick < lo || tick > hi {
+                    add("桶 \(bucket) 含 tick \(tick) 的音"
+                        + "（范围 \(lo)..\(hi)）")
                 }
             }
         }

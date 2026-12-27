@@ -58,6 +58,7 @@ private enum SettingsPresentation: Identifiable {
     case emptyTrash
     case clearRecords
     case clearLogs
+    case clearStorage
     case help
     case shareSync(URL)
     case shareLog(URL)
@@ -69,6 +70,7 @@ private enum SettingsPresentation: Identifiable {
         case .emptyTrash: return "emptyTrash"
         case .clearRecords: return "clearRecords"
         case .clearLogs: return "clearLogs"
+        case .clearStorage: return "clearStorage"
         case .help: return "help"
         case .shareSync(let u): return "shareSync-\(u.path)"
         case .shareLog(let u): return "shareLog-\(u.path)"
@@ -83,7 +85,7 @@ private enum SettingsPresentation: Identifiable {
     var isDialog: Bool {
         switch self {
         case .delete, .emptyTrash, .clearRecords,
-             .clearLogs: return true
+             .clearLogs, .clearStorage: return true
         default: return false
         }
     }
@@ -157,7 +159,10 @@ struct UI2SettingsSheet: View {
     @State private var showLogs = false
     @State private var logTick = 0
     @State private var syncStatus = ""
-    @State private var cacheBytes: Int64?
+    @State private var storageItems: [StorageItem] = []
+    @State private var storageSelected: Set<StorageCategory> =
+        Set(StorageCategory.allCases.filter(\.defaultSelected))
+    @State private var storageBusy = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.verticalSizeClass)
@@ -205,6 +210,7 @@ struct UI2SettingsSheet: View {
                                 playbackGroup
                                 modulesGroup
                                 libraryGroup
+                                storageGroup
                                 diagnosticsGroup
                                     .id("settings-diagnostics")
                             }
@@ -398,6 +404,7 @@ struct UI2SettingsSheet: View {
         case .emptyTrash: return "清空回收站？"
         case .clearRecords: return "清空导出记录？"
         case .clearLogs: return "清空诊断日志？"
+        case .clearStorage: return "清理所选缓存？"
         default: return ""
         }
     }
@@ -414,6 +421,16 @@ struct UI2SettingsSheet: View {
             return "只清记录列表，已导出的文件不受影响。"
         case .clearLogs:
             return "内存与落盘日志都会删除，不可恢复。"
+        case .clearStorage:
+            let names = storageItems.filter {
+                storageSelected.contains($0.category)
+            }.map { $0.category.title }.joined(separator: "、")
+            return "将清理：\(names)，可释放约 "
+                + ByteCountFormatter.string(
+                    fromByteCount: storageSelectedBytes,
+                    countStyle: .file)
+                + "。曲库歌曲、用户存档、自定义封面、"
+                + "导入的音色不会删除。"
         default:
             return ""
         }
@@ -464,6 +481,37 @@ struct UI2SettingsSheet: View {
             Button("取消", role: .cancel) {
                 presentation = nil
             }
+        case .clearStorage:
+            Button("清理", role: .destructive) {
+                let selected = storageSelected
+                presentation = nil
+                storageBusy = true
+                Task {
+                    let freed = await Task.detached(
+                        priority: .utility) {
+                        StorageManager.clear(selected)
+                    }.value
+                    if selected.contains(.exportRecords) {
+                        workshop.clearExportRecords()
+                    }
+                    if selected.contains(.downloadedSoundFonts) {
+                        catalog.reload()
+                    }
+                    if selected.contains(.logs) { logTick += 1 }
+                    storageItems = await Task.detached(
+                        priority: .utility) {
+                        StorageManager.scan()
+                    }.value
+                    storageBusy = false
+                    statusText = "已清理，释放 "
+                        + ByteCountFormatter.string(
+                            fromByteCount: freed,
+                            countStyle: .file)
+                }
+            }
+            Button("取消", role: .cancel) {
+                presentation = nil
+            }
         case .clearLogs:
             Button("清空", role: .destructive) {
                 AppLog.clear()
@@ -491,6 +539,7 @@ struct UI2SettingsSheet: View {
         syntaxGroup
         modulesGroup
         libraryGroup
+        storageGroup
         aboutGroup
             .id("settings-about")
         diagnosticsGroup
@@ -1112,51 +1161,6 @@ struct UI2SettingsSheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(DesignTokens.ink.opacity(0.7))
             }
-            actionRow("清空导出记录", icon: "clock.arrow.circlepath",
-                      destructive: true) {
-                presentation = .clearRecords
-            }
-            Divider().overlay(DesignTokens.glassStroke)
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("封面缓存")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(DesignTokens.ink)
-                    Text(cacheBytes.map {
-                        "可清理 \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))，自定义封面不删"
-                    } ?? "正在计算…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DesignTokens.inkSecondary)
-                }
-                Spacer()
-                Button {
-                    let freed = MidiCoverArtEngine.clearCache()
-                    cacheBytes = MidiCoverArtEngine
-                        .clearableCacheBytes()
-                    statusText = freed > 0
-                        ? "已清理缓存，释放 "
-                            + ByteCountFormatter.string(
-                                fromByteCount: freed,
-                                countStyle: .file)
-                        : "缓存已是空的"
-                } label: {
-                    Text("清理缓存")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
-                        .expandedTouchTarget(horizontal: 6,
-                                             vertical: 13)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .disabled((cacheBytes ?? 0) == 0)
-                // 禁用态明示：空缓存/计算中不再长得能点
-                .opacity((cacheBytes ?? 0) == 0 ? 0.4 : 1)
-            }
-            .task {
-                cacheBytes = await Task.detached(
-                    priority: .utility) {
-                    MidiCoverArtEngine.clearableCacheBytes()
-                }.value
-            }
         }
     }
 
@@ -1248,6 +1252,103 @@ struct UI2SettingsSheet: View {
                         + error.localizedDescription
                 }
             }
+        }
+    }
+
+    // MARK: 管理空间（27.8.23）
+
+    private var storageSelectedBytes: Int64 {
+        storageItems.filter {
+            storageSelected.contains($0.category)
+        }.reduce(0) { $0 + $1.bytes }
+    }
+
+    private var storageGroup: some View {
+        group("管理空间", icon: "internaldrive",
+              color: DesignTokens.themed(hex: 0x0E7490)) {
+            Text("勾选要清理的缓存。曲库歌曲、用户存档、"
+                 + "自定义封面、导入的音色不会删除。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            if storageItems.isEmpty {
+                Text("正在计算占用…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(DesignTokens.inkSecondary)
+            }
+            ForEach(storageItems) { item in
+                HStack(spacing: 10) {
+                    Button {
+                        if storageSelected.contains(item.category) {
+                            storageSelected.remove(item.category)
+                        } else {
+                            storageSelected.insert(item.category)
+                        }
+                    } label: {
+                        Image(systemName: storageSelected
+                            .contains(item.category)
+                            ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(storageSelected
+                                .contains(item.category)
+                                ? DesignTokens.accent
+                                : DesignTokens.inkTertiary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .disabled(item.bytes == 0 || storageBusy)
+                    .opacity(item.bytes == 0 ? 0.35 : 1)
+                    .accessibilityLabel(
+                        "选择清理\(item.category.title)")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.category.title)
+                            .font(.system(size: 14,
+                                          weight: .medium))
+                            .foregroundStyle(DesignTokens.ink)
+                        Text(item.category.detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(
+                                DesignTokens.inkSecondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(
+                        fromByteCount: item.bytes,
+                        countStyle: .file))
+                        .font(.system(size: 13,
+                                      design: .monospaced))
+                        .foregroundStyle(DesignTokens.inkSecondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("已选可释放 "
+                     + ByteCountFormatter.string(
+                        fromByteCount: storageSelectedBytes,
+                        countStyle: .file))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DesignTokens.ink)
+                Spacer()
+                Button {
+                    presentation = .clearStorage
+                } label: {
+                    Text(storageBusy ? "清理中…" : "一键清理")
+                        .font(.system(size: 13,
+                                      weight: .semibold))
+                        .foregroundStyle(DesignTokens.danger)
+                        .expandedTouchTarget(horizontal: 6,
+                                             vertical: 13)
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .disabled(storageSelectedBytes == 0
+                          || storageBusy)
+                .opacity(storageSelectedBytes == 0
+                         || storageBusy ? 0.4 : 1)
+            }
+        }
+        .task {
+            storageItems = await Task.detached(
+                priority: .utility) {
+                StorageManager.scan()
+            }.value
         }
     }
 

@@ -2499,7 +2499,6 @@ object McPlaysoundScan {
             ?.let { displayTitle(it) }
             ?.ifBlank { null } ?: base
         val endTick = totalTicks + 1
-        val bucketCount = endTick / 20 + 1
         val hash = shortHash(base)
         val clock = "mcw_$hash"
         val playing = "${clock}p"
@@ -2633,20 +2632,89 @@ object McPlaysoundScan {
                 "$OWNER_OBJECTIVE=$owner}] $clock " +
                 "= $mirror $clock",
         )
-        for (b in 0 until bucketCount) {
-            val lo = b * 20
-            val hi = lo + 19
-            // 网易逐人进桶（@s 发声）；国际 c=1 单次
-            // 进桶（桶内 as @a 逐人发声），不叠份。
+        // 动态分桶（27.8.23 合并）：每桶最多 2000 行
+        // （音符+活动栏），同 tick 不切。基岩/网易
+        // functionCommandLimit 上限 10000 含子函数，
+        // 整曲单文件 >10000 音截断丢音且每 tick
+        // 全量求值必卡；2000/桶远低于上限。
+        data class Bucket(val lo: Int, val hi: Int,
+                          val lines: List<String>)
+        val timeline = mutableListOf<Triple<Int, Int, String>>()
+        var barTick = 0
+        while (barTick <= totalTicks) {
+            val pct = (barTick.toLong() * 100 / totalTicks)
+                .toInt().coerceIn(0, 100)
+            timeline += Triple(barTick, -2, actionbarLine(
+                syntax, clock, playing, owner, barTick,
+                title, pct, totalTicks - barTick,
+                totalTicks, ended = false))
+            barTick += 20
+        }
+        if (totalTicks % 20 != 0) {
+            timeline += Triple(totalTicks, -1, actionbarLine(
+                syntax, clock, playing, owner, totalTicks,
+                title, 100, 0, totalTicks, ended = false))
+        }
+        timeline += Triple(endTick, Int.MAX_VALUE,
+            actionbarLine(syntax, clock, playing, owner,
+                endTick, title, 100, 0, totalTicks,
+                ended = true))
+        timeline += Triple(endTick, Int.MAX_VALUE - 1,
+            executeWrap(syntax,
+                bucketSelector(syntax, clock, playing,
+                    owner, endTick),
+                atEyeHeight = false,
+                command = "scoreboard players " +
+                    "set @s $playing 0"))
+        for ((order, note) in notes.withIndex()) {
+            timeline += Triple(note.tick, order, executeWrap(
+                syntax,
+                bucketSelector(syntax, clock, playing,
+                    owner, note.tick),
+                atEyeHeight = true,
+                sourceHeight = sourceHeight(note.volume),
+                command = "playsound ${note.sound} " +
+                    "@s ~ ~ ~ ${fmtNum(note.volume)} " +
+                    "${fmtPitchNum(note.pitch)} " +
+                    fmtNum(note.volume)))
+        }
+        timeline.sortWith(compareBy({ it.first }, { it.second }))
+        val buckets = mutableListOf<Bucket>()
+        var index = 0
+        while (index < timeline.size) {
+            val lo = buckets.lastOrNull()?.let { it.hi + 1 } ?: 0
+            val lines = mutableListOf<String>()
+            var hi = lo
+            while (index < timeline.size) {
+                val tick = timeline[index].first
+                var j = index
+                while (j < timeline.size &&
+                    timeline[j].first == tick) j++
+                if (lines.isNotEmpty() &&
+                    lines.size + (j - index) > 2000) break
+                for (k in index until j) lines += timeline[k].third
+                hi = tick
+                index = j
+                if (lines.size >= 2000) break
+            }
+            if (index >= timeline.size) hi = endTick
+            buckets += Bucket(lo, hi, lines)
+        }
+        if (buckets.isEmpty()) {
+            buckets += Bucket(0, endTick, emptyList())
+        }
+        val bucketCount = buckets.size
+        for ((b, bucket) in buckets.withIndex()) {
             val selector = if (
                 syntax == CommandSyntax.INTERNATIONAL
             ) {
                 "@a[scores={$playing=1," +
                     "$OWNER_OBJECTIVE=$owner," +
-                    "$clock=$lo..$hi},c=1]"
+                    "$clock=${bucket.lo}..${bucket.hi}},c=1]"
             } else {
                 "@a[scores={$playing=1," +
-                    "$OWNER_OBJECTIVE=$owner,$clock=$lo..$hi}]"
+                    "$OWNER_OBJECTIVE=$owner," +
+                    "$clock=${bucket.lo}..${bucket.hi}}]"
             }
             schedLines.add(
                 executeWrap(
@@ -2673,77 +2741,11 @@ object McPlaysoundScan {
                 command = "function ${base}_sched",
             ),
         ).joinToString("\n") + "\n"
-        val notesByBucket = notes.groupBy { it.tick / 20 }
-        val bucketTexts = (0 until bucketCount).map { b ->
-            val lo = b * 20
-            val lines = mutableListOf(
+        val bucketTexts = buckets.mapIndexed { b, bucket ->
+            (listOf(
                 "# ${commentSafe(base)} 桶 $b" +
-                    "（tick $lo..${lo + 19}）",
-            )
-            if (lo <= totalTicks) {
-                val pct = (lo.toLong() * 100 / totalTicks)
-                    .toInt().coerceIn(0, 100)
-                lines.add(
-                    actionbarLine(
-                        syntax, clock, playing, owner, lo,
-                        title, pct, totalTicks - lo,
-                        totalTicks, ended = false,
-                    ),
-                )
-            }
-            for (note in notesByBucket[b].orEmpty()) {
-                lines.add(
-                    executeWrap(
-                        syntax,
-                        bucketSelector(
-                            syntax, clock, playing, owner,
-                            note.tick,
-                        ),
-                        atEyeHeight = true,
-                        sourceHeight = sourceHeight(note.volume),
-                        command = "playsound ${note.sound} " +
-                            "@s ~ ~ ~ " +
-                            "${fmtNum(note.volume)} " +
-                            "${fmtPitchNum(note.pitch)} " +
-                            fmtNum(note.volume),
-                    ),
-                )
-            }
-            if (totalTicks / 20 == b &&
-                totalTicks % 20 != 0
-            ) {
-                // 100% 活动栏在 totalTicks，结束语
-                // 在 endTick 错开一 tick 不覆盖。
-                lines.add(
-                    actionbarLine(
-                        syntax, clock, playing, owner,
-                        totalTicks, title, 100, 0,
-                        totalTicks, ended = false,
-                    ),
-                )
-            }
-            if (endTick / 20 == b) {
-                lines.add(
-                    actionbarLine(
-                        syntax, clock, playing, owner,
-                        endTick, title, 100, 0, totalTicks,
-                        ended = true,
-                    ),
-                )
-                lines.add(
-                    executeWrap(
-                        syntax,
-                        bucketSelector(
-                            syntax, clock, playing, owner,
-                            endTick,
-                        ),
-                        atEyeHeight = false,
-                        command = "scoreboard players " +
-                            "set @s $playing 0",
-                    ),
-                )
-            }
-            lines.joinToString("\n") + "\n"
+                    "（tick ${bucket.lo}..${bucket.hi}）",
+            ) + bucket.lines).joinToString("\n") + "\n"
         }
         val functionEntries = mutableListOf(
             "functions/$base.mcfunction" to
@@ -2949,6 +2951,11 @@ object McPlaysoundScan {
         var noteLines = 0
         for (b in 0 until expectedBuckets) {
             val bucket = text("functions/${base}_b$b.mcfunction")
+            require(bucket.lines().count {
+                it.isNotBlank() && !it.startsWith("#")
+            } <= 2000) {
+                "行为包自检失败：桶 $b 超过 2000 行上限"
+            }
             require(!bucket.contains(",p=1]")) {
                 "行为包自检失败：活动栏目标名写死 p 字面量"
             }
