@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1658,6 +1659,14 @@ fun MidiEditorScreen(
     } else {
         (containerHeightDp - 460.dp).coerceIn(120.dp, 240.dp)
     }
+    // 横屏小窗（高 <700dp）：固定堆叠（工具+卷帘下限
+    // 120+检查器）已超窗高，旧版根 Column 不可滚，
+    // 检查器/音符列表被顶出窗外不可达。矮窗改根布局
+    // 纵滚 + 音符列表定高 360dp（内层 LazyColumn 自滚），
+    // 全部模块滚动可达；高窗保持 weight 撑满不滚。
+    val compactHeight = containerHeightDp > 0.dp &&
+        containerHeightDp < 700.dp
+    val rootScroll = rememberScrollState()
     Column(
         modifier.fillMaxSize()
             .onSizeChanged { size ->
@@ -1665,6 +1674,13 @@ fun MidiEditorScreen(
                     size.height.toDp()
                 }
             }
+            .then(
+                if (compactHeight) {
+                    Modifier.verticalScroll(rootScroll)
+                } else {
+                    Modifier
+                },
+            )
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1958,7 +1974,11 @@ fun MidiEditorScreen(
             "音符列表（${visibleNotes.size}）",
             enterIndex = 3,
             fillHeight = true,
-            modifier = Modifier.weight(1f),
+            modifier = if (compactHeight) {
+                Modifier.height(360.dp)
+            } else {
+                Modifier.weight(1f)
+            },
         ) {
             if (visibleNotes.isEmpty()) {
                 MochiEmptyState(

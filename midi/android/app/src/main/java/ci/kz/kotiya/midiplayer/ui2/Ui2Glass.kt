@@ -52,6 +52,7 @@ import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSlider
+import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSwitch
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
@@ -68,6 +69,22 @@ import android.os.SystemClock
  * 白字压亮底时底色黑覆盖 ≥54% 保 4.5:1（[Ui2Scrim]）。
  */
 internal const val Ui2BlurPercent = 25f
+
+/**
+ * 深色卡（如工坊深棕步骤卡）内强制浅字标记：浅色模式
+ * Win.TextMain/TextDim 是深字，压深棕卡不可读。步骤卡
+ * 内容用 [Ui2OnDarkCard] 包一层，开关/滑杆/分区标题
+ * 据此改白字（深色模式本就浅字，结果一致）。
+ */
+internal val LocalUi2OnDarkCard =
+    androidx.compose.runtime.compositionLocalOf { false }
+
+@Composable
+internal fun Ui2OnDarkCard(content: @Composable () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalUi2OnDarkCard provides true,
+    ) { content() }
+}
 
 internal object Ui2 {
     // 圆角三档与 ShellTokens 同源：卡 28 / 内层与小件 16；
@@ -282,18 +299,29 @@ internal fun Ui2SwitchRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val onDark = LocalUi2OnDarkCard.current
+    val titleColor = if (onDark) Color.White else Win.TextMain
+    val subtitleColor = if (onDark) {
+        Color.White.copy(alpha = 0.75f)
+    } else {
+        Win.TextDim
+    }
     MochiSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = Ui2.InnerRadius,
         color = Color.Transparent,
-        contentColor = Win.TextMain,
+        contentColor = titleColor,
     ) {
         Row(
             Modifier.fillMaxWidth()
                 .heightIn(min = ShellTokens.TouchTarget)
                 .clip(Ui2.InnerRadius)
                 .background(
-                    if (pressed) Ui2.CardFillSoft else Color.Transparent,
+                    when {
+                        !pressed -> Color.Transparent
+                        onDark -> Color.White.copy(alpha = 0.12f)
+                        else -> Ui2.CardFillSoft
+                    },
                 )
                 .toggleable(
                     value = checked,
@@ -306,11 +334,11 @@ internal fun Ui2SwitchRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, color = Win.TextMain, fontSize = 14.sp,
+                Text(title, color = titleColor, fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) {
-                    Text(subtitle, color = Win.TextDim, fontSize = 12.sp,
+                    Text(subtitle, color = subtitleColor, fontSize = 12.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -334,14 +362,25 @@ internal fun Ui2SliderRow(
     onValueChangeFinished: (() -> Unit)? = null,
     onValueChange: (Float) -> Unit,
 ) {
+    val onDark = LocalUi2OnDarkCard.current
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, color = Win.TextMain, fontSize = 14.sp,
+            Text(
+                title,
+                color = if (onDark) Color.White else Win.TextMain,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            Text(valueText, color = Win.TextDim, fontSize = 13.sp,
+            Text(
+                valueText,
+                color = if (onDark) {
+                    Color.White.copy(alpha = 0.85f)
+                } else {
+                    Win.TextDim
+                },
+                fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         MochiSlider(
@@ -353,6 +392,18 @@ internal fun Ui2SliderRow(
             enabled = enabled,
             valueRange = range,
             onValueChangeFinished = onValueChangeFinished,
+            colors = MochiSliderDefaults.colors(
+                activeTrack = if (onDark) {
+                    Color.White
+                } else {
+                    Win.AccentBright
+                },
+                inactiveTrack = if (onDark) {
+                    Color.White.copy(alpha = 0.35f)
+                } else {
+                    Win.ButtonBg
+                },
+            ),
         )
     }
 }
@@ -380,14 +431,25 @@ internal fun Ui2SectionHeader(
     title: String,
     summary: String? = null,
 ) {
+    val onDark = LocalUi2OnDarkCard.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Win.TextMain, fontSize = 16.sp,
+        Text(
+            title,
+            color = if (onDark) Color.White else Win.TextMain,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false))
         if (summary != null) {
             Spacer(Modifier.width(8.dp))
-            Text(summary, color = Win.TextDim, fontSize = 12.sp,
+            Text(
+                summary,
+                color = if (onDark) {
+                    Color.White.copy(alpha = 0.75f)
+                } else {
+                    Win.TextDim
+                },
+                fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
         }

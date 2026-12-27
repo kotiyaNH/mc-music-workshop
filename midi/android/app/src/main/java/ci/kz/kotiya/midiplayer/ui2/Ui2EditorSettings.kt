@@ -529,6 +529,7 @@ private fun Ui2SettingsDetail(
     }
     var storageBusy by remember { mutableStateOf(false) }
     var confirmClearStorage by remember { mutableStateOf(false) }
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
     LaunchedEffect(category) {
         if (category == Ui2SettingsCat.FILES) {
             storageItems = withContext(Dispatchers.IO) {
@@ -539,6 +540,35 @@ private fun Ui2SettingsDetail(
     val storageSelectedBytes = storageItems
         .filter { it.category in storageSelected }
         .sumOf { it.bytes }
+    // 清空回收站是真删文件不可恢复，先确认再删
+    MochiConfirmationDialog(
+        visible = confirmEmptyTrash,
+        onDismissRequest = { confirmEmptyTrash = false },
+        title = "清空回收站？",
+        message = "将永久删除回收站里的 ${trash.size} 个文件，" +
+            "删除后不能恢复。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "清空回收站",
+                role = MochiDialogActionRole.Destructive,
+                enabled = trash.isNotEmpty(),
+                onClick = {
+                    scope.launch(Dispatchers.IO) {
+                        val removed = library.emptyTrash()
+                        withContext(Dispatchers.Main) {
+                            fileStatus =
+                                "已清空回收站（$removed 个文件）"
+                            fileStatusError = false
+                        }
+                    }
+                },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
     MochiConfirmationDialog(
         visible = confirmClearStorage,
         onDismissRequest = { confirmClearStorage = false },
@@ -1031,14 +1061,7 @@ private fun Ui2SettingsDetail(
                     if (trash.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Ui2GhostButton("清空回收站", danger = true) {
-                            scope.launch(Dispatchers.IO) {
-                                val removed = library.emptyTrash()
-                                withContext(Dispatchers.Main) {
-                                    fileStatus =
-                                        "已清空回收站（$removed 个文件）"
-                                    fileStatusError = false
-                                }
-                            }
+                            confirmEmptyTrash = true
                         }
                     }
                 } }

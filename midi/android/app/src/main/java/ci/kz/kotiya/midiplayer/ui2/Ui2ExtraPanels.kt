@@ -590,10 +590,17 @@ private fun TrackRow(
                         ),
                         size = 44.dp,
                     ) {
-                        DuetTextButton(
-                                text = "···",
-                                color = Color.White,
-                            ) { manageExpanded = !manageExpanded }
+                        // 纯文本不嵌套点击（下拉钮本身消费点按；
+                        // 展开管理走下方「管理这首歌」行）。
+                        // 浅色 CardFillSoft 上白点不可见，改
+                        // Win.TextMain 双模式可读。
+                        Text(
+                            "···",
+                            color = Win.TextMain,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
                     }
                 }
             }

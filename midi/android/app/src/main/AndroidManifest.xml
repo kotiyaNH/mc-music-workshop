@@ -76,12 +76,6 @@
                 <data android:pathPattern=".*\\..*\\.RMI" />
                 <data android:pathPattern=".*\\.sf2" />
                 <data android:pathPattern=".*\\..*\\.sf2" />
-                <data android:pathPattern=".*\\.sf3" />
-                <data android:pathPattern=".*\\..*\\.sf3" />
-                <data android:pathPattern=".*\\.dls" />
-                <data android:pathPattern=".*\\.DLS" />
-                <data android:pathPattern=".*\\..*\\.dls" />
-                <data android:pathPattern=".*\\..*\\.DLS" />
                 <data android:pathPattern=".*\\.json" />
                 <data android:pathPattern=".*\\.JSON" />
                 <data android:pathPattern=".*\\..*\\.json" />

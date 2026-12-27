@@ -223,10 +223,12 @@ private fun Ui2ToolButton(
         selected -> MochiDefaults.selectedIndicator()
         else -> Ui2.CardFillSoft
     }
-    val emphasizedContent = if (accent) {
-        Win.OnAccent
-    } else {
-        MochiDefaults.selectedContent(false)
+    // accent 底深色白/浅色近黑，字必须反色配对：
+    // Win.OnAccent 恒白会白字白底（深色播放键不可见）
+    val emphasizedContent = when {
+        accent && Win.isDark -> Color(0xFF101418)
+        accent -> Color.White
+        else -> MochiDefaults.selectedContent(false)
     }
     MochiButton(
         onClick = onClick,
@@ -280,10 +282,10 @@ private fun Ui2ToolButton(
 }
 
 /**
- * 轨道头 M/S 圆钮（36dp）：MochiIconButton 换芯，
+ * 轨道头 M/S 圆钮（48dp 满热区）：MochiIconButton 换芯，
  * M 选中红、S 选中黄（DAW 惯例）不变，未选实色底。
- * 36dp 是热区例外：轨道头行高须与音符泳道逐行对齐，
- * 扩到 44 会挤掉音量/声像滑杆行（见交付报告保留项）。
+ * 行高已按内容对齐（宽 118 / 窄 144，见 DawFrame），
+ * 48 不再挤滑杆行。
  */
 @Composable
 private fun Ui2MsButton(
@@ -310,7 +312,7 @@ private fun Ui2MsButton(
             content = if (selected) selectedFg else Win.TextDim,
             outline = Color.Transparent,
         ),
-        size = 36.dp,
+        size = 48.dp,
     ) {
         Text(
             text,
@@ -425,9 +427,8 @@ private fun Ui2TrackHeader(
                 CorePlayer.setSolo(ch.channel, !solo)
             }
             Spacer(Modifier.width(4.dp))
-            // 试听：旧 22dp 自绘小框触控太小，换 Mochi 胶囊 32dp
-            // （不超 M/S 36dp 行高，窄头宽度与旧版相当）
-            Ui2ToolButton("试听", height = 32.dp) { onPreview() }
+            // 试听与 M/S 同行高 48dp 满热区
+            Ui2ToolButton("试听", height = 48.dp) { onPreview() }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -1036,27 +1037,22 @@ private fun DawFrame(
         }
         val headerW = minOf(headerTier, maxWidth * 0.46f)
             .coerceAtLeast(148.dp)
-        // M/S/试听与名称同行只看轨道头实际宽度，不看窗宽
-        val wideHeader = headerW >= 208.dp
+        // M/S/试听（48+4+48+4+48=152dp）与名称同行须
+        // 轨道头 ≥256dp，名称才剩约 70dp；以下走窄头两行
+        val wideHeader = headerW >= 256.dp
         val rulerH = if (maxWidth >= 1080.dp) 36.dp else 32.dp
         // 行高密度：矮窗（横屏分屏）紧凑、高窗舒展；
         // 通道少时撑满轨道区（封顶防单行过高），通道多时
         // 压到内容下限多露几行，再多才纵滚。
-        val heightAdj = when {
-            maxHeight < 520.dp -> (-8).dp
-            maxHeight >= 900.dp -> 8.dp
-            else -> 0.dp
-        }
-        val baseRowH = when (kind) {
-            Ui2DawKind.TRACKS -> if (wideHeader) 68.dp else 92.dp
-            Ui2DawKind.MIXER -> if (wideHeader) 76.dp else 96.dp
-            Ui2DawKind.ROLL -> if (wideHeader) 76.dp else 96.dp
-        } + heightAdj
-        val minRowH = when (kind) {
-            Ui2DawKind.TRACKS -> if (wideHeader) 64.dp else 88.dp
-            Ui2DawKind.MIXER, Ui2DawKind.ROLL ->
-                if (wideHeader) 68.dp else 92.dp
-        }
+        // 行高对齐轨道头内容（旧 64–96dp 装不下溢出裁切）：
+        // 宽头 = 内边距 8 + M/S 行 48 + 间隔 2 + 双滑杆 56
+        // = 114dp，取 118 留字号缩放余量；窄头多名称行
+        // 约 18 + 间隔 3 = 135dp，取 144。矮窗不再负调
+        // 压行，通道多靠纵滚；高窗 +8 舒展。
+        val contentRowH = if (wideHeader) 118.dp else 144.dp
+        val baseRowH = contentRowH +
+            if (maxHeight >= 900.dp) 8.dp else 0.dp
+        val minRowH = contentRowH
         val maxRowH = maxOf(
             baseRowH * 1.5f,
             if (kind == Ui2DawKind.TRACKS) 132.dp else 148.dp,

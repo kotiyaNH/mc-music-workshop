@@ -127,6 +127,7 @@ import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
@@ -4331,9 +4332,11 @@ internal fun Ui2WorkshopPanel(
                             if (previewActive) {
                                 // 热区扩到 44 高（原 padding 4 只有
                                 // 约 25dp），按压形变走库默认值
+                                // 预览卡是 CardFill（浅色近白），
+                                // 白字不可见，改危险色双模式可读
                                 DuetTextButton(
                                 text = "停止",
-                                color = Color.White,
+                                color = Win.Danger,
                             ) { CorePlayer
                                                 .stopGamePreview() }
                             }
@@ -5995,7 +5998,9 @@ private fun Ui2StepCard(
             if (content != null) {
                 Ui2Expand(expanded) {
                     Spacer(Modifier.height(8.dp))
-                    content()
+                    // 深棕卡内开关/滑杆/标题强制浅字
+                    // （浅色模式 Win 深字压深棕不可读）
+                    Ui2OnDarkCard { content() }
                     // 堆叠重叠 8dp：展开内容底部多留 8，
                     // 不被下一张卡压住，无直角断崖
                     Spacer(Modifier.height(8.dp))
@@ -6010,6 +6015,27 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val records = remember(tick) { ExportHistoryStore.load(context) }
+    var confirmClearRecords by remember { mutableStateOf(false) }
+    MochiConfirmationDialog(
+        visible = confirmClearRecords,
+        onDismissRequest = { confirmClearRecords = false },
+        title = "清空导出记录？",
+        message = "将删除全部 ${records.size} 条导出记录，" +
+            "只删记录不删已导出的文件，清空后不能恢复。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "清空记录",
+                role = MochiDialogActionRole.Destructive,
+            ) {
+                ExportHistoryStore.clear(context)
+                tick++
+            },
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
     // 懒加载：导出记录数无上限，只组合可见行（旧版
     // verticalScroll 全量组合）。卡片不再挂 ui2Enter：
     // 懒加载回收后重进视口会重播入场动画，滚动时逐卡闪入；
@@ -6068,8 +6094,7 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
             }
             item {
                 Ui2GhostButton("清空记录", danger = true) {
-                    ExportHistoryStore.clear(context)
-                    tick++
+                    confirmClearRecords = true
                 }
             }
         }
