@@ -258,7 +258,7 @@ private enum class Ui2PipelineMethod(
     ),
     WORLD(
         "世界包导出",
-        "新建世界 zip / .mcworld，塔已预生成",
+        "新建世界，塔已预生成；格式跟随语法：网易 zip / 国际 .mcworld（07 只出当前语法那一种）",
         listOf(0, 1, 2, 3, 4, 6),
     ),
     STRUCTURE(
@@ -943,6 +943,16 @@ internal fun Ui2WorkshopPanel(
     // 自动识别单选/多选 + 勾 1 首同步单选：
     // 函数方式内勾多首切批量、勾回 1 首切单首。
     LaunchedEffect(batchIds, songs) {
+        // 手选曲被删:清失效 pickedId 并明说,不静默
+        // 兜底当前/首曲还显示为已选(夜审P3,与iOS同口径)
+        if (pickedId != null && songs.isNotEmpty() &&
+            songs.none { it.id == pickedId }
+        ) {
+            pickedId = null
+            status = "之前手选的那首已不在曲库," +
+                "已切回跟随正在播放/列表首曲"
+            statusError = false
+        }
         val checked = songs.filter { it.id in batchIds }
         if (checked.size == 1 &&
             pickedId != checked[0].id
@@ -3776,6 +3786,7 @@ internal fun Ui2WorkshopPanel(
                             DuetTextButton(
                                 text = "全选当前列表",
                                 color = WsInk,
+                                enabled = !exporting,
                             ) { setBatchIds(
                                         batchIds +
                                             filteredSongs
@@ -3784,6 +3795,7 @@ internal fun Ui2WorkshopPanel(
                             DuetTextButton(
                                 text = "反选当前列表",
                                 color = WsInk,
+                                enabled = !exporting,
                             ) { val ids = batchIds
                                         .toMutableSet()
                                     filteredSongs.forEach {
@@ -3798,6 +3810,7 @@ internal fun Ui2WorkshopPanel(
                                 DuetTextButton(
                                 text = "清空",
                                 color = WsInk,
+                                enabled = !exporting,
                             ) { setBatchIds(emptySet()) }
                             }
                         }

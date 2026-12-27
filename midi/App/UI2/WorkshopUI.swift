@@ -319,7 +319,7 @@ enum UI2PipelineMethod: String, CaseIterable, Identifiable {
         case .towerInject:
             return "命令方块塔注入已有存档副本"
         case .world:
-            return "新建世界 zip / .mcworld，塔已预生成"
+            return "新建世界，塔已预生成；格式跟随语法：网易 zip / 国际 .mcworld（07 只出当前语法那一种）"
         case .structure:
             return ".mcstructure，勾多首自动批量打包"
         case .archiveMusic:
@@ -2635,6 +2635,10 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
                     .textButtonHitTarget()
+                    .disabled(session.isExporting
+                        || batchPreparing)
+                    .opacity(session.isExporting
+                        || batchPreparing ? 0.5 : 1)
                     Button("反选当前列表") {
                         var ids = batchSelectedIDs
                         for track in songListTracks {
@@ -2649,6 +2653,10 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(onCard)
                     .textButtonHitTarget()
+                    .disabled(session.isExporting
+                        || batchPreparing)
+                    .opacity(session.isExporting
+                        || batchPreparing ? 0.5 : 1)
                     if !batchSelectedIDs.isEmpty {
                         Button("清空") {
                             setBatchSelected([])
@@ -2657,6 +2665,10 @@ struct UI2WorkshopView: View {
                                       weight: .bold))
                         .foregroundStyle(onCard(0.8))
                         .textButtonHitTarget()
+                        .disabled(session.isExporting
+                            || batchPreparing)
+                        .opacity(session.isExporting
+                            || batchPreparing ? 0.5 : 1)
                     }
                 }
               }

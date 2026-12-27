@@ -219,10 +219,12 @@ internal fun MochiActionChip(text: String, onClick: () -> Unit) {
 internal fun DuetTextButton(
     text: String,
     color: Color = Win.TextMain,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     MochiButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.heightIn(min = 44.dp)
             .widthIn(min = 44.dp)
             .semantics(mergeDescendants = true) {
