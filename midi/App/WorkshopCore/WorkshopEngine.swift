@@ -384,7 +384,8 @@ enum WCEngine {
     static func countDedupedWithFunctionStats(
         _ notes: [WCNote]
     ) -> (events: Int, functionEvents: Int,
-          functionDurationTicks: Int) {
+          functionDurationTicks: Int,
+          functionTickCounts: [Int]) {
         struct Key: Hashable {
             var tick: Int
             var sound: String
@@ -460,7 +461,14 @@ enum WCEngine {
             pointer = t
             duration = max(duration, t)
         }
-        return (live, functionTicks.count, duration)
+        var tickCounts = [Int](repeating: 0,
+                               count: duration + 1)
+        for (tick, count) in occupancy
+        where tick >= 0 && tick <= duration {
+            tickCounts[tick] = count
+        }
+        return (live, functionTicks.count, duration,
+                tickCounts)
     }
 
     /// 导出前命令样例：与实际导出同一条链，首条为 gamerule。
@@ -899,6 +907,8 @@ enum WCEngine {
         estimate.functionEvents = counted.functionEvents
         estimate.functionDurationTicks =
             counted.functionDurationTicks
+        estimate.functionTickCounts =
+            counted.functionTickCounts
         return estimate
     }
 

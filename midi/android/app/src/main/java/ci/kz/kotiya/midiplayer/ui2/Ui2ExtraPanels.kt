@@ -44,7 +44,11 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
+import android.content.Context
+import ci.kz.kotiya.midiplayer.workshop.McPlaysoundScan
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -430,6 +434,32 @@ private fun TrackRow(
     metrics: PanelMetrics = NarrowMetrics,
 ) {
     var coverPickerOpen by remember { mutableStateOf(false) }
+    // 每首歌折叠管理（27.8.25）
+    var manageExpanded by remember(track.id) {
+        mutableStateOf(false)
+    }
+    val manageContext = LocalContext.current
+    var bucketLineCap by remember {
+        mutableStateOf(
+            manageContext.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getInt(
+                "bucketLineCap",
+                McPlaysoundScan
+                    .RECOMMENDED_BUCKET_LINE_CAP,
+            ).coerceIn(500, 8000),
+        )
+    }
+    var commandDraft by remember(track.id) {
+        mutableStateOf(
+            manageContext.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getString("trackCommand:" + track.id, null)
+                ?: McPlaysoundScan.sanitizeOutputName(
+                    displayTitle, "playsound",
+                ),
+        )
+    }
     if (coverPickerOpen) {
         Ui2CoverPickerDialog(
             title = displayTitle,
@@ -570,6 +600,169 @@ private fun TrackRow(
                         )
                     }
                 }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().clickable {
+                manageExpanded = !manageExpanded
+            }.padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "管理这首歌",
+                color = Win.TextDim,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (manageExpanded) "收起 ⌃" else "展开 ⌄",
+                color = Win.TextDim,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        if (manageExpanded) {
+            val split = McPlaysoundScan.splitEstimate(
+                track.noteCount,
+                (track.duration * 20).toInt(),
+                bucketLineCap = bucketLineCap,
+            )
+            val commandError = McPlaysoundScan
+                .customCommandNameError(commandDraft)
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(top = 8.dp),
+            ) {
+                Row {
+                    if (onRename != null) {
+                        Text(
+                            "改曲名",
+                            color = Win.AccentBright,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { onRename() }
+                                .padding(8.dp),
+                        )
+                    }
+                    Text(
+                        if (isFavorite) "取消收藏" else "收藏",
+                        color = Win.AccentBright,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable { onToggleFavorite() }
+                            .padding(8.dp),
+                    )
+                    if (onDelete != null) {
+                        Text(
+                            "删除",
+                            color = Color(0xFFFF9D94),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { onDelete() }
+                                .padding(8.dp),
+                        )
+                    }
+                }
+                MochiDialogTextField(
+                    value = commandDraft,
+                    onValueChange = { value ->
+                        commandDraft = value
+                        if (McPlaysoundScan
+                                .customCommandNameError(
+                                    value,
+                                ) == null
+                        ) {
+                            manageContext
+                                .getSharedPreferences(
+                                    "workshop",
+                                    Context.MODE_PRIVATE,
+                                ).edit().putString(
+                                    "trackCommand:" +
+                                        track.id,
+                                    value,
+                                ).apply()
+                        }
+                    },
+                    placeholder = "自定义指令名",
+                )
+                Text(
+                    commandError
+                        ?: "播放 /function $commandDraft",
+                    color = if (commandError == null) {
+                        Win.TextDim
+                    } else {
+                        Color(0xFFFF9D94)
+                    },
+                    fontSize = 12.sp,
+                )
+                Text(
+                    "预计拆分约 ${split.fileCount} 个文件" +
+                        "（${split.bucketCount} 桶 · " +
+                        "单文件最多 ${split.maxBucketLines} 行）",
+                    color = Win.TextDim,
+                    fontSize = 12.sp,
+                )
+                Row(
+                    verticalAlignment =
+                        Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "每桶 $bucketLineCap 行",
+                        color = Win.TextMain,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Slider(
+                        value = bucketLineCap.toFloat(),
+                        onValueChange = {
+                            bucketLineCap =
+                                (it / 500).toInt() * 500
+                            manageContext
+                                .getSharedPreferences(
+                                    "workshop",
+                                    Context.MODE_PRIVATE,
+                                ).edit().putInt(
+                                    "bucketLineCap",
+                                    bucketLineCap,
+                                ).apply()
+                        },
+                        valueRange = 500f..8000f,
+                        steps = 14,
+                        modifier = Modifier.weight(1f)
+                            .semantics {
+                                contentDescription =
+                                    "每桶行数"
+                            },
+                    )
+                    Text(
+                        "推荐",
+                        color = Win.AccentBright,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable {
+                            bucketLineCap = McPlaysoundScan
+                                .RECOMMENDED_BUCKET_LINE_CAP
+                            manageContext
+                                .getSharedPreferences(
+                                    "workshop",
+                                    Context.MODE_PRIVATE,
+                                ).edit().putInt(
+                                    "bucketLineCap",
+                                    bucketLineCap,
+                                ).apply()
+                        }.padding(8.dp),
+                    )
+                }
+                Text(
+                    split.warning
+                        ?: "推荐最优 4000：文件尽量少，不卡不丢音。",
+                    color = Win.TextDim,
+                    fontSize = 12.sp,
+                )
             }
         }
         }

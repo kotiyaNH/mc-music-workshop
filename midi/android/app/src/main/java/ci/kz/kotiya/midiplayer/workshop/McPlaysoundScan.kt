@@ -2367,15 +2367,103 @@ object McPlaysoundScan {
         )
     }
 
+    /** 每桶行数推荐最优 4000（默认文件最少不卡），
+     * 可调 500..8000，>4000 警告，8000 硬上限。 */
+    const val RECOMMENDED_BUCKET_LINE_CAP = 4000
+
+    data class SplitEstimate(
+        val bucketCount: Int,
+        val fileCount: Int,
+        val totalLines: Int,
+        val maxBucketLines: Int,
+        val warning: String?,
+    )
+
+    /** 文件数预估：与实际分桶同模拟（活动栏+
+     * 同 tick 整组不切），预估=实际。 */
+    fun splitEstimate(
+        noteCount: Int,
+        durationTicks: Int,
+        tickCounts: List<Int> = emptyList(),
+        bucketLineCap: Int,
+    ): SplitEstimate {
+        val cap = bucketLineCap.coerceIn(500, 8000)
+        val duration = durationTicks.coerceAtLeast(0)
+        val perTick = sortedMapOf<Int, Int>()
+        if (tickCounts.isEmpty()) {
+            val span = maxOf(duration + 1, 1)
+            val base = noteCount / span
+            var rest = noteCount % span
+            for (tick in 0..duration) {
+                var count = base
+                if (rest > 0) { count++; rest-- }
+                if (count > 0) perTick[tick] = count
+            }
+        } else {
+            tickCounts.forEachIndexed { tick, count ->
+                if (count > 0) perTick[tick] = count
+            }
+        }
+        var barTick = 0
+        while (barTick <= duration) {
+            perTick[barTick] = (perTick[barTick] ?: 0) + 1
+            barTick += 20
+        }
+        if (duration % 20 != 0) {
+            perTick[duration] = (perTick[duration] ?: 0) + 1
+        }
+        // 结束活动栏+关开关两行（安卓实际多一行）
+        perTick[duration + 1] =
+            (perTick[duration + 1] ?: 0) + 2
+        var buckets = 0
+        var lines = 0
+        var maxLines = 0
+        var total = 0
+        for ((_, group) in perTick) {
+            total += group
+            if (lines > 0 && lines + group > cap) {
+                buckets++
+                maxLines = maxOf(maxLines, lines)
+                lines = 0
+            }
+            lines += group
+            if (lines >= cap) {
+                buckets++
+                maxLines = maxOf(maxLines, lines)
+                lines = 0
+            }
+        }
+        if (lines > 0 || buckets == 0) {
+            buckets++
+            maxLines = maxOf(maxLines, lines)
+        }
+        val warning = when {
+            cap > RECOMMENDED_BUCKET_LINE_CAP ->
+                "每桶 $cap 行偏大：文件更少，但每 tick " +
+                    "求值更重，网易可能卡；推荐 4000。"
+            cap < 2000 ->
+                "每桶 $cap 行偏小：文件变多，第一次" +
+                    "进游戏加载更慢；推荐 4000。"
+            maxLines > cap ->
+                "单 tick 音符过量，单文件超上限，" +
+                    "已按整 tick 入桶不丢音。"
+            else -> null
+        }
+        return SplitEstimate(
+            buckets, buckets + 6, total, maxLines, warning,
+        )
+    }
+
     fun makeExportFiles(
         result: ScanResult,
         outputName: String,
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         displayName: String? = null,
         customCommandName: String? = null,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): List<ExportFile> = makeExportFilesWithReceipt(
         result, outputName, syntax, displayName,
-        customCommandName,
+        customCommandName, bucketLineCap,
     ).first
 
     /**
@@ -2443,7 +2531,9 @@ object McPlaysoundScan {
         syntax: CommandSyntax = CommandSyntax.NETEASE,
         displayName: String? = null,
         customCommandName: String? = null,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): Pair<List<ExportFile>, GenerationReceipt> {
+        val bucketCap = bucketLineCap.coerceIn(500, 8000)
         customCommandName?.let {
             require(customCommandNameError(it) == null) {
                 customCommandNameError(it)!!
@@ -2691,11 +2781,11 @@ object McPlaysoundScan {
                 while (j < timeline.size &&
                     timeline[j].first == tick) j++
                 if (lines.isNotEmpty() &&
-                    lines.size + (j - index) > 2000) break
+                    lines.size + (j - index) > bucketCap) break
                 for (k in index until j) lines += timeline[k].third
                 hi = tick
                 index = j
-                if (lines.size >= 2000) break
+                if (lines.size >= bucketCap) break
             }
             if (index >= timeline.size) hi = endTick
             buckets += Bucket(lo, hi, lines)
@@ -2953,8 +3043,8 @@ object McPlaysoundScan {
             val bucket = text("functions/${base}_b$b.mcfunction")
             require(bucket.lines().count {
                 it.isNotBlank() && !it.startsWith("#")
-            } <= 2000) {
-                "行为包自检失败：桶 $b 超过 2000 行上限"
+            } <= 8000) {
+                "行为包自检失败：桶 $b 超过 8000 硬上限"
             }
             require(!bucket.contains(",p=1]")) {
                 "行为包自检失败：活动栏目标名写死 p 字面量"
@@ -3156,6 +3246,7 @@ object McPlaysoundScan {
         syntaxAutoDetect: Boolean = false,
         displayName: String? = null,
         customCommandName: String? = null,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): InjectFunctionResult {
         var registration: String? = null
         var neteaseRegistration: String? = null
@@ -3311,7 +3402,7 @@ object McPlaysoundScan {
         }
         val (packFiles, receipt) = makeExportFilesWithReceipt(
             result, outputName, effectiveSyntax, displayName,
-            customCommandName,
+            customCommandName, bucketLineCap,
         )
         val inner = readZipEntries(packFiles[0].bytes)
         val patchedLevelDat =

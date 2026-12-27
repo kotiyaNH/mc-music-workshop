@@ -138,6 +138,26 @@ final class WCWorkshopSession: ObservableObject {
         commandName = value
         commandNameEdited = true
         confirmedWarningKey = nil
+        // 每首歌指令名持久化（曲库折叠区共用同一份）
+        if let song {
+            TrackCommandStore.set(value, for: song.id)
+        }
+    }
+    /// 每桶行数（27.8.25）：默认推荐最优 4000，
+    /// 滑杆 500...8000，持久化；改它不重估算
+    /// （预估按 tick 分布实时模拟）。
+    @Published var bucketLineCap: Int = {
+        let saved = UserDefaults.standard
+            .integer(forKey: "bucketLineCap")
+        return saved == 0
+            ? WCMcFolder.recommendedBucketLineCap
+            : min(max(saved, 500), 8000)
+    }() {
+        didSet {
+            UserDefaults.standard.set(
+                bucketLineCap, forKey: "bucketLineCap")
+            confirmedWarningKey = nil
+        }
     }
     @Published var structureName: String = "mystructure:音乐" {
         didSet { refreshDerived() }
@@ -197,10 +217,16 @@ final class WCWorkshopSession: ObservableObject {
         preMixerSnapshot = nil
         lastReceipt = nil
         confirmedWarningKey = nil
-        commandNameEdited = false
         title = newSong?.title ?? ""
-        commandName = WCMcFolder.functionName(
-            outputName: title)
+        if let newSong,
+           let saved = TrackCommandStore.get(newSong.id) {
+            commandNameEdited = true
+            commandName = saved
+        } else {
+            commandNameEdited = false
+            commandName = WCMcFolder.functionName(
+                outputName: title)
+        }
         isSelecting = false
         song = newSong
         setStatus(nil)
@@ -247,7 +273,8 @@ final class WCWorkshopSession: ObservableObject {
                 suggested: kind.suggestedSyntax),
             inventoryPreset: inventoryPreset,
             layerEnabled: layerEnabled, layerSound: layerSound,
-            saveEncryption: saveEncryption)
+            saveEncryption: saveEncryption,
+            bucketLineCap: bucketLineCap)
     }
 
     /// 实时预览音符：与注入/导出同一批
@@ -578,5 +605,30 @@ final class WCWorkshopSession: ObservableObject {
     func clearExportRecords() {
         WCExportRecordStore.clear()
         exportRecords = []
+    }
+}
+
+
+/// 每首歌自定义指令名存储（曲库折叠管理与工坊共用）。
+enum TrackCommandStore {
+    private static let key = "ui2TrackCommandNames"
+    static func all() -> [String: String] {
+        UserDefaults.standard
+            .dictionary(forKey: key) as? [String: String]
+            ?? [:]
+    }
+    static func get(_ trackID: String) -> String? {
+        all()[trackID]
+    }
+    static func set(_ value: String, for trackID: String) {
+        var map = all()
+        let trimmed = value.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            map.removeValue(forKey: trackID)
+        } else {
+            map[trackID] = trimmed
+        }
+        UserDefaults.standard.set(map, forKey: key)
     }
 }

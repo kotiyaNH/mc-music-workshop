@@ -192,7 +192,8 @@ enum WCExporter {
             },
             duration: duration,
             displayName: title,
-            syntax: opt.syntax)
+            syntax: opt.syntax,
+            bucketLineCap: opt.bucketLineCap)
         let functionEntries: [(name: String, data: Data)] = [
             ("functions/\(base).mcfunction",
              Data(startText.utf8)),

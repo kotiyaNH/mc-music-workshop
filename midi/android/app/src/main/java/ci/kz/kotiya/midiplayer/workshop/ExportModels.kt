@@ -90,6 +90,8 @@ data class ExportOptions(
      * 结构 .mcstructure 无 db，不受此项影响。
      */
     val saveEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
+    /** 每桶行数（27.8.25）：默认推荐最优 4000，500..8000。 */
+    val bucketLineCap: Int = McPlaysoundScan.RECOMMENDED_BUCKET_LINE_CAP,
 ) {
     init {
         // 模型层全字段校验：坏值不许直达导出器（无声/坏档/命令注入）
@@ -107,6 +109,9 @@ data class ExportOptions(
         require(transpose in -48..48) { "移调异常（$transpose）" }
         require(speed.isFinite() && speed in 0.05..20.0) {
             "变速异常（$speed）"
+        }
+        require(bucketLineCap in 500..8000) {
+            "每桶行数异常（$bucketLineCap）"
         }
         require(channelVolumes.all { (ch, v) ->
             ch in 0..15 && v.isFinite() && v in 0.0..1.0

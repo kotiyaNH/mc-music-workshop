@@ -454,6 +454,29 @@ internal fun Ui2WorkshopPanel(
     var sourceCommandEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
+    // 每首歌折叠管理 + 每桶行数（默认推荐最优
+    // 4000，滑杆 500..8000，持久化）
+    var songManageExpanded by rememberSaveable {
+        mutableStateOf(true)
+    }
+    var bucketLineCap by remember {
+        mutableIntStateOf(
+            context.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getInt(
+                "bucketLineCap",
+                McPlaysoundScan
+                    .RECOMMENDED_BUCKET_LINE_CAP,
+            ).coerceIn(500, 8000),
+        )
+    }
+    fun setBucketLineCap(value: Int) {
+        bucketLineCap = value.coerceIn(500, 8000)
+        context.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        ).edit().putInt("bucketLineCap", bucketLineCap)
+            .apply()
+    }
     var selectedArchivePath by rememberSaveable {
         mutableStateOf<String?>(null)
     }
@@ -717,6 +740,19 @@ internal fun Ui2WorkshopPanel(
         McPlaysoundScan.sanitizeOutputName(
             currentSourceName(), "playsound",
         )
+    // 曲库折叠区改的指令名同步进工坊（同 prefs）
+    LaunchedEffect(song?.id) {
+        val id = song?.id ?: return@LaunchedEffect
+        val saved = context.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        ).getString("trackCommand:$id", null)
+        if (saved != null &&
+            sourceCommandEdits[songSourceKey()] == null
+        ) {
+            sourceCommandEdits =
+                sourceCommandEdits + (songSourceKey() to saved)
+        }
+    }
     fun currentCommandName(): String =
         sourceCommandEdits[currentSourceKey()]
             ?: currentCommandDefault()
@@ -983,6 +1019,7 @@ internal fun Ui2WorkshopPanel(
                             scanned, outputName, syntax,
                             displayName = outputName,
                             customCommandName = customCommand,
+                            bucketLineCap = bucketLineCap,
                         )
                     receiptWarnings = receipt.warnings
                     genBase = receipt.base
@@ -1107,6 +1144,7 @@ internal fun Ui2WorkshopPanel(
                                 CommandStyle.FOLLOW,
                             displayName = outputName,
                             customCommandName = customCommand,
+                            bucketLineCap = bucketLineCap,
                         )
                     val grownKB = ((out.length() -
                         tmp.length()).coerceAtLeast(0) / 1024)
@@ -1280,6 +1318,7 @@ internal fun Ui2WorkshopPanel(
             layerEnabled = layerEnabled,
             layerSound = layerSound,
             saveEncryption = effectiveSaveEncryption,
+            bucketLineCap = bucketLineCap,
             syntax = previewSyntax,
             inventoryPreset = InventoryPreset(
                 enabled = presetEnabled,
@@ -1568,6 +1607,8 @@ internal fun Ui2WorkshopPanel(
                                         displayName = rawTitle,
                                         customCommandName =
                                             customCommand,
+                                        bucketLineCap =
+                                            bucketLineCap,
                                     )
                             val bytes = packFiles[0].bytes
                             fileReceipt = MusicExporter.writeAtomically(
@@ -1629,6 +1670,8 @@ internal fun Ui2WorkshopPanel(
                                     displayName = rawTitle,
                                     customCommandName =
                                         customCommand,
+                                    bucketLineCap =
+                                        bucketLineCap,
                                 )
                             actualPlayCommand =
                                 injected.playCommand
@@ -2851,6 +2894,32 @@ internal fun Ui2WorkshopPanel(
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            songManageExpanded =
+                                !songManageExpanded
+                        },
+                        verticalAlignment =
+                            Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "管理这首歌",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (songManageExpanded) "收起 ⌃"
+                            else "展开 ⌄",
+                            color = Color.White
+                                .copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (songManageExpanded) {
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         "曲名（活动栏显示，已自动填好可改）",
                         color = Color.White.copy(alpha = 0.8f),
@@ -2914,6 +2983,24 @@ internal fun Ui2WorkshopPanel(
                                     sourceCommandEdits +
                                         (key to value)
                                 }
+                            if (key.startsWith("song:") &&
+                                McPlaysoundScan
+                                    .customCommandNameError(
+                                        value,
+                                    ) == null
+                            ) {
+                                context
+                                    .getSharedPreferences(
+                                        "workshop",
+                                        Context.MODE_PRIVATE,
+                                    ).edit().putString(
+                                        "trackCommand:" +
+                                            key.removePrefix(
+                                                "song:",
+                                            ),
+                                        value,
+                                    ).apply()
+                            }
                             copiedPlayCommand = null
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -2956,6 +3043,125 @@ internal fun Ui2WorkshopPanel(
                         },
                         fontSize = 11.sp,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    // 文件拆分管理：滑杆调每桶行数，
+                    // 预估实时更新，默认推荐最优 4000
+                    run {
+                        val splitNotes = archiveScan
+                            ?.playsoundCount
+                            ?: estimate?.events
+                            ?: song?.noteCount ?: 0
+                        val splitTicks = archiveScan
+                            ?.durationTicks
+                            ?: ((song?.duration ?: 0.0)
+                                * 20).toInt()
+                        val split = McPlaysoundScan
+                            .splitEstimate(
+                                splitNotes, splitTicks,
+                                bucketLineCap =
+                                    bucketLineCap,
+                            )
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    Color.White
+                                        .copy(alpha = 0.10f),
+                                    Ui2CardShape,
+                                ).padding(12.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment =
+                                    Alignment
+                                        .CenterVertically,
+                            ) {
+                                Text(
+                                    "生成文件拆分",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight =
+                                        FontWeight.Bold,
+                                    modifier =
+                                        Modifier.weight(1f),
+                                )
+                                Text(
+                                    "约 ${split.fileCount} 个文件",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight =
+                                        FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                "${split.bucketCount} 桶 · " +
+                                    "共 ${split.totalLines} 行 · " +
+                                    "单文件最多 " +
+                                    "${split.maxBucketLines} 行",
+                                color = Color.White
+                                    .copy(alpha = 0.8f),
+                                fontSize = 12.sp,
+                            )
+                            Row(
+                                verticalAlignment =
+                                    Alignment
+                                        .CenterVertically,
+                            ) {
+                                Text(
+                                    "每桶 $bucketLineCap 行",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight =
+                                        FontWeight.SemiBold,
+                                )
+                                Slider(
+                                    value = bucketLineCap
+                                        .toFloat(),
+                                    onValueChange = {
+                                        setBucketLineCap(
+                                            (it / 500)
+                                                .toInt() * 500,
+                                        )
+                                    },
+                                    valueRange = 500f..8000f,
+                                    steps = 14,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics {
+                                            contentDescription =
+                                                "每桶行数"
+                                        },
+                                )
+                                Text(
+                                    "推荐",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight =
+                                        FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable {
+                                            setBucketLineCap(
+                                                McPlaysoundScan
+                                                    .RECOMMENDED_BUCKET_LINE_CAP,
+                                            )
+                                        }.padding(8.dp),
+                                )
+                            }
+                            Text(
+                                split.warning
+                                    ?: "推荐最优：文件尽量少，不卡不丢音。",
+                                color = if (
+                                    split.warning == null
+                                ) {
+                                    Color.White
+                                        .copy(alpha = 0.75f)
+                                } else {
+                                    Color(0xFFFFD166)
+                                },
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    }
                     Spacer(Modifier.height(6.dp))
                     // 预览与生成同源：实际函数名带内容
                     // 哈希，改名立刻重算，不拿净化名冒充。

@@ -148,6 +148,9 @@ struct UI2ExploreView: View {
     @AppStorage("ui2CollectionMode") private var collectionRaw =
         UI2CollectionMode.tracks.rawValue
     @State private var selectedPlaylistID: String?
+    /// 每首歌折叠管理：当前展开的曲目 id
+    @State private var expandedTrackID: String?
+    @State private var commandDrafts: [String: String] = [:]
     /// 最近打开的歌单：返回时其卡 zIndex 最高，
     /// 共享封面/标题缩回途中不被邻卡盖住。
     @State private var lastPlaylistID: String?
@@ -1363,7 +1366,8 @@ extension UI2ExploreView {
 
     private func listRow(_ track: CoreTrack) -> some View {
         let isCurrent = engine.isCurrent(track)
-        return Button {
+        return VStack(alignment: .leading, spacing: 8) {
+        Button {
             playOrToggle(track)
         } label: {
             HStack(spacing: 0) {
@@ -1470,6 +1474,117 @@ extension UI2ExploreView {
             }
             .accessibilityLabel("曲目菜单")
         }
+        Button {
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .snappy(duration: 0.3))) {
+                expandedTrackID =
+                    expandedTrackID == track.id
+                    ? nil : track.id
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("管理这首歌")
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: expandedTrackID == track.id
+                      ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 11, weight: .bold))
+            }
+            .foregroundStyle(DesignTokens.inkSecondary)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        if expandedTrackID == track.id {
+            trackManagePanel(track)
+        }
+        }
+    }
+
+    /// 每首歌折叠管理：改曲名/指令名、文件拆分
+    /// 预估与滑杆、导出/删除，不全堆在行上。
+    private func trackManagePanel(
+        _ track: CoreTrack
+    ) -> some View {
+        let cap = workshopSession.bucketLineCap
+        let split = WCMcFolder.splitEstimate(
+            noteCount: track.noteCount,
+            durationTicks: Int(track.duration * 20),
+            bucketLineCap: cap)
+        let draft = commandDrafts[track.id]
+            ?? TrackCommandStore.get(track.id)
+            ?? WCMcFolder.functionName(
+                outputName: displayTitle(track))
+        let error = WCMcFolder
+            .customCommandNameError(draft)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button("改曲名") {
+                    trackActions.requestRename(
+                        track, title: displayTitle(track))
+                }
+                Button(library.isFavorite(track)
+                       ? "取消收藏" : "收藏") {
+                    library.toggleFavorite(track)
+                }
+                Button("删除", role: .destructive) {
+                    trackActions.requestDelete(track)
+                }
+                Spacer()
+            }
+            .font(.system(size: 13, weight: .semibold))
+            TextField("自定义指令名", text: Binding(
+                get: { draft },
+                set: { value in
+                    commandDrafts[track.id] = value
+                    if WCMcFolder.customCommandNameError(
+                        value) == nil {
+                        TrackCommandStore.set(
+                            value, for: track.id)
+                    }
+                }))
+            .textFieldStyle(.roundedBorder)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            Text(error ?? "播放 /function \(draft)")
+                .font(.system(size: 12))
+                .foregroundStyle(error == nil
+                    ? DesignTokens.inkSecondary
+                    : DesignTokens.accent)
+            Text("预计拆分约 \(split.fileCount) 个文件"
+                 + "（\(split.bucketCount) 桶 · 单文件最多 "
+                 + "\(split.maxBucketLines.formatted()) 行）")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+            HStack(spacing: 8) {
+                Text("每桶 \(cap) 行")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 92, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { Double(cap) },
+                        set: {
+                            workshopSession.bucketLineCap =
+                                Int($0 / 500) * 500
+                        }),
+                    in: 500...8000, step: 500)
+                .accessibilityLabel("每桶行数")
+                Button("推荐") {
+                    workshopSession.bucketLineCap =
+                        WCMcFolder.recommendedBucketLineCap
+                }
+                .font(.system(size: 12, weight: .bold))
+            }
+            Text(split.warning
+                 ?? "推荐最优 4000：文件尽量少，不卡不丢音。")
+                .font(.system(size: 12))
+                .foregroundStyle(DesignTokens.inkSecondary)
+        }
+        .padding(12)
+        .background(DesignTokens.card,
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
     }
 }
 

@@ -289,6 +289,8 @@ struct UI2WorkshopView: View {
     @AppStorage("ui2WorkshopExportSourceManualTrackID")
     private var exportSourceManualTrackID = ""
     @State private var helpStep: UI2WorkshopStep?
+    /// 每首歌折叠管理展开态（默认展开当前歌）
+    @State private var songManageExpanded = true
     @State private var isParsing = false
     @State private var parseError: String?
     @State private var loadGeneration = 0
@@ -1300,6 +1302,67 @@ struct UI2WorkshopView: View {
         }
     }
 
+    /// 文件拆分管理：每桶行数滑杆（默认推荐最优
+    /// 4000 文件最少不卡），预估实时更新且与实际
+    /// 生成同模拟；过量/偏小警告明示。
+    private func splitManager(
+        _ estimate: WCEstimate
+    ) -> some View {
+        let split = WCMcFolder.splitEstimate(
+            noteCount: estimate.functionEvents,
+            durationTicks: estimate.functionDurationTicks,
+            tickCounts: estimate.functionTickCounts,
+            bucketLineCap: session.bucketLineCap)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("生成文件拆分")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("约 \(split.fileCount) 个文件")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+            Text("\(split.bucketCount) 桶 · 共 \(split.totalLines.formatted()) 行"
+                 + " · 单文件最多 \(split.maxBucketLines.formatted()) 行")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 8) {
+                Text("每桶 \(session.bucketLineCap) 行")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 92, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { Double(session.bucketLineCap) },
+                        set: {
+                            session.bucketLineCap =
+                                Int($0 / 500) * 500
+                        }),
+                    in: 500...8000, step: 500)
+                .tint(.white)
+                .accessibilityLabel("每桶行数")
+                Button("推荐") {
+                    session.bucketLineCap =
+                        WCMcFolder.recommendedBucketLineCap
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+            }
+            Text(split.warning
+                 ?? "推荐最优：文件尽量少，不卡不丢音。")
+                .font(.system(size: 12))
+                .foregroundStyle(split.warning == nil
+                    ? .white.opacity(0.75)
+                    : DesignTokens.themed(hex: 0xFFD166))
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.10),
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
+    }
+
     private var selectedSongPanelBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(panelStateSubtitle)
@@ -1308,6 +1371,9 @@ struct UI2WorkshopView: View {
                 .multilineTextAlignment(.leading)
             if let track = effectiveTrack,
                session.song?.id == track.id {
+              DisclosureGroup(
+                isExpanded: $songManageExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
                 workshopField(
                     label: "曲名（活动栏显示）",
                     placeholder: library.displayTitle(for: track),
@@ -1341,7 +1407,15 @@ struct UI2WorkshopView: View {
                          + " · 时长 \(WCMcFolder.mmss(estimate.functionDurationTicks))")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.8))
+                    splitManager(estimate)
                 }
+                }
+              } label: {
+                Text("管理这首歌")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+              }
+              .tint(.white)
             }
             if session.isExporting {
                 ProgressView(value: session.exportProgress)

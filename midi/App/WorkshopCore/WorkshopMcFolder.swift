@@ -3040,13 +3040,109 @@ enum WCMcFolder {
     /// （调用方 selectGeneration/选曲去重负责并
     /// 计数进报告）；这里发现超限/归零/坏声音名
     /// 直接抛错，绝不静默删音让报告对不上。
+    /// 每桶行数：推荐最优 4000（默认，文件尽量少且
+    /// 远低于 functionCommandLimit 10000，不丢音）；
+    /// 可调 500...8000，>4000 警告可能卡，8000 硬上限
+    /// 留调度余量。调小文件多、加载慢；调大每 tick 重。
+    static let recommendedBucketLineCap = 4000
+    static let bucketLineCapRange = 500...8000
+
+    struct SplitEstimate: Equatable {
+        var bucketCount: Int
+        var fileCount: Int
+        var totalLines: Int
+        var maxBucketLines: Int
+        var warning: String?
+    }
+
+    /// 文件数预估：与 bucketedTickEntries 同模拟
+    /// （活动栏行+同 tick 整组不切），预估=实际。
+    /// tickCounts 为摊开后每 tick 音数；无分布时
+    /// 按总音数均匀摊（曲库粗估，标注预估）。
+    static func splitEstimate(
+        noteCount: Int, durationTicks: Int,
+        tickCounts: [Int] = [], bucketLineCap: Int
+    ) -> SplitEstimate {
+        let cap = min(max(bucketLineCap, 500), 8000)
+        let duration = max(durationTicks, 0)
+        var perTick: [Int: Int] = [:]
+        if tickCounts.isEmpty {
+            // 均匀摊：每 tick 约 noteCount/(duration+1)
+            let span = max(duration + 1, 1)
+            let base = noteCount / span
+            var rest = noteCount % span
+            for tick in 0...duration {
+                var count = base
+                if rest > 0 { count += 1; rest -= 1 }
+                if count > 0 { perTick[tick] = count }
+            }
+        } else {
+            for (tick, count) in tickCounts.enumerated()
+            where count > 0 {
+                perTick[tick] = count
+            }
+        }
+        var barTick = 0
+        while barTick <= duration {
+            perTick[barTick, default: 0] += 1
+            barTick += 20
+        }
+        if duration % 20 != 0 {
+            perTick[duration, default: 0] += 1
+        }
+        perTick[duration + 1, default: 0] += 1
+        var buckets = 0
+        var lines = 0
+        var maxLines = 0
+        var total = 0
+        for tick in perTick.keys.sorted() {
+            let group = perTick[tick] ?? 0
+            total += group
+            if lines > 0 && lines + group > cap {
+                buckets += 1
+                maxLines = max(maxLines, lines)
+                lines = 0
+            }
+            lines += group
+            if lines >= cap {
+                buckets += 1
+                maxLines = max(maxLines, lines)
+                lines = 0
+            }
+        }
+        if lines > 0 || buckets == 0 {
+            buckets += 1
+            maxLines = max(maxLines, lines)
+        }
+        // 文件 = 桶 + 主函数/tick/sched/stop/tick.json/manifest
+        let files = buckets + 6
+        let warning: String?
+        if cap > recommendedBucketLineCap {
+            warning = "每桶 \(cap) 行偏大：文件更少，但每 tick "
+                + "求值更重，网易可能卡；推荐 4000。"
+        } else if cap < 2000 {
+            warning = "每桶 \(cap) 行偏小：文件变多，"
+                + "第一次进游戏加载更慢；推荐 4000。"
+        } else if maxLines > cap {
+            warning = "单 tick 音符过量，单文件超上限，"
+                + "已按整 tick 入桶不丢音。"
+        } else {
+            warning = nil
+        }
+        return SplitEstimate(
+            bucketCount: buckets, fileCount: files,
+            totalLines: total, maxBucketLines: maxLines,
+            warning: warning)
+    }
+
     static func bucketedTickEntries(
         base: String, objective: String,
         events: [(tick: Int, command: String)],
         duration: Int, displayName: String? = nil,
-        syntax: WCCommandSyntax
+        syntax: WCCommandSyntax,
+        bucketLineCap: Int = recommendedBucketLineCap
     ) throws -> [(name: String, text: String)] {
-        let bucketLineCap = 2000
+        let bucketLineCap = min(max(bucketLineCap, 500), 8000)
         let clock = objective
         let playing = objective + "p"
         let seen = objective + "s"
@@ -3309,7 +3405,8 @@ enum WCMcFolder {
         result: WCMcScanResult, outputName: String,
         displayName: String? = nil,
         syntax: WCCommandSyntax,
-        customCommandName: String? = nil
+        customCommandName: String? = nil,
+        bucketLineCap: Int = recommendedBucketLineCap
     ) throws -> (files: [(fileName: String, data: Data)],
                  report: WCMcGenerationReport) {
         if let customCommandName,
@@ -3372,7 +3469,7 @@ enum WCMcFolder {
             },
             duration: report.durationTicks,
             displayName: title,
-            syntax: syntax)
+            syntax: syntax, bucketLineCap: bucketLineCap)
         let tickJSON = "{\"values\":[\"\(base)_tick\"]}\n"
         // 先组函数条目算内容身份，再写 manifest：
         // UUID/版本随内容哈希，报告带回同一份，
@@ -3831,9 +3928,9 @@ enum WCMcFolder {
             }
             let lo = bucketRanges[bucket].lo
             let hi = bucketRanges[bucket].hi
-            if bucketLines.count > 2000 {
+            if bucketLines.count > 8000 {
                 add("桶 \(bucket) \(bucketLines.count) 行"
-                    + "超过 2000 上限")
+                    + "超过 8000 硬上限")
             }
             let bodyLines = bucketLines
             if lo <= duration && duration <= hi {

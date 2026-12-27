@@ -508,6 +508,9 @@ struct WCOptions: Equatable, Sendable {
     /// 网易加密时 db 数据库文件加魔数头+XOR。
     /// 结构文件不含数据库，此项不适用。
     var saveEncryption: WCSaveEncryption
+    /// 每桶行数上限（27.8.25）：默认推荐最优 4000，
+    /// 500...8000 可调；越大文件越少、每 tick 求值越重。
+    var bucketLineCap: Int
 
     init(title: String,
          commandName: String = "",
@@ -524,7 +527,8 @@ struct WCOptions: Equatable, Sendable {
          inventoryPreset: WCInventoryPreset = WCInventoryPreset(),
          layerEnabled: Bool = false,
          layerSound: WCSound = .bell,
-         saveEncryption: WCSaveEncryption = .decrypted) {
+         saveEncryption: WCSaveEncryption = .decrypted,
+         bucketLineCap: Int = WCMcFolder.recommendedBucketLineCap) {
         self.title = String(title.prefix(256))
         self.commandName = commandName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.structureName = String(structureName.prefix(128))
@@ -546,6 +550,7 @@ struct WCOptions: Equatable, Sendable {
         self.layerEnabled = layerEnabled
         self.layerSound = layerSound
         self.saveEncryption = saveEncryption
+        self.bucketLineCap = min(max(bucketLineCap, 500), 8000)
     }
 
     func validated() -> WCOptions {
@@ -558,7 +563,8 @@ struct WCOptions: Equatable, Sendable {
                   channelVolumes: channelVolumes, syntax: syntax,
                   inventoryPreset: inventoryPreset,
                   layerEnabled: layerEnabled, layerSound: layerSound,
-                  saveEncryption: saveEncryption)
+                  saveEncryption: saveEncryption,
+                  bucketLineCap: bucketLineCap)
     }
 
     /// 设置指纹：警告确认/上次导出失效判定用。
@@ -586,7 +592,7 @@ struct WCOptions: Equatable, Sendable {
                 autoSide ? "auto" : String(side), muted,
                 String(transpose), String(speed), volumes,
                 overrides, syntax.rawValue, preset, layer,
-                encryption]
+                encryption, String(bucketLineCap)]
             .joined(separator: "|")
     }
 }
@@ -610,6 +616,9 @@ struct WCEstimate: Equatable, Sendable {
     /// 函数包口径实际时长 tick（24/tick 密度
     /// 限幅摊开后，与生成报告 durationTicks 一致）。
     var functionDurationTicks: Int = 0
+    /// 摊开后每 tick 音数（下标=tick），文件数预估
+    /// 与实际分桶同模拟，预估=实际。
+    var functionTickCounts: [Int] = []
 
     var isOverLimit: Bool { limitError != nil }
     var towerHeightWarning: Bool { sizeY >= WCEngine.towerHeightWarn }
