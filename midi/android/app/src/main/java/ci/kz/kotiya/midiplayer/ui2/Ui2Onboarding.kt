@@ -59,6 +59,15 @@ import ui.feice.mochi.shape.MochiCapsule
  */
 internal object DuetTokens {
     val Orange = Color(0xFFD97757)
+    /** 橙作选中/页码指示：浅色用深一档保非文本
+     * 3:1（D97757 压浅暖卡仅约 2.68:1）；装饰线
+     * 仍用 Orange。 */
+    val OrangeIndicator: Color
+        get() = if (ci.kz.kotiya.midiplayer.Win.isDark) {
+            Orange
+        } else {
+            Color(0xFFB44A24)
+        }
     val Gold = Color(0xFFC9A227)
     val CanvasDark = Color(0xFF1A1613)
     val CanvasLight = Color(0xFFFAF9F5)
@@ -208,7 +217,7 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                             .height(8.dp)
                             .background(
                                 if (i == page) {
-                                    DuetTokens.Orange
+                                    DuetTokens.OrangeIndicator
                                 } else {
                                     inkSecondary.copy(alpha = 0.4f)
                                 },

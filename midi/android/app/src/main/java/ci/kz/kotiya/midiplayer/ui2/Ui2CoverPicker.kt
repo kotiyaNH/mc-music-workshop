@@ -322,11 +322,20 @@ private fun PresetThumb(presetId: String, modifier: Modifier) {
         ]
         Box(
             modifier.aspectRatio(1f)
-                .background(palette.accentColor.copy(alpha = 0.55f)),
+                .background(
+                    palette.accentColor.copy(
+                        alpha = if (Win.isDark) 0.75f else 0.55f,
+                    ),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "${index + 1}", color = Color(0xFF2D2520),
+                "${index + 1}",
+                color = if (Win.isDark) {
+                    Color(0xFFF5F0E9)
+                } else {
+                    Color(0xFF2D2520)
+                },
                 fontSize = 16.sp, fontWeight = FontWeight.Bold,
             )
         }

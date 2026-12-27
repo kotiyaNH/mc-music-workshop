@@ -153,6 +153,17 @@ fun AmbientBackdrop(
                             ),
                         )
                     }
+                    // 壁纸亮度不可控：全屏保底遮罩，
+                    // 防反亮度壁纸把直压背景的正文
+                    // 打到不可读（与 iOS wallpaperVeil
+                    // 同口径；底部渐变只是额外兜底）。
+                    drawRect(
+                        if (Win.isDark) {
+                            Color.Black.copy(alpha = 0.78f)
+                        } else {
+                            Color(0xFFFAF9F5).copy(alpha = 0.85f)
+                        },
+                    )
                 }
                 drawCircle(
                     brush = Brush.radialGradient(

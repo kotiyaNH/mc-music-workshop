@@ -223,12 +223,15 @@ struct UI2Backdrop: View {
                 .drawingGroup()
                 .opacity(0.25 + blurPercent / 100 * 0.75)
             }
-            // 双态遮罩：深黑 35% 压氛围 / 浅白 55%
-            // 提亮保黑字，均 ≥4.5:1，柔光色相仍可见。
-            // 有壁纸时降至 35%（压暗改由壁纸滑杆控制，
-            // 否则壁纸被遮罩埋掉）。
-            DesignTokens.ambientVeil
-                .opacity(wallpaper.hasImage ? 0.72 : 1)
+            // 双态遮罩：无壁纸深黑 35% / 浅奶油 55%。
+            // 有壁纸时改专用保底遮罩，绝不降：壁纸与
+            // 当前模式反亮度时，旧降遮罩会让直压背景
+            // 的正文跌到约 2.5–2.9:1。
+            if wallpaper.hasImage {
+                DesignTokens.wallpaperVeil
+            } else {
+                DesignTokens.ambientVeil
+            }
             // 内容页背景不铺多线条（只开屏引导保留）：
             // 全屏游荡线压内容又费电，编号橙点缀在
             // 各页卡头保留即可。
@@ -848,7 +851,7 @@ struct UI2RootView: View {
             cornerRadius: DesignTokens.cardRadius,
             style: .continuous)
             .stroke(item == focusedWindow
-                    ? DesignTokens.duetOrange.opacity(0.65)
+                    ? DesignTokens.duetOrangeIndicator
                     : DesignTokens.glassStroke,
                     lineWidth: item == focusedWindow ? 1.5 : 0.5))
         .shadow(color: .black.opacity(0.18),
@@ -863,6 +866,9 @@ struct UI2RootView: View {
     ) -> some View {
         Button(action: action) {
             Circle().fill(color)
+                .overlay(Circle().stroke(
+                    Color(hex: 0x2D2520).opacity(0.28),
+                    lineWidth: 0.5))
                 .frame(width: 14, height: 14)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())

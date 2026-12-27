@@ -1711,7 +1711,8 @@ struct UI2OnboardingView: View {
                     ForEach(pages.indices, id: \.self) { i in
                         Capsule()
                             .fill(i == page
-                                  ? DesignTokens.duetOrange
+                                  ? DesignTokens
+                                      .duetOrangeIndicator
                                   : DesignTokens
                                       .duetInkSecondary
                                       .opacity(0.4))

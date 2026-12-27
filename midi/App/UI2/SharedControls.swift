@@ -391,9 +391,14 @@ struct CompactSwitch: View {
                     .fixedSize(horizontal: true, vertical: false)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? tint
-                                   : Color.gray.opacity(0.35))
+                                   : Color(hex: 0x8A7A68)
+                                       .opacity(0.55))
                         .frame(width: 44, height: 26)
                     Circle().fill(Color.white)
+                        .overlay(Circle().stroke(
+                            Color(hex: 0x2D2520)
+                                .opacity(0.18),
+                            lineWidth: 0.5))
                         .frame(width: 20, height: 20)
                         .padding(.horizontal, 3)
                         .shadow(color: .black.opacity(0.25),
@@ -444,11 +449,15 @@ struct CompactSlider: View {
                 (safeValue - range.lowerBound)
                 / max(0.0001, range.upperBound - range.lowerBound))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.gray.opacity(0.35))
+                Capsule().fill(Color(hex: 0x8A7A68)
+                    .opacity(0.55))
                     .frame(height: 4)
                 Capsule().fill(tint)
                     .frame(width: 8 + width * fraction, height: 4)
                 Circle().fill(Color.white)
+                    .overlay(Circle().stroke(
+                        Color(hex: 0x2D2520).opacity(0.18),
+                        lineWidth: 0.5))
                     .frame(width: 16, height: 16)
                     .shadow(color: .black.opacity(0.3),
                             radius: 2, y: 1)

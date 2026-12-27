@@ -3566,7 +3566,7 @@ internal fun Ui2WorkshopPanel(
                                     .border(
                                         if (sel) 1.5.dp else 0.dp,
                                         if (sel) {
-                                            DuetTokens.Orange
+                                            DuetTokens.OrangeIndicator
                                         } else {
                                             Color.Transparent
                                         },
@@ -5191,7 +5191,7 @@ internal fun Ui2WorkshopPanel(
                     .border(
                         if (heroReady) 1.5.dp else 0.dp,
                         if (heroReady) {
-                            DuetTokens.Orange.copy(alpha = 0.9f)
+                            DuetTokens.OrangeIndicator
                         } else {
                             Color.Transparent
                         },
@@ -5921,7 +5921,7 @@ internal fun Ui2WorkshopPanel(
                                             if (sel) 1.5.dp
                                             else 0.dp,
                                             if (sel) {
-                                                DuetTokens.Orange
+                                                DuetTokens.OrangeIndicator
                                             } else {
                                                 Color.Transparent
                                             },
@@ -6631,7 +6631,7 @@ private fun Ui2StepCard(
             .border(
                 if (selected) 1.5.dp else 0.dp,
                 if (selected) {
-                    DuetTokens.Orange.copy(alpha = 0.9f)
+                    DuetTokens.OrangeIndicator
                 } else {
                     Color.Transparent
                 },
@@ -6673,7 +6673,7 @@ private fun Ui2StepCard(
                     color = if (expanded || selected) {
                         WsOrangeText
                     } else {
-                        WsOrangeText.copy(alpha = 0.85f)
+                        WsOrangeText
                     },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -7099,7 +7099,7 @@ private fun Ui2WsBackpackGrid(
                             .border(
                                 if (sel) 2.dp else 0.dp,
                                 if (sel) {
-                                    DuetTokens.Orange
+                                    DuetTokens.OrangeIndicator
                                 } else {
                                     Color.Transparent
                                 },

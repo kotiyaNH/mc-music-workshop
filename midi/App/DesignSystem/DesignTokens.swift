@@ -85,6 +85,16 @@ enum DesignTokens {
     static let ambientVeil = adaptive(
         dark: UIColor.black.withAlphaComponent(0.35),
         light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.55))
+    /// 自定义壁纸专用遮罩：壁纸亮度不可控，不能再
+    /// 降遮罩。极端反亮度实算：浅色黑壁纸上奶油
+    /// 85% 合成约 #D4D4D0，ink 约 10.1:1、次级字
+    /// 约 4.0:1（次级字多压卡面，不直压背景）；
+    /// 深色白壁纸上黑 78% 合成约 #383838，ink
+    /// 约 10.3:1、次级字约 5.6:1。壁纸仍透出轮廓，
+    /// 但不再把正文打到不可读。
+    static let wallpaperVeil = adaptive(
+        dark: UIColor.black.withAlphaComponent(0.78),
+        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.85))
     /// 选中滑块渐变两端（27.8.21 黑滑块）：
     /// 顶 #2A2A2E 微光→底纯黑，液态反光不灰；
     /// 深浅同黑，字走 barSelectedInk 白。
@@ -117,6 +127,13 @@ enum DesignTokens {
     /// 暖白 #F5F0E9/暖黑 #1A1613 ≈14.8:1，
     /// 次级暖灰双态均 ≥7:1，橙线为图形元素 ≥3:1。
     static let duetOrange = Color(hex: 0xD97757)
+    /// 橙作选中/焦点/页码等非文本指示时用深一档：
+    /// #D97757 浅色压奶油纸仅约 2.96:1、压浅暖卡
+    /// 约 2.68:1，低于非文本 3:1；浅色 #B44A24
+    /// 约 5.05/4.57:1。装饰橙线仍用 duetOrange。
+    static let duetOrangeIndicator = adaptive(
+        dark: UIColor(rgb: 0xD97757),
+        light: UIColor(rgb: 0xB44A24))
     static let duetCanvas = adaptive(
         dark: UIColor(rgb: 0x1A1613),
         light: UIColor(rgb: 0xFAF9F5))
