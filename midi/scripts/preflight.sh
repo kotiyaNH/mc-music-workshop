@@ -1057,6 +1057,28 @@ grep -q "max(0, (44 - (height - 8)) / 2)" midi/App/DesignSystem/GlassComponents.
 grep -q "expandedTouchTarget(vertical: 4)" midi/App/DesignSystem/GlassComponents.swift || bad "次级分段命中扩4丢失"
 echo "夜审第2轮门通过"
 
+say "6ab. 夜审第3轮门 (AA地板/动画总闸/DynamicType)"
+# onCard 双模式 AA 地板 0.72（深卡压内层底 0.55 约4.0:1）
+grep -q "onCard.opacity(max(alpha, 0.72))" midi/App/UI2/WorkshopUI.swift || bad "onCard双模式AA地板丢失"
+grep -q "onCard.opacity(max(alpha, 0.72))" midi/App/UI2/McFolderUI.swift || bad "McFolder onCard AA地板丢失"
+# 安卓 wsInk 文字意图地板
+grep -q "maxOf(alpha, 0.72f)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "wsInk AA地板丢失"
+# 主路/方块标签不许写死黑字压反转选中底/accent
+python3 - <<'PYEOF' || bad "主路徽章primaryInk丢失"
+import pathlib,sys
+s=pathlib.Path("midi/App/UI2/WorkshopUI.swift").read_text()
+i=s.index('Text("主路")')
+sys.exit(0 if "primaryInk" in s[i:i+600] else 1)
+PYEOF
+# 安卓动画总闸定义与套用不得少于 12 处
+grep -q "fun ui2MotionEnabled" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "ui2MotionEnabled总闸丢失"
+[ "$(grep -r "ui2MotionEnabled()" midi/android --include=*.kt | wc -l)" -ge 12 ] || bad "动画总闸套用被删"
+# iOS 滚动变换带闸
+grep -q "struct UI2CardScrollTransition" midi/App/DesignSystem/GlassComponents.swift || bad "滚动变换动画闸丢失"
+# Dynamic Type scaledFont 套用不得回退（第3轮后 190+）
+[ "$(grep -r "scaledFont" midi/App --include=*.swift | wc -l)" -ge 190 ] || bad "scaledFont套用回退"
+echo "夜审第3轮门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
