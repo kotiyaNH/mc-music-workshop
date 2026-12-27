@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,6 +53,8 @@ import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import android.os.SystemClock
 
 /**
@@ -63,18 +63,19 @@ import android.os.SystemClock
  * 玻璃铁律：一屏只一层玻璃——窗口本体是唯一真模糊层
  * （壳层采样环境光底布，模糊强度用户定 25%，见
  * [Ui2BlurPercent]）；窗内卡片一律高不透明实色
- * 填充，不再叠第二层透玻璃，避免文字压文字。卡片只用
- * 细高光描边 + 顶部渐变提质感，不透下层内容。
+ * 填充，不再叠第二层透玻璃，避免文字压文字。卡片靠
+ * 色阶 + 顶部渐变提质感、零装饰描边，不透下层内容。
  * 白字压亮底时底色黑覆盖 ≥54% 保 4.5:1（[Ui2Scrim]）。
  */
 internal const val Ui2BlurPercent = 25f
 
 internal object Ui2 {
-    // 圆角三档与 ShellTokens 同源：卡 28 / 内层与小件 16
-    val CardRadius = RoundedCornerShape(ShellTokens.CornerMedium)
-    val InnerRadius = RoundedCornerShape(ShellTokens.CornerSmall)
-    val SmallRadius = RoundedCornerShape(ShellTokens.CornerSmall)
-    val Capsule = RoundedCornerShape(50)
+    // 圆角三档与 ShellTokens 同源：卡 28 / 内层与小件 16；
+    // G2 连续曲率（Mochi 规范，不用系统圆角）
+    val CardRadius = MochiRoundedRectangle(ShellTokens.CornerMedium)
+    val InnerRadius = MochiRoundedRectangle(ShellTokens.CornerSmall)
+    val SmallRadius = MochiRoundedRectangle(ShellTokens.CornerSmall)
+    val Capsule = MochiCapsule
 
     /** 卡片实色填充：深色中性深灰、浅色近白，均 ≥92% 不透明。 */
     val CardFill: Color
@@ -135,8 +136,8 @@ internal fun rememberPressScale(
     return scale
 }
 
-/** 实色卡片容器（非玻璃层）：MochiSurface 换芯，描边+顶部
- *  高光渐变保留；[onClick] 非空时整卡可点（按压指示+焦点环
+/** 实色卡片容器（非玻璃层）：MochiSurface 换芯，顶部
+ *  高光渐变保留、零装饰描边；[onClick] 非空时整卡可点（按压指示+焦点环
  *  由库给），为空时纯容器与旧版一致。签名兼容既有调用，
  *  onClick 为新增可选参。 */
 @Composable
@@ -154,7 +155,7 @@ internal fun Ui2Card(
         onClick = onClick,
     ) {
         // 旧版渐变层 fillMaxWidth 使卡恒满宽，内层照此保宽，
-        // 描边/渐变才横贯整卡不随内容收缩
+        // 渐变才横贯整卡不随内容收缩
         Box(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.fillMaxWidth().height(46.dp)
@@ -169,7 +170,6 @@ internal fun Ui2Card(
             )
             Column(
                 Modifier.fillMaxWidth()
-                    .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius)
                     .padding(ShellTokens.CardPadding),
             ) { content() }
         }
@@ -455,7 +455,6 @@ internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
                 color = if (isError) Color(0xFFF2A9B8) else Win.TextMain,
                 fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth()
-                    .border(0.5.dp, Ui2.Highlight, Ui2.InnerRadius)
                     .padding(
                         horizontal = ShellTokens.CardPadding,
                         vertical = 12.dp,

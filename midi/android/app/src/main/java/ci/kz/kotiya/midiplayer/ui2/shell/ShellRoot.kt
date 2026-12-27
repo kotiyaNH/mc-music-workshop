@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +51,7 @@ import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * ui2 壳根容器（parent 集成入口）：
@@ -223,7 +222,7 @@ fun ShellRoot(
                             onMinimize = { manager.minimize(kind) },
                             onClose = { manager.close(kind) },
                         ),
-                        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                        shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
                         cornerRadius = ShellTokens.CornerSmall,
                     ) {
                         MochiSurface(
@@ -240,7 +239,7 @@ fun ShellRoot(
                                         else -> "未打开"
                                     }
                                 },
-                            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                            shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
                             color = Color.Transparent,
                             contentColor = ShellTokens.TextPrimary,
                             onClick = { manager.open(kind) },
@@ -251,18 +250,12 @@ fun ShellRoot(
                                     .padding(vertical = ShellTokens.TitleGap),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                // 桌面图标砖：MochiSurface 换芯
-                                // （原自绘 clip+background+border）
+                                // 桌面图标砖：MochiSurface 换芯，
+                                // 靠色阶与桌面区分、无装饰描边
                                 MochiSurface(
                                     modifier = Modifier
-                                        .size(ShellTokens.TouchTarget)
-                                        .border(
-                                            0.5.dp, ShellTokens.GlassBorder,
-                                            RoundedCornerShape(
-                                                ShellTokens.CornerSmall,
-                                            ),
-                                        ),
-                                    shape = RoundedCornerShape(
+                                        .size(ShellTokens.TouchTarget),
+                                    shape = MochiRoundedRectangle(
                                         ShellTokens.CornerSmall,
                                     ),
                                     color = ShellTokens.GlassTint
@@ -323,7 +316,7 @@ fun ShellRoot(
                             else -> "已暂停"
                         }
                     },
-                shape = RoundedCornerShape(ShellTokens.CornerMedium),
+                shape = MochiRoundedRectangle(ShellTokens.CornerMedium),
                 color = ShellTokens.GlassTint.copy(alpha = 0.78f),
                 contentColor = ShellTokens.TextPrimary,
                 onClick = onCoverClick,
@@ -331,10 +324,6 @@ fun ShellRoot(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .border(
-                            0.5.dp, ShellTokens.GlassBorder,
-                            RoundedCornerShape(ShellTokens.CornerMedium),
-                        )
                         .padding(ShellTokens.CardPadding),
                 ) {
                     Text(

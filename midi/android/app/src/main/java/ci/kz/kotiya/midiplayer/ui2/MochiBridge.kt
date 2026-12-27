@@ -1,5 +1,10 @@
 package ci.kz.kotiya.midiplayer.ui2
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +32,8 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSegmentedDefaults
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Mochi Compose 桥接层（27.8.8 第一批）：库组件进窗口内容区，
@@ -41,6 +48,14 @@ import ui.feice.mochi.basic.MochiSegmentedDefaults
  * 全部委托它，各自只报档位（样式/守卫/高度/字重），
  * 不再五份 MochiButton 拷贝。调用签名全部保留兼容。
  */
+
+/** 正文 G2 圆角单源（Mochi 规范：不用 RoundedCornerShape）。
+ *  Ui2Glass 的 Ui2.CardRadius/InnerRadius/SmallRadius 仍是旧
+ *  RoundedCornerShape 且不在本线范围，正文一律改用这里三档，
+ *  半径与 ShellTokens 同档（卡 28 / 内层 16 / 胶囊）。 */
+internal val Ui2CardShape = MochiRoundedRectangle(ShellTokens.CornerMedium)
+internal val Ui2InnerShape = MochiRoundedRectangle(ShellTokens.CornerSmall)
+internal val Ui2CapsuleShape = MochiCapsule
 
 /** 按钮核心：守卫+高度档位+语义统一，样式与文案色由调用方定。
  *  [textColor] 为 null 时不写色、走库内容色（主/入口钮原样）。 */
@@ -75,27 +90,37 @@ internal fun MochiBridgeButton(
             horizontal = horizontalPadding, vertical = 0.dp,
         ),
     ) {
-        if (textColor == null) {
-            Text(
-                text, fontSize = fontSize, fontWeight = fontWeight,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        } else {
-            Text(
-                text, color = textColor, fontSize = fontSize,
-                fontWeight = fontWeight, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        // 状态文案（播放/暂停、导出中/完成等）交叉淡入，不硬切
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+            },
+            label = "bridgeButtonText",
+        ) { label ->
+            if (textColor == null) {
+                Text(
+                    label, fontSize = fontSize, fontWeight = fontWeight,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Text(
+                    label, color = textColor, fontSize = fontSize,
+                    fontWeight = fontWeight, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
-/** 主按钮（原 Ui2PrimaryButton 档位：高 56、守卫 500ms）。 */
+/** 主按钮（原 Ui2PrimaryButton 档位：高 56、守卫 500ms；
+ *  正文实色 Filled，玻璃只留浮层）。 */
 @Composable
 internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.ProminentGlass,
+        style = MochiButtonStyle.Filled,
         guardMs = 500L,
         minHeight = 56.dp,
         horizontalPadding = 16.dp,
@@ -105,12 +130,12 @@ internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
     )
 }
 
-/** 次按钮（原 Ui2GhostButton 档位：高 44、守卫 350ms）。 */
+/** 次按钮（原 Ui2GhostButton 档位：高 44、守卫 350ms；正文实色 Tonal）。 */
 @Composable
 internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Glass,
+        style = MochiButtonStyle.Tonal,
         guardMs = 350L,
         minHeight = 44.dp,
         horizontalPadding = 16.dp,
@@ -126,7 +151,7 @@ internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
 internal fun MochiEntryButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Glass,
+        style = MochiButtonStyle.Tonal,
         guardMs = 350L,
         minHeight = 48.dp,
         horizontalPadding = 16.dp,

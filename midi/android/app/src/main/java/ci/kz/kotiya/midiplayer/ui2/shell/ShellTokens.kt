@@ -13,18 +13,14 @@ import androidx.compose.ui.unit.dp
  */
 object ShellTokens {
     // 深浅双态（Win.palette 为唯一主题源，设置页 themeModeV2 驱动）：
-    // 深色 OLED 黑底白字；浅色近白桌面黑字，玻璃改白 tint+黑描边，
+    // 深色 OLED 黑底白字；浅色近白桌面黑字，玻璃改白 tint 靠色阶区分，
     // 否则浅色下黑桌面+深玻璃窗+浅卡片割裂、状态栏黑图标压黑底不可见。
     val OledBase: Color
         get() = if (Win.isDark) Color(0xFF0A0A0A) else Color(0xFFEEF1F6)
     val GlassTint: Color
         get() = if (Win.isDark) Color(0xFF1A1A1A) else Color.White
-    val GlassBorder: Color
-        get() = if (Win.isDark) {
-            Color.White.copy(alpha = 0.18f)
-        } else {
-            Color.Black.copy(alpha = 0.12f)
-        }
+    // 零装饰描边（Mochi 规范）：玻璃边 token 已删，
+    // Dock/开始菜单/窗口/桌面件一律靠 tint 色阶区分。
     val TextPrimary: Color
         get() = if (Win.isDark) Color.White else Color(0xFF111418)
     val TextSecondary: Color
@@ -74,6 +70,9 @@ object ShellTokens {
 
     val WindowCorner = CornerLarge
     val DockCorner = CornerMedium
+    /** Dock 内选中块圆角：同心内缩 = 外圆角 − 横向内边距
+     *  （TitleGap 8），28 − 8 = 20，与胶囊外框同心。 */
+    val DockInnerCorner = DockCorner - TitleGap
     val TitleBarHeight = 48.dp
     val DockHeight = CapsulePrimaryHeight
     val DockBottomMargin = 16.dp

@@ -2,7 +2,6 @@ package ci.kz.kotiya.midiplayer
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +82,8 @@ import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * 工坊 3D 强化（第一人称漫游，独立文件，只新建不改 McSimulator）：
@@ -796,7 +796,7 @@ private fun McSimulator3DContent(
     Box(
         Modifier.fillMaxWidth()
             .height(canvasHeight)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MochiRoundedRectangle(14.dp))
             .background(if (Win.isDark) FP_BG_DARK else FP_BG_LIGHT),
     ) {
         FpCanvas(
@@ -931,18 +931,9 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
         onDispose { currentOnHold(false) }
     }
     Box(
-        Modifier.clip(RoundedCornerShape(50.dp))
+        Modifier.clip(MochiCapsule)
             .background(
                 if (pressed) Win.TextMain else Win.BarGlass,
-            )
-            .border(
-                1.dp,
-                if (pressed) {
-                    Color.Transparent
-                } else {
-                    Win.GlassHighlight
-                },
-                RoundedCornerShape(50.dp),
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = "按住$label"
@@ -1000,7 +991,6 @@ private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
         modifier.size(112.dp)
             .clip(CircleShape)
             .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, CircleShape)
             .semantics(mergeDescendants = true) {
                 contentDescription =
                     "虚拟摇杆，拖动走动，上为前进，松手归零"
@@ -1054,8 +1044,7 @@ private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
             }
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(Win.SelectedBg)
-                .border(1.dp, Win.GlassHighlight, CircleShape),
+                .background(Win.SelectedBg),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -1073,9 +1062,8 @@ private fun FpHud(state: McFp3DState, modifier: Modifier) {
     val deg = ((state.yaw.value * 180f / Math.PI.toFloat()) % 360f +
         360f) % 360f
     Box(
-        modifier.clip(RoundedCornerShape(50.dp))
+        modifier.clip(MochiCapsule)
             .background(Win.BarGlass)
-            .border(1.dp, Win.GlassHighlight, RoundedCornerShape(50.dp))
             .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(
@@ -1101,9 +1089,8 @@ private fun FpSelectedInfo(sim: Simulation, state: McFp3DState) {
     }
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MochiRoundedRectangle(14.dp))
             .background(Win.ButtonBg)
-            .border(1.dp, Win.GlassHighlight, RoundedCornerShape(14.dp))
             .padding(10.dp),
     ) {
         Text(

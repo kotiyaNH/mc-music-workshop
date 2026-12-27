@@ -19,7 +19,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,8 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Article
@@ -125,6 +122,10 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.MochiDefaults
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -192,11 +193,11 @@ private fun Win2Kind.tileColor(): Color = when (this) {
 internal fun shellMochiColors(
     container: Color,
     content: Color,
-    outline: Color = Color.Transparent,
 ): MochiButtonColors = MochiButtonColors(
     container = container,
     content = content,
-    outline = outline,
+    // 零装饰描边：outline 恒透明，靠底色色阶区分
+    outline = Color.Transparent,
     pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.08f),
     glow = Color.White.copy(alpha = 0.22f),
     disabledContainer = container,
@@ -286,7 +287,8 @@ internal fun windowContextMenuItems(
  * 也没功能」，要求底下也用原生的）：胶囊补真背景模糊
  * （与窗口/开始菜单同采样环境光底布）；开始钮/Dock 图标/
  * 封面钮全换原生 combinedClickable（按压加深+缩放+波纹+
- * 震动），封面进度换原生 CircularProgressIndicator，Dock
+ * 形变，触感只在状态改变时），封面进度换原生
+ * CircularProgressIndicator，Dock
  * 图标长按出原生 DropdownMenu 窗口菜单。整条不换
  * MochiTabBar：它强制单选、无横滚、格宽固定，装不下
  * 固定+运行最多 16 窗、也表达不了无焦点/最小化态，
@@ -321,6 +323,10 @@ fun ShellDock(
     val running = Win2Kind.entries.filter {
         it !in pinned && it !in hiddenKinds && manager.state(it).open
     }
+    // 选中同源（Mochi 规范）：选中底块/前景全走库默认，
+    // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
+    val selectedBg = MochiDefaults.selectedIndicator()
+    val selectedFg = MochiDefaults.selectedContent(glass = true)
     Row(
         modifier
             .padding(bottom = ShellTokens.DockBottomMargin)
@@ -328,31 +334,35 @@ fun ShellDock(
                 max = (desktopWidthDp - ShellTokens.PageMargin.value * 2f)
                     .coerceAtLeast(240f).dp,
             )
-            .shadow(18.dp, RoundedCornerShape(ShellTokens.DockCorner))
+            // 阴影白名单：浮动栏外框可有、不重于 raised；
+            // 0.7.0 无公开 drawMochiShadow，保留 shadow 降柔 18→8
+            .shadow(8.dp, MochiRoundedRectangle(ShellTokens.DockCorner))
             .height(ShellTokens.DockHeight)
-            .clip(RoundedCornerShape(ShellTokens.DockCorner))
+            .clip(MochiRoundedRectangle(ShellTokens.DockCorner))
             // 真玻璃：采样环境光底布模糊（旧版 Dock 只有半透明
             // tint 无模糊，与窗口/开始菜单不一致）；有模糊垫底
             // tint 略降透出环境光，API<31 自动降级纯 tint。
             .windowGlassBlur(ambient, ShellTokens.DockCorner.value) { false }
             .background(ShellTokens.GlassTint.copy(alpha = 0.74f))
-            .border(0.5.dp, ShellTokens.GlassBorder, RoundedCornerShape(ShellTokens.DockCorner))
             .padding(horizontal = ShellTokens.TitleGap),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
     ) {
         DockNativeButton(
             onClick = onToggleStartMenu,
+            // 开/关菜单是状态改变，轻点震一次
+            clickHaptic = true,
             size = slotDp,
-            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+            // 同心内缩：外圆角 28 − 横向内边距 8 = 20
+            shape = MochiRoundedRectangle(ShellTokens.DockInnerCorner),
             container = if (startMenuOpen) {
-                ShellTokens.TextPrimary
+                selectedBg
             } else {
                 ShellTokens.TextPrimary.copy(alpha = 0.10f)
             },
-            // 已打开是实色选中态，按压再压暗一档仍看得见
+            // 已打开是选中态，按压再压暗一档仍看得见
             pressedContainer = if (startMenuOpen) {
-                ShellTokens.TextPrimary.copy(alpha = 0.72f)
+                selectedBg.copy(alpha = 0.72f)
             } else {
                 ShellTokens.TextPrimary.copy(alpha = 0.32f)
             },
@@ -360,7 +370,7 @@ fun ShellDock(
             stateDescription = if (startMenuOpen) "已打开" else "已关闭",
         ) {
             WindowsMark(
-                color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
+                color = if (startMenuOpen) selectedFg else ShellTokens.TextPrimary,
             )
         }
         DockDivider()
@@ -400,7 +410,7 @@ fun ShellDock(
                 onCoverClick()
             },
             size = slotDp,
-            shape = CircleShape,
+            shape = MochiCapsule,
             container = Color.Transparent,
             pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.32f),
             contentDescription = "当前曲目 ${cover.title}",
@@ -426,7 +436,7 @@ fun ShellDock(
                 Box(
                     Modifier
                         .size(slotDp - 8.dp)
-                        .clip(CircleShape)
+                        .clip(MochiCapsule)
                         .background(cover.accent.copy(alpha = 0.88f)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -480,18 +490,21 @@ private fun DockDivider() {
 /**
  * Dock 原生按钮（27.8.11）：combinedClickable 真点按/长按，
  * 按下即加深底色（pressedContainer）+ 缩到 0.92 + 原生
- * 波纹，松手触发并震动；长按震动更重并出菜单。旧
+ * 波纹 + Mochi 指尖形变（mochiPressDeform）；触感只在
+ * 状态改变时（[clickHaptic] 由调用方按切换与否给，点
+ * 已选中/普通轻点不震），长按到阈值震并出菜单。旧
  * MochiIconButton 按压底色只有 8% 透明（shellMochiColors
  * pressedContainer alpha 0.08，库里再乘 pressAmount），
  * 玻璃胶囊上几乎看不见、且库内 playTapHaptic 未接线无
  * 震动，真机反馈「全都没有反馈」。选中/运行态由调用方
- * container 表达（开始实色、聚焦 20%、运行小点）。
+ * container 表达（选中走 MochiDefaults 同源色、运行小点）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DockNativeButton(
     onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp,
+    clickHaptic: Boolean = false,
     shape: androidx.compose.ui.graphics.Shape,
     container: Color,
     pressedContainer: Color,
@@ -516,6 +529,9 @@ private fun DockNativeButton(
     Box(
         Modifier
             .size(size)
+            // 指尖形变在最外层：整钮（含底色）一起弹性
+            // 形变，现有缩放/波纹/加深原样保留叠加
+            .mochiPressDeform()
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -529,9 +545,13 @@ private fun DockNativeButton(
                     color = ShellTokens.TextPrimary,
                 ),
                 onClick = {
-                    haptic.performHapticFeedback(
-                        HapticFeedbackType.LongPress,
-                    )
+                    // 触感只在状态改变时：切换/开合才震，
+                    // 已选中再点与普通轻点不震
+                    if (clickHaptic) {
+                        haptic.performHapticFeedback(
+                            HapticFeedbackType.LongPress,
+                        )
+                    }
                     onClick()
                 },
                 onLongClick = onLongClick?.let { longClick ->
@@ -572,8 +592,12 @@ private fun DockIcon(
     // 放弃、滚动照常接管，不误触。
     var menuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    // 选中同源：聚焦底块/前景走库默认（同开始钮）
+    val selectedBg = MochiDefaults.selectedIndicator()
+    val selectedFg = MochiDefaults.selectedContent(glass = true)
     fun menuAction(action: () -> Unit) {
         menuOpen = false
+        // 菜单项都是窗口状态改变（开/关/最小化等），震一次
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onMenuAction(action)
     }
@@ -581,14 +605,18 @@ private fun DockIcon(
         DockNativeButton(
             onClick = onClick,
             onLongClick = { menuOpen = true },
+            // 切换/打开/还原才震；点已聚焦（当前选中）不震，
+            // 其最小化语义不变（dockTap 原样）
+            clickHaptic = !focused,
             size = slotDp,
-            shape = RoundedCornerShape(ShellTokens.CornerSmall),
-            container = if (focused) {
-                ShellTokens.TextPrimary.copy(alpha = 0.20f)
+            // 同心内缩：外圆角 28 − 横向内边距 8 = 20
+            shape = MochiRoundedRectangle(ShellTokens.DockInnerCorner),
+            container = if (focused) selectedBg else Color.Transparent,
+            pressedContainer = if (focused) {
+                selectedBg.copy(alpha = 0.72f)
             } else {
-                Color.Transparent
+                ShellTokens.TextPrimary.copy(alpha = 0.32f)
             },
-            pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.32f),
             contentDescription = kind.title,
             stateDescription = when {
                 focused -> "当前窗口"
@@ -601,10 +629,10 @@ private fun DockIcon(
                 Icon(
                     kind.icon(),
                     contentDescription = null,
-                    tint = if (focused || running) {
-                        ShellTokens.TextPrimary
-                    } else {
-                        ShellTokens.TextPrimary.copy(alpha = 0.62f)
+                    tint = when {
+                        focused -> selectedFg
+                        running -> ShellTokens.TextPrimary
+                        else -> ShellTokens.TextPrimary.copy(alpha = 0.62f)
                     },
                     modifier = Modifier.size(23.dp),
                 )
@@ -613,12 +641,12 @@ private fun DockIcon(
                     Modifier
                         .size(5.dp)
                         .background(
-                            if (running) {
-                                ShellTokens.TextPrimary
-                            } else {
-                                Color.Transparent
+                            when {
+                                !running -> Color.Transparent
+                                focused -> selectedFg
+                                else -> ShellTokens.TextPrimary
                             },
-                            CircleShape,
+                            MochiCapsule,
                         ),
                 )
             }
@@ -627,7 +655,7 @@ private fun DockIcon(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
             containerColor = ShellTokens.GlassTint,
-            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+            shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
         ) {
             val itemColors = MenuDefaults.itemColors(
                 textColor = ShellTokens.TextPrimary,
@@ -794,6 +822,9 @@ fun StartMenu(
         }
     }
     val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
+    // 选中同源：电源展开态与 Dock 选中同一套库默认色
+    val selectedBg = MochiDefaults.selectedIndicator()
+    val selectedFg = MochiDefaults.selectedContent(glass = true)
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
@@ -850,15 +881,12 @@ fun StartMenu(
                         desktopHeightDp - ShellTokens.BottomSafeInset.value - 24f,
                     ).coerceAtLeast(180f).dp,
                 )
-                .shadow(24.dp, RoundedCornerShape(ShellTokens.StartMenuCorner))
-                .clip(RoundedCornerShape(ShellTokens.StartMenuCorner))
+                // 阴影白名单：菜单浮层可有、不重于 raised；
+                // 0.7.0 无公开 drawMochiShadow，保留 shadow 降柔 24→12
+                .shadow(12.dp, MochiRoundedRectangle(ShellTokens.StartMenuCorner))
+                .clip(MochiRoundedRectangle(ShellTokens.StartMenuCorner))
                 .windowGlassBlur(ambient, ShellTokens.StartMenuCorner.value) { false }
-                .background(ShellTokens.GlassTint.copy(alpha = ShellTokens.StartMenuTintAlpha))
-                .border(
-                    0.5.dp,
-                    ShellTokens.GlassBorder,
-                    RoundedCornerShape(ShellTokens.StartMenuCorner),
-                ),
+                .background(ShellTokens.GlassTint.copy(alpha = ShellTokens.StartMenuTintAlpha)),
         ) {
             val panelWidth = maxWidth
             // Win11 固定区为 6 列；只有面板本身变窄时才减列，
@@ -1176,12 +1204,12 @@ fun StartMenu(
                         style = MochiButtonStyle.Tonal,
                         colors = shellMochiColors(
                             container = if (powerOpen) {
-                                ShellTokens.TextPrimary
+                                selectedBg
                             } else {
                                 ShellTokens.TextPrimary.copy(alpha = 0.10f)
                             },
                             content = if (powerOpen) {
-                                ShellTokens.GlassTint
+                                selectedFg
                             } else {
                                 ShellTokens.TextPrimary
                             },
@@ -1193,7 +1221,7 @@ fun StartMenu(
                             Icons.Filled.PowerSettingsNew,
                             contentDescription = null,
                             tint = if (powerOpen) {
-                                ShellTokens.GlassTint
+                                selectedFg
                             } else {
                                 ShellTokens.TextPrimary
                             },
@@ -1276,7 +1304,7 @@ private fun PinnedTile(
                 contentDescription = kind.title
                 stateDescription = if (running) "已打开" else "未打开"
             },
-        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
         color = Color.Transparent,
         contentColor = ShellTokens.TextPrimary,
         onClick = onClick,
@@ -1292,7 +1320,7 @@ private fun PinnedTile(
                 // 图标砖：MochiSurface 换芯（原自绘 clip+background）
                 MochiSurface(
                     modifier = Modifier.size(40.dp),
-                    shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                    shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
                     color = kind.tileColor(),
                     contentColor = Color.White,
                 ) {
@@ -1313,7 +1341,7 @@ private fun PinnedTile(
                         Modifier
                             .padding(bottom = 3.dp)
                             .size(5.dp)
-                            .background(ShellTokens.TextPrimary, CircleShape),
+                            .background(ShellTokens.TextPrimary, MochiCapsule),
                     )
                 }
             }
@@ -1376,7 +1404,7 @@ private fun RecommendRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = "$title，$subtitle"
             },
-        shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
         color = Color.Transparent,
         contentColor = ShellTokens.TextPrimary,
         onClick = onClick,
@@ -1393,7 +1421,7 @@ private fun RecommendRow(
             // 图标砖：MochiSurface 换芯（原自绘 clip+background）
             MochiSurface(
                 modifier = Modifier.size(32.dp),
-                shape = RoundedCornerShape(ShellTokens.CornerSmall),
+                shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
                 color = accent,
                 contentColor = Color.White,
             ) {
@@ -1447,7 +1475,6 @@ private fun ImportChip(
         colors = shellMochiColors(
             container = ShellTokens.TextPrimary.copy(alpha = 0.09f),
             content = ShellTokens.TextPrimary,
-            outline = ShellTokens.TextPrimary.copy(alpha = 0.12f),
         ),
         cornerRadius = ShellTokens.CornerSmall,
         contentPadding = PaddingValues(

@@ -11,10 +11,9 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
+import ui.feice.mochi.utils.mochiEnableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.SystemBarStyle
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -40,7 +39,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,11 +120,10 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Mochi 接入规范：super.onCreate 前调用，系统栏全透明
+        // 并关闭系统对比度遮罩，图标深浅交 MochiTheme。
+        mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
         DesktopStore.init(applicationContext)
         // 窗口模糊默认 25 在 DesktopConfig，启动不再强制
         // 写回（否则设置滑杆 0~100 重启即被冲掉）
@@ -198,21 +195,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
-    val context = LocalContext.current
     val dark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
     Win.palette = if (dark) WinDarkPalette else WinLightPalette
-    SideEffect {
-        val activity = context as? Activity ?: return@SideEffect
-        val controller = WindowCompat.getInsetsController(
-            activity.window, activity.window.decorView,
-        )
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
-    }
+    // 系统栏图标深浅由 MochiTheme 自动同步（接入规范）。
     // Material 存量对齐 Win：Scaffold/SnackbarHost 与其它文件
     // 的 material3 Text/Icon 尚未清完，MaterialTheme 不能删；
     // 但全槽位绑 Win 中性色，不再让未指定槽位吃 M3 默认紫灰
@@ -221,7 +210,7 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
     // 存量 Material 表面与 Win 深浅一致。
     val scheme = winMaterialScheme(dark)
     // Mochi 主题桥接（27.8.8）：莫奈取色随 App 深浅设置走，
-    // 液态玻璃材质开启；系统栏图标仍由上方 SideEffect 管，
+    // 液态玻璃材质开启；系统栏图标由 MochiTheme 管，
     // 窗口系统与间距 token 不动。
     val mochiController = remember(themeMode) {
         ThemeController(
@@ -236,8 +225,7 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
         MochiTheme(
             controller = mochiController,
             materials = mochiGlassMaterials(),
-            systemBarAppearance = false,
-            content = content,
+            content = { ProvideMochiOverscroll(content = content) },
         )
     }
 }
@@ -349,7 +337,7 @@ private fun winMaterialScheme(dark: Boolean): ColorScheme {
 
 /**
  * Snackbar 玻璃定制：MochiSurface 胶囊 + DialogGlass 底 +
- * 高光描边 + 投影，替代 Material 默认反色条。消息与可选
+ * 浮层投影（零装饰描边），替代 Material 默认反色条。消息与可选
  * 动作（performAction）语义与默认 Snackbar 一致；无动作时
  * 与旧版一样不带关闭钮，靠超时自动消失。
  */
@@ -359,8 +347,9 @@ private fun GlassSnackbar(data: SnackbarData) {
     MochiSurface(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             .widthIn(max = 560.dp)
-            .shadow(16.dp, shape)
-            .border(1.dp, Win.GlassHighlight, shape)
+            // 阴影白名单：Snackbar 是浮于内容之上的浮层，
+            // 保留柔和投影区分层级；正文表面禁用 shadow。
+            .shadow(8.dp, shape)
             .semantics { contentDescription = data.visuals.message },
         shape = shape,
         color = Win.DialogGlass,

@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.12}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-110}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-76}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.13}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-111}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-77}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -557,6 +557,24 @@ grep -q "barGlassTint" midi/App/DesignSystem/DesignTokens.swift || bad "玻璃�
 # 底衬必须关命中（兄弟层非祖先层，整栏点不动结构性排除）
 grep -A2 "shadow(color: DesignTokens.shadow" midi/App/DesignSystem/GlassComponents.swift | grep -q "allowsHitTesting(false)" || bad "GlassPlatter 未关命中"
 echo "顶/底栏玻璃重做门通过"
+
+say "6k. Mochi 设计规范门 (27.8.13)"
+# G2 圆角单源：RoundedCornerShape 代码零残留（注释提及不算）
+if grep -rn "RoundedCornerShape(" midi/android/app/src/main/java --include='*.kt' | grep -q .; then
+  bad "RoundedCornerShape 回归，应 MochiRoundedRectangle/MochiCapsule"
+  grep -rn "RoundedCornerShape(" midi/android/app/src/main/java --include='*.kt' | head -5
+fi
+# 装饰描边：.border 只许选中环（≤8 处且每处带选中环注释上下文）
+BORDER_N=$(grep -rn '\.border(' midi/android/app/src/main/java --include='*.kt' | wc -l)
+[ "$BORDER_N" -le 8 ] || bad ".border $BORDER_N 处超选中环上限8，装饰描边回归"
+# 阴影白名单：Modifier.shadow 只许浮层（≤4 处）
+SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' | wc -l)
+[ "$SHADOW_N" -le 4 ] || bad ".shadow $SHADOW_N 处超浮层白名单上限4"
+grep -q "mochiEnableEdgeToEdge()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 mochiEnableEdgeToEdge 丢失"
+grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 ProvideMochiOverscroll 丢失"
+grep -rq "selectedIndicator()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中同源丢失"
+grep -q "mochiPressDeform" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 按压形变丢失"
+echo "Mochi 规范门通过 (border=$BORDER_N shadow=$SHADOW_N)"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

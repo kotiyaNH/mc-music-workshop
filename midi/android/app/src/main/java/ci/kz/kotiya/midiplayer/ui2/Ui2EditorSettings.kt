@@ -32,7 +32,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,6 +88,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiConfirmationDialog
@@ -138,8 +138,7 @@ internal fun Ui2EditorPanel(
         // background+border）；画布与内边距原样。
         MochiSurface(
             modifier = mod
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-            shape = Ui2.CardRadius,
+            shape = Ui2CardShape,
             color = Ui2.CardFill,
             contentColor = Win.TextMain,
         ) {
@@ -330,13 +329,13 @@ internal fun Ui2SettingsPanel(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 返回钮：Mochi 玻璃圆钮，触控区 48
+                    // 返回钮：Mochi 实色圆钮（正文不玻璃），触控区 48
                     MochiIconButton(
                         onClick = { selectedName = null },
                         modifier = Modifier.semantics {
                             contentDescription = "返回设置分类"
                         },
-                        style = MochiButtonStyle.Glass,
+                        style = MochiButtonStyle.Tonal,
                         size = 48.dp,
                     ) {
                         Text("‹", color = Win.TextMain, fontSize = 20.sp,
@@ -385,27 +384,26 @@ private fun Ui2SettingsCats(
         for (cat in Ui2SettingsCat.entries) {
             val isSel = selected == cat
             // 分类选择卡：MochiSurface 按压高光+焦点环，
-            // 选中反色（深色白底/浅色黑底）与原设计一致
+            // 选中底/字走 MochiDefaults 同源（不再自绘反色）
             MochiSurface(
                 modifier = Modifier.fillMaxWidth().semantics {
                     stateDescription = if (isSel) "已选中" else "未选中"
                 },
-                shape = Ui2.InnerRadius,
+                shape = Ui2InnerShape,
                 color = if (isSel) {
-                    if (Win.isDark) Color.White else Color(0xFF101418)
+                    MochiDefaults.selectedIndicator()
                 } else {
                     Ui2.CardFillSoft
                 },
-                contentColor = if (isSel) Win.OnAccent else Win.TextMain,
+                contentColor = if (isSel) {
+                    MochiDefaults.selectedContent(false)
+                } else {
+                    Win.TextMain
+                },
                 onClick = { onSelect(cat) },
             ) {
                 Row(
                     Modifier.align(Alignment.Center).fillMaxWidth()
-                        .border(
-                            0.5.dp,
-                            if (isSel) Color.Transparent else Ui2.Highlight,
-                            Ui2.InnerRadius,
-                        )
                         .padding(
                             horizontal = 16.dp,
                             vertical = if (large) 16.dp else 8.dp,
@@ -414,7 +412,11 @@ private fun Ui2SettingsCats(
                 ) {
                     Text(
                         cat.title,
-                        color = if (isSel) Win.OnAccent else Win.TextMain,
+                        color = if (isSel) {
+                            MochiDefaults.selectedContent(false)
+                        } else {
+                            Win.TextMain
+                        },
                         fontSize = if (large) 15.sp else 14.sp,
                         fontWeight = if (isSel) {
                             FontWeight.Bold
@@ -426,7 +428,11 @@ private fun Ui2SettingsCats(
                     if (navigates) {
                         Text(
                             "›",
-                            color = if (isSel) Win.OnAccent else Win.TextDim,
+                            color = if (isSel) {
+                                MochiDefaults.selectedContent(false)
+                            } else {
+                                Win.TextDim
+                            },
                             fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         )
                     }
@@ -1137,13 +1143,17 @@ private fun Ui2SetPickCard(
         modifier = modifier.semantics {
             stateDescription = if (selected) "已选中" else "未选中"
         },
-        shape = Ui2.InnerRadius,
+        shape = Ui2InnerShape,
         color = if (selected) {
-            Ui2.Accent.copy(alpha = 0.16f)
+            MochiDefaults.selectedIndicator()
         } else {
             Ui2.CardFillSoft
         },
-        contentColor = Win.TextMain,
+        contentColor = if (selected) {
+            MochiDefaults.selectedContent(false)
+        } else {
+            Win.TextMain
+        },
         onClick = onClick,
     ) {
         Column(
@@ -1151,10 +1161,11 @@ private fun Ui2SetPickCard(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) { content() }
         Box(
+            // 选中指示环保留（未选零描边，非装饰边）
             Modifier.matchParentSize().border(
-                if (selected) 2.dp else 0.5.dp,
-                if (selected) Ui2.Accent else Ui2.Highlight,
-                Ui2.InnerRadius,
+                if (selected) 2.dp else 0.dp,
+                if (selected) Ui2.Accent else Color.Transparent,
+                Ui2InnerShape,
             ),
         )
         if (selected) {
@@ -1238,7 +1249,7 @@ private fun Ui2SetThemeGrid(
                 Ui2SetThemePreview(
                     mode,
                     Modifier.fillMaxWidth().height(62.dp)
-                        .clip(Ui2.SmallRadius),
+                        .clip(Ui2InnerShape),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(label, color = Win.TextMain, fontSize = 13.sp,
@@ -1287,7 +1298,7 @@ private fun Ui2SetBlurPreview(percent: Float) {
     Column {
         Ui2SetFrostCanvas(
             percent,
-            Modifier.fillMaxWidth().height(56.dp).clip(Ui2.SmallRadius),
+            Modifier.fillMaxWidth().height(56.dp).clip(Ui2InnerShape),
         )
         Spacer(Modifier.height(8.dp))
         Canvas(Modifier.fillMaxWidth().height(14.dp)) {
@@ -1332,7 +1343,7 @@ private fun Ui2SetBlurPreset(
         onClick = onClick) {
         Ui2SetFrostCanvas(
             percent,
-            Modifier.fillMaxWidth().height(38.dp).clip(Ui2.SmallRadius),
+            Modifier.fillMaxWidth().height(38.dp).clip(Ui2InnerShape),
         )
         Spacer(Modifier.height(8.dp))
         Text(label, color = Win.TextMain, fontSize = 12.sp,
@@ -1419,7 +1430,7 @@ private fun Ui2SetSoundModeGrid(
 private fun Ui2SetWaveBadge(seed: Int, active: Boolean) {
     MochiSurface(
         modifier = Modifier.size(48.dp),
-        shape = Ui2.SmallRadius,
+        shape = Ui2InnerShape,
         color = if (active) {
             Ui2.Accent.copy(alpha = 0.22f)
         } else {
@@ -1428,10 +1439,11 @@ private fun Ui2SetWaveBadge(seed: Int, active: Boolean) {
         contentColor = Win.TextMain,
     ) {
         Box(
+            // 选中指示环保留（未选零描边，非装饰边）
             Modifier.matchParentSize().border(
-                if (active) 1.5.dp else 0.5.dp,
-                if (active) Ui2.Accent else Ui2.Highlight,
-                Ui2.SmallRadius,
+                if (active) 1.5.dp else 0.dp,
+                if (active) Ui2.Accent else Color.Transparent,
+                Ui2InnerShape,
             ),
         )
         Canvas(
@@ -1482,7 +1494,7 @@ private fun Ui2SetSyntaxGrid(
                 ) {
                     MochiSurface(
                         modifier = Modifier.size(48.dp),
-                        shape = CircleShape,
+                        shape = Ui2CapsuleShape,
                         color = Ui2.Accent.copy(alpha = 0.18f),
                         contentColor = Ui2.Accent,
                     ) {
@@ -1760,8 +1772,8 @@ private fun Ui2SetModuleGrid(
     }
 }
 
-/** 模块卡迷你按钮：Mochi 玻璃胶囊（原自绘胶囊同档，
- *  高 36 触控更稳），350ms 防连点守卫与次按钮一致。 */
+/** 模块卡迷你按钮：Mochi 实色胶囊，高 44 满足最小热区，
+ *  350ms 防连点守卫与次按钮一致。 */
 @Composable
 private fun Ui2SetMiniButton(text: String, onClick: () -> Unit) {
     val guard = remember { Ui2ClickGuard(350L) }
@@ -1770,8 +1782,8 @@ private fun Ui2SetMiniButton(text: String, onClick: () -> Unit) {
         modifier = Modifier.semantics {
             contentDescription = text
         },
-        style = MochiButtonStyle.Glass,
-        minHeight = 36.dp,
+        style = MochiButtonStyle.Tonal,
+        minHeight = 44.dp,
         contentPadding = PaddingValues(
             horizontal = 8.dp, vertical = 0.dp,
         ),

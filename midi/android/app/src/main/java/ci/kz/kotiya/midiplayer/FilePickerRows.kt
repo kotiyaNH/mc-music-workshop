@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Folder
@@ -40,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import ui.feice.mochi.basic.MochiCheckbox
 import ui.feice.mochi.basic.MochiCheckboxDefaults
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,7 +66,7 @@ internal fun ColumnHeader(
                 else -> "已按此列降序排序"
             }
         },
-        shape = RoundedCornerShape(10.dp),
+        shape = MochiRoundedRectangle(10.dp),
         color = if (currentKey == key) {
             Win.SelectedSoft
         } else {
@@ -115,7 +115,7 @@ internal fun FileRow(
     val isDir = meta.first
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(MochiRoundedRectangle(10.dp))
             .background(
                 // 选中色统一 Win.SelectedSoft（与全界面选中档一致），
                 // 不再吃 Material secondaryContainer 默认色。

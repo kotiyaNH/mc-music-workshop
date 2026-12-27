@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -23,6 +22,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import ci.kz.kotiya.midiplayer.workshop.Simulation
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -159,7 +159,7 @@ internal fun SimTower3D(
     }
     Canvas(
         Modifier.fillMaxWidth().height(heightDp.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MochiRoundedRectangle(14.dp))
             .background(if (dark) SIM_BG_DARK else SIM_BG_LIGHT)
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->

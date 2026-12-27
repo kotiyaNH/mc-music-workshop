@@ -3,7 +3,6 @@
 package ci.kz.kotiya.midiplayer
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
@@ -1066,8 +1065,8 @@ private fun ProgressionCard(
             itemsIndexed(segments, key = { _, seg -> seg.id }) { _, seg ->
                 val isCurrent = seg.id == currentId
                 // 和弦块：MochiSurface 按压高光+焦点环，
-                // 当前反色、点按 seek 与语义不变；描边走
-                // 内层叠层不被 Surface 底色盖住
+                // 当前反色、点按 seek 与语义不变；未选中
+                // 靠 CardFillSoft 底区分，零装饰描边
                 MochiSurface(
                     modifier = Modifier.heightIn(min = 48.dp)
                         .semantics(mergeDescendants = true) {
@@ -1114,13 +1113,6 @@ private fun ProgressionCard(
                         },
                         fontSize = 10.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!isCurrent) {
-                    Box(
-                        Modifier.matchParentSize().border(
-                            0.5.dp, Ui2.Highlight, Ui2.InnerRadius,
-                        ),
                     )
                 }
                 }

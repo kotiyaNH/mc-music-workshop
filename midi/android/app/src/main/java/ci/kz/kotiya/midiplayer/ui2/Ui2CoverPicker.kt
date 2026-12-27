@@ -7,7 +7,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,8 +106,7 @@ internal fun Ui2CoverPickerDialog(
         MochiSurface(
             modifier = Modifier.fillMaxWidth()
                 .heightIn(max = 640.dp)
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-            shape = Ui2.CardRadius,
+            shape = Ui2CardShape,
             color = Ui2.CardFill,
             contentColor = Win.TextMain,
         ) {
@@ -224,7 +222,7 @@ internal fun Ui2CoverPickerDialog(
                     contentDescription = "自定义封面裁切预览",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(160.dp)
-                        .clip(Ui2.InnerRadius)
+                        .clip(Ui2InnerShape)
                         .align(Alignment.CenterHorizontally),
                 )
                 Spacer(Modifier.height(8.dp))

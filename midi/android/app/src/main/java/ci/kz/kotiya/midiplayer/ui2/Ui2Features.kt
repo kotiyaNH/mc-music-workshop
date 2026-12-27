@@ -7,7 +7,6 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Base64
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -36,7 +35,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -154,7 +152,7 @@ private enum class FeatureTab(val label: String) {
     SMART("智能列表"),
     ONLINE("在线曲库"),
     BATCH("批量导出"),
-    TOOLS("节拍器·调音器"),
+    TOOLS("节拍器和调音器"),
 }
 
 /** 曲库窗右上角入口胶囊 + 全屏对话框。 */
@@ -167,7 +165,7 @@ internal fun Ui2FeaturesEntryButton(
     var open by remember { mutableStateOf(false) }
     // 27.8.8 Mochi 入口胶囊：高 48 与筛选行同高，补防连点守卫
     Box(modifier) {
-        MochiEntryButton("歌单 · 工具") { open = true }
+        MochiEntryButton("歌单和工具") { open = true }
     }
     if (open) {
         Dialog(
@@ -187,8 +185,7 @@ internal fun Ui2FeaturesEntryButton(
                     modifier = Modifier
                         .width(minOf(maxWidth * 0.94f, 1240.dp))
                         .height(maxHeight * 0.92f)
-                        .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-                    shape = Ui2.CardRadius,
+                    shape = Ui2CardShape,
                     color = Ui2.CardFill,
                     contentColor = Win.TextMain,
                 ) {
@@ -412,7 +409,7 @@ private fun TrackRow(
 ) {
     MochiSurface(
         modifier = Modifier.fillMaxWidth(),
-        shape = Ui2.InnerRadius,
+        shape = Ui2InnerShape,
         color = Ui2.CardFillSoft,
         contentColor = Win.TextMain,
         onClick = onClick,
@@ -566,7 +563,7 @@ private fun PlaylistsTab(
                     if (Ui2OverrideCover(
                             CoreCoverStore.playlistKey(playlist.id),
                             Modifier.size(48.dp)
-                                .clip(Ui2.InnerRadius),
+                                .clip(Ui2InnerShape),
                         )
                     ) {
                         Spacer(Modifier.width(16.dp))
@@ -1032,7 +1029,7 @@ private fun RecommendTab(
                         val fav = track.id in favorites
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = Ui2.InnerRadius,
+                            shape = Ui2InnerShape,
                             color = Ui2.CardFillSoft,
                             contentColor = Win.TextMain,
                             onClick = {
@@ -2512,7 +2509,7 @@ private fun ToolsTab(wide: Boolean) {
                         Box(
                             Modifier
                                 .size(if (index == 0) 16.dp else 12.dp)
-                                .clip(CircleShape)
+                                .clip(Ui2CapsuleShape)
                                 .background(
                                     when {
                                         beat != index -> Ui2.CardFillSoft
@@ -2520,9 +2517,6 @@ private fun ToolsTab(wide: Boolean) {
                                         else -> Color.White
                                     },
                                 )
-                                .border(
-                                    0.5.dp, Ui2.Highlight, CircleShape,
-                                ),
                         )
                     }
                 }

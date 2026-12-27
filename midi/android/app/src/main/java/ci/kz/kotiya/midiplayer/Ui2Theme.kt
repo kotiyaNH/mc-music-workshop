@@ -1,6 +1,5 @@
 package ci.kz.kotiya.midiplayer
 
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -12,7 +11,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -45,6 +43,8 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 // 从 MainActivity.kt 原样抽出（安卓集成 C）：WinPalette/WinDarkPalette/
 // WinLightPalette/Win/WinRadius/ThemeMode/LocalWinVisible/WinId，
@@ -281,18 +281,21 @@ internal object Win {
 
 
 
-/** 圆角五档标尺（26.4.0）：窗 20 / 卡 26 / 内 14 / 小 10 / 胶囊 50%。
+/** 圆角五档标尺（26.4.0）：窗 24 / 卡 28 / 内 20 / 小 10 / 胶囊。
  *  新代码一律引用这里，旧散值逐步归档（12/15/16/18 已并入内/窗）。 */
 internal object WinRadius {
     const val WindowDp = 24f
     const val CardDp = 28f
     const val InnerDp = 20f
     const val SmallDp = 10f
-    val Window = RoundedCornerShape(24.dp)
-    val Card = RoundedCornerShape(28.dp)
-    val Inner = RoundedCornerShape(20.dp)
-    val Small = RoundedCornerShape(10.dp)
-    val Capsule = RoundedCornerShape(50)
+    // Mochi 规范：圆角矩形/胶囊统一 G2 连续曲率
+    // （MochiRoundedRectangle/MochiCapsule），不用
+    // 系统圆角；正圆才用 CircleShape。
+    val Window = MochiRoundedRectangle(24.dp)
+    val Card = MochiRoundedRectangle(28.dp)
+    val Inner = MochiRoundedRectangle(20.dp)
+    val Small = MochiRoundedRectangle(10.dp)
+    val Capsule = MochiCapsule
 }
 
 /** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
@@ -377,7 +380,8 @@ internal fun ModuleEnter(
 
 /** 编号模块卡：模块头 + 内容。容器换 MochiSurface（旧真
  *  backdrop 采样已删，卡面 Win.CardFill 半透叠窗口玻璃底）；
- *  描边渐变与 18dp 内边距保留。fillHeight 时卡片撑满父级
+ *  正文卡片零装饰描边（Mochi 规范），18dp 内边距保留。
+ *  fillHeight 时卡片撑满父级
  *  高度（列表类模块）。number 参数保留兼容既有调用、不渲染。 */
 @Composable
 internal fun ModuleCard(
@@ -407,16 +411,6 @@ internal fun ModuleCard(
                         Modifier.fillMaxWidth()
                     },
                 )
-                    .border(
-                        1.dp,
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.25f),
-                                Color.White.copy(alpha = 0.10f),
-                            ),
-                        ),
-                        WinRadius.Card,
-                    )
                     .padding(18.dp),
             ) {
                 ModuleHeader(number, title)

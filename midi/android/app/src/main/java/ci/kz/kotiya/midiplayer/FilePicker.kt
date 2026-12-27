@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +38,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
@@ -105,6 +103,7 @@ import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiTextFieldDefaults
 import ui.feice.mochi.basic.MochiVerticalDivider
 import ui.feice.mochi.basic.MochiWavyProgressBar
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import java.io.File
 import java.util.Locale
 
@@ -661,12 +660,10 @@ internal fun WinFilePickerDialog(
                 // 容器换 MochiSurface（不可点档），玻璃底不变。
                 color = Win.DialogGlass,
                 contentColor = Win.TextMain,
-                shape = RoundedCornerShape(if (maximized) 0.dp else 16.dp),
-                modifier = Modifier.fillMaxSize()
-                    .border(
-                        1.dp, Win.Border,
-                        RoundedCornerShape(if (maximized) 0.dp else 16.dp),
-                    ),
+                shape = MochiRoundedRectangle(
+                    if (maximized) 0.dp else 16.dp,
+                ),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 Column(Modifier.fillMaxSize()) {
                     // Windows 标题栏：打开 — 选择文件 + —/▢/✕
@@ -678,12 +675,8 @@ internal fun WinFilePickerDialog(
                     ) {
                         Box(
                             Modifier.size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Win.PanelHigh)
-                                .border(
-                                    1.dp, Win.Border,
-                                    RoundedCornerShape(8.dp),
-                                ),
+                                .clip(MochiRoundedRectangle(8.dp))
+                                .background(Win.PanelHigh),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -778,8 +771,10 @@ internal fun WinFilePickerDialog(
                         // 地址栏面包屑（可点段跳转）
                         Row(
                             Modifier.weight(1f).height(44.dp)
-                                .background(Win.DisplayBg, RoundedCornerShape(12.dp))
-                                .border(1.dp, Win.Border, RoundedCornerShape(12.dp))
+                                .background(
+                                    Win.DisplayBg,
+                                    MochiRoundedRectangle(12.dp),
+                                )
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -807,7 +802,7 @@ internal fun WinFilePickerDialog(
                                             stateDescription = "当前目录"
                                         }
                                     },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = MochiRoundedRectangle(10.dp),
                                     color = if (isCurrentCrumb) {
                                         Win.SelectedSoft
                                     } else {
@@ -930,7 +925,7 @@ internal fun WinFilePickerDialog(
                                                             "未选中"
                                                         }
                                                 },
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = MochiRoundedRectangle(10.dp),
                                             color = if (isCurrent) {
                                                 Win.SelectedSoft
                                             } else {
@@ -1443,7 +1438,7 @@ internal fun WinFilePickerDialog(
                         // 开关同热区；切换清已选/落盘逻辑不变。
                         Row(
                             Modifier.heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(MochiRoundedRectangle(24.dp))
                                 .toggleable(
                                     value = showHidden,
                                     interactionSource = remember {

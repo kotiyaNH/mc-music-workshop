@@ -3,6 +3,15 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.13 安卓按 Mochi 设计规范（vc77/build111，本地提交，未推送、真机未验）
+
+- 背景：kotiya 发 Mochi 设计规范+应用接入规范链接，要求安卓按此规范。通读两篇全文，三线并行审计修复。API 按已装 0.7.0 AAR javap 核实（文档为新版，未用 0.7.0 不存在的符号；0.7.1 未升，防未验依赖）。
+- 差距与修复：RoundedCornerShape 69 处→MochiRoundedRectangle/MochiCapsule G2 全清零；装饰描边 40 处→只剩 8 处选中环；Modifier.shadow 4 处浮层白名单降柔（Dock18→8/开始菜单24→12/窗口封顶12/Snackbar16→8，0.7.0 无公开 drawMochiShadow）；选中同源 selectedIndicator/selectedContent 接 Dock+正文 5 组件 15 调用点；Dock 按压 mochiPressDeform（指尖高光 glow 未接，state 接线未核实，保留加深+波纹）；触感只在状态改变（点已聚焦不震，切换/长按阈值震）；热区≥44 修 6 处+交通灯扩 22×48（宽受 22 中心距定版限制达不到 44，物理上限）；同心内缩 DockInnerCorner=28−8=20；正文按钮玻璃→实色 10 处，浮层保留液态玻璃；内容不瞬切 AnimatedContent 新增 3 处；长页导出记录改 LazyColumn，其余 verticalScroll 为表单状态/小页保留注明；文案说事实改 16 处（无口号/emoji）；根部 mochiEnableEdgeToEdge（super 前）+ProvideMochiOverscroll，系统栏交 MochiTheme。
+- 未修/保留：Win 硬编码色板未全迁 MochiTheme.colorScheme（212 处含画布/媒体色，莫奈由 MochiTheme 供给组件，中性灰阶为 kotiya 定版）；工坊彩卡选中白底保留（深色 selectedIndicator 在饱和彩卡对比不足）；轨道头 M/S 36dp/试听 32dp 热区例外（泳道对齐）；MochiNavHost/TabScaffold 未接入（多窗口桌面形态与标签页骨架冲突，kotiya 铁律优先）；mochi-icons 未引入（现有图标系保留）。
+- 预览 ~/workspace/your_files/mc-mochi-spec-preview.png。
+- 自查 10 轮：1 规范+接入规范通读 2 0.7.0 AAR API 核实 3 三线并行审计 4 grep 清零自证（RCS0/border8/shadow4）5 新符号 import 齐全审计 6 功能对照一项不少 7 preflight quick（新增 6k 规范门）8 版本双端断言 27.8.13/111/vc77 9 预览图读回验 10 git diff 终检压仓 workflow 不入。本地 Kotlin 编译被内存门拦（可用 507MB），靠 Colab 云端验。
+- 未验：安卓编译、真机观感/按压形变/触感/热区、深浅模式。
+
 ## 2026-12-27 · v27.8.12 顶/底栏全部重做（vc76/build110，本地提交，未推送、真机未验）
 
 - 背景：kotiya 真机 27.8.11「上面没有原生那液态玻璃反光效果、下面怎么变成透明的了、还是点不动」+「全部重做呀」。

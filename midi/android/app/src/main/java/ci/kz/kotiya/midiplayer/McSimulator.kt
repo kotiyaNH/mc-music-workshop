@@ -4,7 +4,6 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +64,7 @@ import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiSliderDefaults
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * MC 模拟器（26.4.0，独立文件不堆 MainActivity）：
@@ -725,12 +724,8 @@ private fun SimActiveCommand(
     }
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MochiRoundedRectangle(14.dp))
             .background(Win.ButtonBg)
-            .border(
-                1.dp, Win.GlassHighlight,
-                RoundedCornerShape(14.dp),
-            )
             .padding(10.dp),
     ) {
         Text(

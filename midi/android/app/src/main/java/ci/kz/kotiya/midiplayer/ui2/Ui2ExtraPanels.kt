@@ -15,7 +15,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -93,6 +92,7 @@ import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -285,7 +285,7 @@ private fun TrackCover(
     // 自定义/预制覆盖优先，图不可读回退程序化封面
     if (Ui2OverrideCover(
             CoreCoverStore.trackKey(track.id),
-            modifier.clip(Ui2.InnerRadius),
+            modifier.clip(Ui2InnerShape),
         )
     ) {
         return
@@ -293,7 +293,7 @@ private fun TrackCover(
     val signature = remember(track.id, track.noteCount) {
         syntheticSignature(track)
     }
-    CoreCoverArt(signature, modifier.clip(Ui2.InnerRadius))
+    CoreCoverArt(signature, modifier.clip(Ui2InnerShape))
 }
 
 /** 点播统一入口：当前曲 toggle、别的曲单 load 带 resume。 */
@@ -337,9 +337,9 @@ private fun SearchField(
 }
 
 /**
- * 曲目行图标圆钮：MochiIconButton 换芯，视觉圆 36dp，
- * 外层 40x48 占位不变（两颗并排不多吃标题宽度）；
- * 选中黑白反色语义不变，按压放大/高光/触感由库给。
+ * 曲目行图标圆钮：MochiIconButton 换芯，视觉圆 44dp
+ * （最小热区），外层 44x48 占位；选中底/字走
+ * MochiDefaults 同源，按压放大/高光/触感由库给。
  */
 @Composable
 private fun TrackRowIconButton(
@@ -351,10 +351,10 @@ private fun TrackRowIconButton(
     val style = if (selected) {
         MochiButtonStyle.Filled
     } else {
-        MochiButtonStyle.Glass
+        MochiButtonStyle.Tonal
     }
     Box(
-        Modifier.size(width = 40.dp, height = 48.dp),
+        Modifier.size(width = 44.dp, height = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
         MochiIconButton(
@@ -365,28 +365,41 @@ private fun TrackRowIconButton(
             },
             style = style,
             colors = MochiButtonDefaults.colors(style).copy(
-                container = when {
-                    selected && Win.isDark -> Color.White
-                    selected -> Color(0xFF101418)
-                    else -> Ui2.CardFillSoft
-                },
-                content = if (selected) Win.OnAccent else Win.TextMain,
-                outline = if (selected) {
-                    Color.Transparent
+                container = if (selected) {
+                    MochiDefaults.selectedIndicator()
                 } else {
-                    Ui2.Highlight
+                    Ui2.CardFillSoft
                 },
+                content = if (selected) {
+                    MochiDefaults.selectedContent(false)
+                } else {
+                    Win.TextMain
+                },
+                outline = Color.Transparent,
             ),
-            size = 36.dp,
+            size = 44.dp,
         ) {
+            // 收藏星标状态切换交叉淡入，不硬切
+            AnimatedContent(
+                targetState = glyph,
+                transitionSpec = {
+                    fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                },
+                label = "trackRowGlyph",
+            ) { currentGlyph ->
             Text(
-                glyph,
-                color = if (selected) Win.OnAccent else Win.TextMain,
+                currentGlyph,
+                color = if (selected) {
+                    MochiDefaults.selectedContent(false)
+                } else {
+                    Win.TextMain
+                },
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            }
         }
     }
 }
@@ -434,8 +447,7 @@ private fun TrackRow(
     // 行内收藏/菜单钮各自消费点击不触发整行。
     MochiSurface(
         modifier = modifier.fillMaxWidth()
-            .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-        shape = Ui2.CardRadius,
+        shape = Ui2CardShape,
         color = fill,
         contentColor = Win.TextMain,
         onClick = onPlay,
@@ -480,16 +492,16 @@ private fun TrackRow(
                 Text(
                     when {
                         isFailed ->
-                            "打开失败，点按重试 · " +
+                            "打开失败，点按重试，" +
                                 track.subtitleFor(displayTitle)
                         isCurrent && isLoading ->
-                            "音色加载中… · " +
+                            "音色加载中…，" +
                                 track.subtitleFor(displayTitle)
                         isCurrent && isPlaying ->
-                            "正在播放 · " +
+                            "正在播放，" +
                                 track.subtitleFor(displayTitle)
                         isCurrent ->
-                            "已暂停 · " +
+                            "已暂停，" +
                                 track.subtitleFor(displayTitle)
                         else -> track.subtitleFor(displayTitle)
                     },
@@ -499,7 +511,7 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // 钮触控内缩各 2：Spacer 4+2+2=真实 8
+            // 两钮各 44 热区，Spacer 4 分隔
             Spacer(Modifier.width(4.dp))
             TrackRowIconButton(
                 glyph = if (isFavorite) "★" else "☆",
@@ -507,7 +519,7 @@ private fun TrackRow(
                 selected = isFavorite,
             ) { onToggleFavorite() }
             // 更多操作菜单恒显（更换封面入口）：MochiIconDropdown
-            // 换芯，圆钮 40dp 与收藏钮同宽、菜单右对齐包裹变形，
+            // 换芯，圆钮 44dp 与收藏钮同宽（最小热区）、菜单右对齐，
             // 按住滑选/松手选中；项与回调与旧 DropdownMenu 一一对应，
             // 删除为 destructive 红字。长按卡片不另加 ContextMenu：
             // 封面长按已是换封面入口，避免双手势冲突与内容双组合。
@@ -520,7 +532,7 @@ private fun TrackRow(
                     if (onDelete != null) add("删除" to onDelete)
                 }
                 Box(
-                    Modifier.size(width = 40.dp, height = 48.dp),
+                    Modifier.size(width = 44.dp, height = 48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     MochiIconDropdown(
@@ -547,7 +559,7 @@ private fun TrackRow(
                             buttonContentColor = Win.TextMain,
                             panelColor = Ui2.CardFill,
                         ),
-                        size = 36.dp,
+                        size = 44.dp,
                     ) {
                         Text(
                             "···",
@@ -805,7 +817,7 @@ internal fun Ui2LibraryPanel(
                                             width = m.featuredW,
                                             height = m.featuredH,
                                         ),
-                                        shape = Ui2.CardRadius,
+                                        shape = Ui2CardShape,
                                         color = Color.Transparent,
                                         contentColor = Color.White,
                                         onClick = {
@@ -1648,11 +1660,11 @@ private fun BentoTile(
                 "$title，$subtitle"
             }
         },
-        style = MochiButtonStyle.Glass,
-        colors = MochiButtonDefaults.colors(MochiButtonStyle.Glass).copy(
+        style = MochiButtonStyle.Tonal,
+        colors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).copy(
             container = Ui2.CardFill,
             content = Win.TextMain,
-            outline = Ui2.Highlight,
+            outline = Color.Transparent,
         ),
         cornerRadius = 28.dp,
         contentPadding = PaddingValues(16.dp),
@@ -1719,7 +1731,7 @@ internal fun Ui2ControlPanel(
                         )
                         Text(
                             (if (playerState.isPlaying) "正在播放" else "已暂停") +
-                                " · " + when (playerState.soundMode) {
+                                "，" + when (playerState.soundMode) {
                                     SoundMode.NOTEBLOCK -> "音符盒"
                                     SoundMode.REAL -> playerState.soundFontName
                                 },
@@ -1766,8 +1778,7 @@ internal fun Ui2ControlPanel(
         // clickable）；内边距与高光渐变原样，钮内点击自消费。
         MochiSurface(
             modifier = cardModifier
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-            shape = Ui2.CardRadius,
+            shape = Ui2CardShape,
             color = if (Win.isDark) {
                 Color(0xFF123B33).copy(alpha = 0.96f)
             } else {
@@ -1830,7 +1841,7 @@ internal fun Ui2ControlPanel(
                 coreFormatTime(totalDuration)
             }) to "总时长",
             formatCount(favorites.size.toLong()) to
-                "收藏 · 回收站 ${trash.size} 首",
+                "收藏（回收站 ${trash.size} 首）",
         )
         for (chunk in stats.chunked(if (m.isTablet) 4 else 2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
@@ -1866,7 +1877,7 @@ internal fun Ui2ControlPanel(
                     // rememberPressScale 缩放与裸 clickable。
                     MochiSurface(
                         modifier = Modifier.width(m.strip),
-                        shape = Ui2.CardRadius,
+                        shape = Ui2CardShape,
                         color = Color.Transparent,
                         contentColor = Win.TextMain,
                         onClick = {
@@ -1876,7 +1887,7 @@ internal fun Ui2ControlPanel(
                     ) {
                     Column(Modifier.fillMaxWidth()) {
                         Box(
-                            Modifier.size(m.strip).clip(Ui2.CardRadius),
+                            Modifier.size(m.strip).clip(Ui2CardShape),
                         ) {
                             TrackCover(track, Modifier.fillMaxSize())
                             if (current?.id == track.id) {
@@ -2006,7 +2017,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                         else -> 190.dp
                     },
                 )
-                .clip(Ui2.CardRadius),
+                .clip(Ui2CardShape),
         ) {
             if (!Ui2OverrideCover(
                     CoreCoverStore.trackKey(track.id),

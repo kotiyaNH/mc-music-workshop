@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.Win
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -445,7 +445,7 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
         // 预览框：MochiSurface 换芯（原自绘 clip+background）
         MochiSurface(
             modifier = Modifier.fillMaxWidth().height(110.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = MochiRoundedRectangle(14.dp),
             color = Win.ButtonBg,
             contentColor = Win.TextDim,
         ) {

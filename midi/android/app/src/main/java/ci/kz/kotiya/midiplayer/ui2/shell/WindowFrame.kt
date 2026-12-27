@@ -6,7 +6,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,8 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +57,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -235,7 +234,10 @@ fun Win2Frame(
         (displayRect.h * desktopHeightDp).dp
     }
     val elevation by animateFloatAsState(
-        targetValue = if (focused) 24f else 8f,
+        // 阴影白名单：窗口浮层可有、不重于 raised，elevation
+        // 封顶 12（聚焦 12 / 非聚焦 8）；0.7.0 无公开
+        // drawMochiShadow，保留 Modifier.shadow 但降柔
+        targetValue = if (focused) 12f else 8f,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "winElevation",
     )
@@ -297,8 +299,8 @@ fun Win2Frame(
             Modifier
                 .padding(ringDp.dp)
                 .fillMaxSize()
-                .shadow(elevation.dp, RoundedCornerShape(ShellTokens.WindowCorner))
-                .clip(RoundedCornerShape(ShellTokens.WindowCorner))
+                .shadow(elevation.dp, MochiRoundedRectangle(ShellTokens.WindowCorner))
+                .clip(MochiRoundedRectangle(ShellTokens.WindowCorner))
                 .windowGlassBlur(ambient, ShellTokens.WindowCorner.value) { dragging }
                 .background(
                     ShellTokens.GlassTint.copy(
@@ -308,11 +310,6 @@ fun Win2Frame(
                             ShellTokens.GlassTintAlphaUnfocused
                         },
                     ),
-                )
-                .border(
-                    0.5.dp,
-                    if (focused) ShellTokens.GlassBorder else ShellTokens.GlassBorder.copy(alpha = 0.08f),
-                    RoundedCornerShape(ShellTokens.WindowCorner),
                 )
                 .pointerInput(kind) {
                     detectTapGestures(onPress = {
@@ -596,13 +593,21 @@ private fun TrafficLight(
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
         label = "trafficScale",
     )
-    // 触控区 20x48（标题栏高 48 满高），可见圆点 13dp、
-    // 中心距 22dp、点间隙 9dp，Mac 式成簇。严禁为凑
-    // 48dp 触控宽把布局宽拉大：夜间批曾拉到 36，三颗
-    // 中心距变 38dp 直接散开（用户真机指出），已回退定版。
+    // 布局宽 20、可见圆点 13dp、中心距 22dp、点间隙 9dp，
+    // Mac 式成簇。严禁为凑触控宽把布局宽拉大：夜间批曾
+    // 拉到 36，三颗中心距变 38dp 直接散开（用户真机指出），
+    // 已回退定版。热区扩到满 pitch 22x48（高已 ≥44；宽受
+    // 22dp 中心距封顶，再宽必压邻钮中心抢点，故 44 宽不
+    // 可达）：内层 offset −1 扩宽、布局/视觉/中心全不变，
+    // 相邻热区在中点相接不重叠。
     Box(
+        Modifier.size(width = 20.dp, height = 48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+      Box(
         Modifier
-            .size(width = 20.dp, height = 48.dp)
+            .offset(x = (-1).dp)
+            .size(width = 22.dp, height = 48.dp)
             .hoverable(interaction)
             .semantics(mergeDescendants = true) {
                 contentDescription = description
@@ -613,14 +618,13 @@ private fun TrafficLight(
                 role = Role.Button,
             ) { onClick() },
         contentAlignment = Alignment.Center,
-    ) {
+      ) {
         Box(
             Modifier
                 .size(13.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .clip(CircleShape)
-                .background(if (pressed) color.copy(alpha = 0.72f) else color)
-                .border(0.5.dp, Color.Black.copy(alpha = 0.22f), CircleShape),
+                .clip(MochiCapsule)
+                .background(if (pressed) color.copy(alpha = 0.72f) else color),
             contentAlignment = Alignment.Center,
         ) {
             if (showSymbol || hovered || pressed) {
@@ -632,6 +636,7 @@ private fun TrafficLight(
                 )
             }
         }
+      }
     }
 }
 
@@ -780,11 +785,11 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         when (edge) {
             ResizeEdge.LEFT, ResizeEdge.RIGHT -> Box(
                 Modifier.size(width = 2.dp, height = 44.dp)
-                    .background(lineColor, RoundedCornerShape(1.dp)),
+                    .background(lineColor, MochiRoundedRectangle(1.dp)),
             )
             ResizeEdge.TOP, ResizeEdge.BOTTOM -> Box(
                 Modifier.size(width = 44.dp, height = 2.dp)
-                    .background(lineColor, RoundedCornerShape(1.dp)),
+                    .background(lineColor, MochiRoundedRectangle(1.dp)),
             )
             // 四角不画方块角标：只留不可见抓取区，八向缩放照常
             else -> Unit

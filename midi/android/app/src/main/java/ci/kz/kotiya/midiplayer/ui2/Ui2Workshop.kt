@@ -22,6 +22,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +122,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiBadge
+import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -171,9 +175,9 @@ private data class Ui2Receipt(
     val sourceLabel: String = "",
     val durationText: String? = null,
     val sizeText: String? = null,
-    // 卡片措辞不混称：注入类「注入完成 · 已导出副本」，
-    // 纯导出「导出完成 · 未注入存档」。
-    val headline: String = "导出完成 · 未注入存档",
+    // 卡片措辞不混称：注入类「注入完成，已导出副本」，
+    // 纯导出「导出完成，未注入存档」。
+    val headline: String = "导出完成，未注入存档",
     val method: String = "",
     val inGame: String = "",
     val exportedWhat: String = "",
@@ -845,7 +849,7 @@ internal fun Ui2WorkshopPanel(
                                 "网易加密" -> "现在是网易加密：" +
                                     "识别结果保留，磁盘已加密回去。"
                                 "解密明文" -> "现在是解密明文：" +
-                                    "识别结果保留，需要时可一键" +
+                                    "识别结果保留，需要时可以再" +
                                     "加密回去。"
                                 else -> scanned.warnings.firstOrNull()
                                     ?: ""
@@ -1005,7 +1009,7 @@ internal fun Ui2WorkshopPanel(
                         scanned.durationTicks / 20.0,
                     ),
                     sizeText = "${out.length() / 1024} KB",
-                    headline = "导出完成 · 未注入存档",
+                    headline = "导出完成，未注入存档",
                     method = if (withBeatTableZip) {
                         "生成行为包 + 节拍表（zip）"
                     } else {
@@ -1117,7 +1121,7 @@ internal fun Ui2WorkshopPanel(
                     ),
                     sizeText = "增长约 ${pair.second} KB · " +
                         "共 ${outFile.length() / 1024} KB",
-                    headline = "注入完成 · 已导出副本",
+                    headline = "注入完成，已导出副本",
                     method = "注入函数到存档副本",
                     inGame = "进副本世界输入 " +
                         "${pair.third.playCommand} 播放，" +
@@ -1727,8 +1731,8 @@ internal fun Ui2WorkshopPanel(
                     headline = when (kind) {
                         Ui2ExportKind.INJECT,
                         Ui2ExportKind.INJECT_FUNCTION ->
-                            "注入完成 · 已导出副本"
-                        else -> "导出完成 · 未注入存档"
+                            "注入完成，已导出副本"
+                        else -> "导出完成，未注入存档"
                     },
                     method = kind.label,
                     inGame = when (kind) {
@@ -2212,17 +2216,18 @@ internal fun Ui2WorkshopPanel(
                             Spacer(Modifier.height(8.dp))
                             MochiSurface(
                                 modifier = Modifier.fillMaxWidth()
+                                    // 选中指示环保留（未选零描边，非装饰边）
                                     .border(
-                                        if (sel) 1.5.dp else 0.5.dp,
+                                        if (sel) 1.5.dp else 0.dp,
                                         if (sel) {
                                             Color.White
                                         } else {
-                                            Ui2.Highlight
+                                            Color.Transparent
                                         },
-                                        Ui2.InnerRadius,
+                                        Ui2InnerShape,
                                     ),
                                 enabled = !archiveBusy,
-                                shape = Ui2.InnerRadius,
+                                shape = Ui2InnerShape,
                                 color = if (sel) {
                                     Color.White
                                 } else {
@@ -2418,7 +2423,7 @@ internal fun Ui2WorkshopPanel(
                                         MochiSurface(
                                             modifier = Modifier.weight(1f),
                                             enabled = !exporting,
-                                            shape = Ui2.InnerRadius,
+                                            shape = Ui2InnerShape,
                                             color = if (sel) {
                                                 Color.White
                                             } else {
@@ -2520,7 +2525,7 @@ internal fun Ui2WorkshopPanel(
                             ?: ch.defaultSound
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = Ui2.InnerRadius,
+                            shape = Ui2InnerShape,
                             color = Color.Black.copy(alpha = 0.25f),
                             contentColor = Color.White,
                         ) {
@@ -2721,7 +2726,7 @@ internal fun Ui2WorkshopPanel(
                 4 -> {
                     MochiSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = Ui2.InnerRadius,
+                        shape = Ui2InnerShape,
                         color = Ui2.CardFill,
                         contentColor = Win.TextMain,
                     ) {
@@ -3002,7 +3007,7 @@ internal fun Ui2WorkshopPanel(
                         Spacer(Modifier.height(12.dp))
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = Ui2.InnerRadius,
+                            shape = Ui2InnerShape,
                             color = Color.White,
                             contentColor = Color.Black,
                         ) {
@@ -3208,18 +3213,19 @@ internal fun Ui2WorkshopPanel(
                                     saveEncryption == value
                                 MochiSurface(
                                     modifier = Modifier.weight(1f)
+                                        // 选中指示环保留（未选零描边，非装饰边）
                                         .border(
                                             if (sel) 1.5.dp
-                                            else 0.5.dp,
+                                            else 0.dp,
                                             if (sel) {
                                                 Color.White
                                             } else {
-                                                Ui2.Highlight
+                                                Color.Transparent
                                             },
-                                            Ui2.InnerRadius,
+                                            Ui2InnerShape,
                                         ),
                                     enabled = !exporting,
-                                    shape = Ui2.InnerRadius,
+                                    shape = Ui2InnerShape,
                                     color = if (sel) {
                                         Color.White
                                     } else {
@@ -3357,11 +3363,6 @@ internal fun Ui2WorkshopPanel(
                                             },
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .border(
-                                                    0.5.dp,
-                                                    Ui2.Highlight,
-                                                    Ui2.InnerRadius,
-                                                ),
                                             enabled = !exporting,
                                             style =
                                                 MochiButtonStyle.Tonal,
@@ -3634,17 +3635,18 @@ internal fun Ui2WorkshopPanel(
                     val sel = sourceKind == kind
                     MochiSurface(
                         modifier = Modifier.weight(1f)
+                            // 选中指示环保留（未选零描边，非装饰边）
                             .border(
-                                if (sel) 1.5.dp else 0.5.dp,
+                                if (sel) 1.5.dp else 0.dp,
                                 if (sel) {
                                     Win.TextMain
                                 } else {
-                                    Ui2.Highlight
+                                    Color.Transparent
                                 },
-                                Ui2.InnerRadius,
+                                Ui2InnerShape,
                             ),
                         enabled = !exporting && !archiveBusy,
-                        shape = Ui2.InnerRadius,
+                        shape = Ui2InnerShape,
                         color = if (sel) {
                             Color(0xFF1E6B4A)
                         } else {
@@ -3833,7 +3835,7 @@ internal fun Ui2WorkshopPanel(
                 }
                 MochiSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = Ui2.InnerRadius,
+                    shape = Ui2InnerShape,
                     color = Ui2.CardFill,
                     contentColor = Win.TextMain,
                 ) {
@@ -3868,17 +3870,23 @@ internal fun Ui2WorkshopPanel(
                                 modifier = Modifier.weight(1f),
                             )
                             if (previewActive) {
+                                // 热区扩到 44 高（原 padding 4 只有
+                                // 约 25dp），按压形变走库默认值
                                 Text(
                                     "停止",
                                     fontSize = 12.sp,
                                     fontWeight =
                                         FontWeight.SemiBold,
                                     modifier = Modifier
-                                        .clickable {
+                                        .mochiPressDeform()
+                                        .clickable(role = Role.Button) {
                                             CorePlayer
                                                 .stopGamePreview()
                                         }
-                                        .padding(4.dp),
+                                        .padding(
+                                            horizontal = 8.dp,
+                                            vertical = 12.dp,
+                                        ),
                                 )
                             }
                         }
@@ -4097,7 +4105,7 @@ internal fun Ui2WorkshopPanel(
                     "导出/注入进行中"
                 }
                 heroIsSong && song == null ->
-                    "曲库为空 · 点这里看选曲（01）"
+                    "曲库为空，点这里看选曲（01）"
                 heroIsSong && parseError != null ->
                     "点这里回 01 选曲查看原因"
                 heroIsSong && parsed == null ->
@@ -4126,20 +4134,21 @@ internal fun Ui2WorkshopPanel(
             MochiSurface(
                 modifier = Modifier.fillMaxWidth()
                     .heightIn(min = if (wide) 76.dp else 72.dp)
+                    // 选中指示环保留（未选零描边，非装饰边）
                     .border(
-                        if (heroReady) 1.5.dp else 0.5.dp,
+                        if (heroReady) 1.5.dp else 0.dp,
                         if (heroReady) {
                             Color.White.copy(alpha = 0.85f)
                         } else {
-                            Ui2.Highlight
+                            Color.Transparent
                         },
-                        Ui2.CardRadius,
+                        Ui2CardShape,
                     )
                     .semantics(mergeDescendants = true) {
                         contentDescription = "$heroTitle。$heroSub"
                     },
                 enabled = heroEnabled,
-                shape = Ui2.CardRadius,
+                shape = Ui2CardShape,
                 color = if (heroReady) {
                     Color(0xFF1E6B4A)
                 } else {
@@ -4391,16 +4400,17 @@ private fun Ui2StepCard(
         modifier = Modifier.fillMaxWidth()
             .then(if (animateEnter) Modifier.ui2Enter(index) else Modifier)
             .graphicsLayer { scaleX = lift; scaleY = lift }
+            // 选中指示环保留（未选零描边，非装饰边）
             .border(
-                if (selected) 1.5.dp else 0.5.dp,
+                if (selected) 1.5.dp else 0.dp,
                 if (selected) {
                     Color.White.copy(alpha = 0.85f)
                 } else {
-                    Ui2.Highlight
+                    Color.Transparent
                 },
-                Ui2.CardRadius,
+                Ui2CardShape,
             ),
-        shape = Ui2.CardRadius,
+        shape = Ui2CardShape,
         color = step.color,
         contentColor = Color.White,
     ) {
@@ -4425,7 +4435,7 @@ private fun Ui2StepCard(
             MochiSurface(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = collapsible,
-                shape = Ui2.InnerRadius,
+                shape = Ui2InnerShape,
                 color = Color.Transparent,
                 contentColor = Color.White,
                 onClick = if (collapsible) {
@@ -4484,12 +4494,19 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     val records = remember(tick) { ExportHistoryStore.load(context) }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(bottom = ShellTokens.PageMargin),
+    // 懒加载：导出记录数无上限，只组合可见行（旧版
+    // verticalScroll 全量组合）。卡片不再挂 ui2Enter：
+    // 懒加载回收后重进视口会重播入场动画，滚动时逐卡闪入；
+    // 页签切换已有 AnimatedContent 承接进入过渡。
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            bottom = ShellTokens.PageMargin,
+        ),
         verticalArrangement = Arrangement.spacedBy(if (wide) 12.dp else 10.dp),
     ) {
         if (records.isEmpty()) {
+            item {
             Ui2Card(Modifier.fillMaxWidth()) {
                 Text("还没有导出记录", color = Win.TextMain,
                     fontSize = if (wide) 17.sp else 16.sp,
@@ -4497,15 +4514,19 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Ui2PrimaryButton("去导出") { onGoExport() }
             }
+            }
         } else {
             // 记录卡列数随窗宽（1/2/3），窄窗单列
-            for (row in records.withIndex().chunked(cols)) {
+            items(
+                records.withIndex().chunked(cols),
+                key = { row -> row.first().index },
+            ) { row ->
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    for ((i, record) in row) {
-                        Ui2Card(Modifier.weight(1f).ui2Enter(i)) {
+                    for ((_, record) in row) {
+                        Ui2Card(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(record.fileName, color = Win.TextMain,
@@ -4529,9 +4550,11 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
                     repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            Ui2GhostButton("清空记录", danger = true) {
-                ExportHistoryStore.clear(context)
-                tick++
+            item {
+                Ui2GhostButton("清空记录", danger = true) {
+                    ExportHistoryStore.clear(context)
+                    tick++
+                }
             }
         }
     }
@@ -4782,7 +4805,9 @@ private fun Ui2WsBackpackGrid(
 ) {
     // 格高跟格宽走（9 列）：宽屏不再扁条、窄屏不再细高条
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cellH = ((maxWidth - 32.dp) / 9).coerceIn(40.dp, 64.dp)
+        // 格高下限 44 满足热区；格宽 9 列均分，窄窗不足 44 是
+        // 网格密度例外（扩宽须减列数改背包布局，见报告保留项）
+        val cellH = ((maxWidth - 32.dp) / 9).coerceIn(44.dp, 64.dp)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (row in (0..35).chunked(9)) {
             Row(
@@ -4796,16 +4821,17 @@ private fun Ui2WsBackpackGrid(
                     MochiSurface(
                         modifier = Modifier.weight(1f)
                             .height(cellH)
+                            // 选中指示环保留（未选零描边，非装饰边）
                             .border(
-                                if (sel) 2.dp else 0.5.dp,
+                                if (sel) 2.dp else 0.dp,
                                 if (sel) {
                                     Color.White
                                 } else {
-                                    Ui2.Highlight
+                                    Color.Transparent
                                 },
-                                Ui2.SmallRadius,
+                                Ui2InnerShape,
                             ),
-                        shape = Ui2.SmallRadius,
+                        shape = Ui2InnerShape,
                         color = if (sel) {
                             Color.White.copy(alpha = 0.24f)
                         } else {

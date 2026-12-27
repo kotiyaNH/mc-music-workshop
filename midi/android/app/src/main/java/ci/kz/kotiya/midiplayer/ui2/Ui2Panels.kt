@@ -1,8 +1,12 @@
 package ci.kz.kotiya.midiplayer.ui2
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -25,8 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,6 +91,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.theme.MochiDefaults
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
@@ -193,8 +197,9 @@ private fun rememberUi2Position(positionState: State<Double>): Double {
 // ---------------- DAW 小控件 ----------------
 
 /**
- * 工具栏小按钮（高 40dp，DAW 密度）：Mochi 玻璃胶囊换芯，
- * 选中/主操作黑白反色语义不变，按压放大/指尖高光/触感由库给。
+ * 工具栏小按钮（高 44dp 最小热区）：Mochi 实色胶囊换芯，
+ * 选中走 MochiDefaults 同源、主操作（accent）保黑白反色，
+ * 按压放大/指尖高光/触感由库给。
  * 不加防连点守卫：缩放/移调/速度需连点，语义与旧版一致。
  */
 @Composable
@@ -203,19 +208,25 @@ private fun Ui2ToolButton(
     selected: Boolean = false,
     accent: Boolean = false,
     enabled: Boolean = true,
-    height: androidx.compose.ui.unit.Dp = 40.dp,
+    height: androidx.compose.ui.unit.Dp = 44.dp,
     onClick: () -> Unit,
 ) {
     val emphasized = selected || accent
     val style = if (emphasized) {
-        MochiButtonStyle.ProminentGlass
+        MochiButtonStyle.Filled
     } else {
-        MochiButtonStyle.Glass
+        MochiButtonStyle.Tonal
     }
     val container = when {
-        emphasized && Win.isDark -> Color.White
-        emphasized -> Color(0xFF101418)
+        accent && Win.isDark -> Color.White
+        accent -> Color(0xFF101418)
+        selected -> MochiDefaults.selectedIndicator()
         else -> Ui2.CardFillSoft
+    }
+    val emphasizedContent = if (accent) {
+        Win.OnAccent
+    } else {
+        MochiDefaults.selectedContent(false)
     }
     MochiButton(
         onClick = onClick,
@@ -233,23 +244,27 @@ private fun Ui2ToolButton(
         style = style,
         colors = MochiButtonDefaults.colors(style).copy(
             container = container,
-            content = if (emphasized) Win.OnAccent else Win.TextMain,
-            outline = if (emphasized) {
-                Color.Transparent
-            } else {
-                Ui2.Highlight
-            },
+            content = if (emphasized) emphasizedContent else Win.TextMain,
+            outline = Color.Transparent,
             disabledContainer = Ui2.CardFillSoft,
             disabledContent = Win.TextDisabled,
         ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
         minHeight = height,
     ) {
+        // 播放/暂停、全屏/还原等状态文案交叉淡入，不硬切
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+            },
+            label = "toolButtonText",
+        ) { label ->
         Text(
-            text,
+            label,
             color = when {
                 !enabled -> Win.TextDisabled
-                emphasized -> Win.OnAccent
+                emphasized -> emphasizedContent
                 else -> Win.TextMain
             },
             fontSize = 12.sp,
@@ -260,12 +275,15 @@ private fun Ui2ToolButton(
             },
             maxLines = 1,
         )
+        }
     }
 }
 
 /**
  * 轨道头 M/S 圆钮（36dp）：MochiIconButton 换芯，
- * M 选中红、S 选中黄（DAW 惯例）不变，未选玻璃底。
+ * M 选中红、S 选中黄（DAW 惯例）不变，未选实色底。
+ * 36dp 是热区例外：轨道头行高须与音符泳道逐行对齐，
+ * 扩到 44 会挤掉音量/声像滑杆行（见交付报告保留项）。
  */
 @Composable
 private fun Ui2MsButton(
@@ -278,7 +296,7 @@ private fun Ui2MsButton(
     val style = if (selected) {
         MochiButtonStyle.Filled
     } else {
-        MochiButtonStyle.Glass
+        MochiButtonStyle.Tonal
     }
     MochiIconButton(
         onClick = onClick,
@@ -290,11 +308,7 @@ private fun Ui2MsButton(
         colors = MochiButtonDefaults.colors(style).copy(
             container = if (selected) selectedBg else Ui2.CardFillSoft,
             content = if (selected) selectedFg else Win.TextDim,
-            outline = if (selected) {
-                Color.Transparent
-            } else {
-                Ui2.Highlight
-            },
+            outline = Color.Transparent,
         ),
         size = 36.dp,
     ) {
@@ -417,7 +431,7 @@ private fun Ui2TrackHeader(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(10.dp).clip(CircleShape)
+                Modifier.size(10.dp).clip(Ui2CapsuleShape)
                     .background(color.copy(alpha = if (active) 1f else 0.35f)),
             )
             Spacer(Modifier.width(8.dp))
@@ -859,8 +873,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                 // clip+background+border），内边距原样。
                 MochiSurface(
                     modifier = Modifier.fillMaxWidth()
-                        .border(0.5.dp, Ui2.Highlight, Ui2.SmallRadius),
-                    shape = Ui2.SmallRadius,
+                    shape = Ui2InnerShape,
                     color = Ui2.CardFillSoft,
                     contentColor = Win.TextMain,
                 ) {
@@ -999,14 +1012,13 @@ private fun DawFrame(
     val density = LocalDensity.current
     val barTextPx = with(density) { 11.sp.toPx() }
     val timeTextPx = with(density) { 9.sp.toPx() }
-    val frameShape = RoundedCornerShape(14.dp)
+    val frameShape = MochiRoundedRectangle(14.dp)
 
     // DAW 框架外框：MochiSurface 换芯（原自绘 clip+
     // background+border）；内层 BoxWithConstraints 尺寸
     // 口径不变，画布/标尺/轨道头原样。
     MochiSurface(
         modifier = modifier
-            .border(0.5.dp, Ui2.Highlight, frameShape),
         shape = frameShape,
         color = Ui2.CardFill,
         contentColor = Win.TextMain,
@@ -1733,12 +1745,12 @@ internal fun Ui2ScorePanel(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (ch in parsed.channels) {
                     val sel = channel == ch.channel
-                    // 通道卡：Mochi 玻璃按钮换芯（圆角 16 与内层档同），
-                    // 选中黑白反色不变；两行文案左对齐占满按钮宽
+                    // 通道卡：Mochi 实色按钮换芯（圆角 16 与内层档同），
+                    // 选中走 MochiDefaults 同源；两行文案左对齐占满宽
                     val chanStyle = if (sel) {
-                        MochiButtonStyle.ProminentGlass
+                        MochiButtonStyle.Filled
                     } else {
-                        MochiButtonStyle.Glass
+                        MochiButtonStyle.Tonal
                     }
                     MochiButton(
                         onClick = { channel = ch.channel },
@@ -1752,21 +1764,17 @@ internal fun Ui2ScorePanel(
                             },
                         style = chanStyle,
                         colors = MochiButtonDefaults.colors(chanStyle).copy(
-                            container = when {
-                                sel && Win.isDark -> Color.White
-                                sel -> Color(0xFF101418)
-                                else -> Ui2.CardFillSoft
+                            container = if (sel) {
+                                MochiDefaults.selectedIndicator()
+                            } else {
+                                Ui2.CardFillSoft
                             },
                             content = if (sel) {
-                                Win.OnAccent
+                                MochiDefaults.selectedContent(false)
                             } else {
                                 Win.TextMain
                             },
-                            outline = if (sel) {
-                                Color.Transparent
-                            } else {
-                                Ui2.Highlight
-                            },
+                            outline = Color.Transparent,
                         ),
                         cornerRadius = 16.dp,
                         contentPadding = PaddingValues(
@@ -1778,7 +1786,7 @@ internal fun Ui2ScorePanel(
                             Text(
                                 "通道 ${ch.channel + 1}",
                                 color = if (sel) {
-                                    Win.OnAccent
+                                    MochiDefaults.selectedContent(false)
                                 } else {
                                     Win.TextMain
                                 },
@@ -1789,7 +1797,7 @@ internal fun Ui2ScorePanel(
                             Text(
                                 ui2InstrumentName(ch),
                                 color = if (sel) {
-                                    Win.OnAccent.copy(alpha = 0.75f)
+                                    MochiDefaults.selectedContent(false).copy(alpha = 0.75f)
                                 } else {
                                     Win.TextDim
                                 },
@@ -1822,8 +1830,7 @@ internal fun Ui2ScorePanel(
         // border）；点按跳转手势留在内层 Box，画布原样。
         MochiSurface(
             modifier = mod
-                .border(0.5.dp, Ui2.Highlight, Ui2.CardRadius),
-            shape = Ui2.CardRadius,
+            shape = Ui2CardShape,
             color = if (Win.isDark) {
                 Color(0xFF101820).copy(alpha = 0.96f)
             } else {
