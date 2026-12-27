@@ -193,7 +193,14 @@ struct UI2SettingsSheet: View {
                     if let statusText {
                         Text(statusText)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(DesignTokens.success)
+                            // 错误文案不恒绿装成功（夜审 P2）
+                            .foregroundStyle(
+                                statusText.contains("失败")
+                                || statusText.contains("不能为空")
+                                || statusText.contains("未接线")
+                                || statusText.contains("错误")
+                                ? DesignTokens.danger
+                                : DesignTokens.success)
                     }
                     if isLandscape {
                         // 横屏双列分组：手动分列（网格按行

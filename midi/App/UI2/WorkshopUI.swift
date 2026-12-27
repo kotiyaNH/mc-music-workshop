@@ -938,7 +938,9 @@ struct UI2WorkshopView: View {
             topRoundButton(
                 "info.circle",
                 label: "当前步骤说明") {
-                helpStep = expanded
+                // 全折叠时 expanded=nil：打开 01 说明，
+                // 不做死按钮（夜审 P2）
+                helpStep = expanded ?? .song
             }
             Spacer(minLength: 0)
                 .allowsHitTesting(false)
@@ -1003,6 +1005,19 @@ struct UI2WorkshopView: View {
             session.setStatus(
                 "正在生成，生成完会自动弹分享面板。",
                 .info)
+            return
+        }
+        // 方式隔离：顶栏分享只生成单首函数行为包
+        // .mcpack，非函数行为包/存档音乐方式下不冒充
+        // 当前方式产物，明说并指路（夜审 P1）
+        if method != .functionPack
+            && method != .archiveMusic {
+            session.setStatus(
+                "顶栏分享只分享单首函数行为包 .mcpack，"
+                    + "不是当前「\(method.title)」的产物。"
+                    + "要分享当前方式结果，先在方式条切到"
+                    + "「函数行为包」，或用流水线里的主按钮生成。",
+                .warning)
             return
         }
         if exportSource == .saveMusic {
@@ -1412,7 +1427,7 @@ struct UI2WorkshopView: View {
         case .estimating:
             return "\(name)估算中…"
         case .noNotes:
-            return "\(name)没有可注入的音，检查 03 声部静音。"
+            return "\(name)没有可生成的音，检查 03 声部静音。"
         case .ready:
             return "\(name)已就绪，点主按钮生成。"
         }
@@ -1465,7 +1480,7 @@ struct UI2WorkshopView: View {
                 stepRaw = UI2WorkshopStep.voices.rawValue
             }
             session.setStatus(
-                "没有可注入的音：检查声部静音是否全关了。",
+                "没有可生成的音：检查声部静音是否全关了。",
                 .warning)
         case .ready:
             break
@@ -2173,7 +2188,7 @@ struct UI2WorkshopView: View {
                                 .foregroundStyle(Color(hex: 0x2D2520))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(DesignTokens.duetOrange.opacity(isOpen ? 1 : 0.72),
+                                .background(DesignTokens.duetOrange,
                                             in: Capsule())
                             Text(step.title)
                                 .font(DesignTokens.serifTitleFont(18))
@@ -2506,7 +2521,7 @@ struct UI2WorkshopView: View {
             } else if library.tracks.isEmpty {
                 Text(library.isLoading
                      ? "正在加载曲库…"
-                     : "曲库是空的。用左下角 + 导入 MIDI 后回来选曲。")
+                     : "曲库是空的。用左下角 … 导入 MIDI 后回来选曲。")
                     .font(.system(size: 13))
                     .foregroundStyle(onCard(0.75))
             } else {

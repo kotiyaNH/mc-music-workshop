@@ -889,7 +889,8 @@ grep -q "scenePhase != .active" midi/App/DesignSystem/DuetLines.swift || bad "iO
 ! grep -q "ellipseIn\|Circle()" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条圆点回归"
 # 堆叠展开额外间距+编号橙保留
 grep -q "step == expanded ? 16 : 0" midi/App/UI2/WorkshopUI.swift || bad "iOS展开卡缺额外底距(压下一卡)"
-grep -q "duetOrange.opacity" midi/App/UI2/WorkshopUI.swift || bad "iOS编号橙点缀丢失"
+# 编号徽章橙底恒不透明（折叠0.72压深卡对比约3.1:1不达AA，夜审修）
+grep -q "background(DesignTokens.duetOrange," midi/App/UI2/WorkshopUI.swift || bad "iOS编号橙徽章丢失/回半透明"
 # 底栏单避让：工坊禁 dockClearance safeAreaInset，根 safeAreaInset 保留
 ! grep -q "frame(height: DesignTokens.dockClearance)" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊双重底栏避让回归"
 ! grep -q "frame(height: UI2Landscape.dockClearance)" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊横屏双重底栏避让回归"

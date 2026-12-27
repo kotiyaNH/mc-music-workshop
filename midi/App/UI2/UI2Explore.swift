@@ -1415,7 +1415,7 @@ extension UI2ExploreView {
                               ? "waveform" : "play.fill")
                             .symbolEffect(
                                 .variableColor.iterative,
-                                isActive: engine.isPlaying)
+                                isActive: engine.isPlaying && !reduceMotion)
                             .contentTransition(
                                 .symbolEffect(.replace))
                             .font(.system(size: 13,
@@ -1889,7 +1889,7 @@ extension UI2ExploreView {
                               ? "waveform" : "play.fill")
                             .symbolEffect(
                                 .variableColor.iterative,
-                                isActive: engine.isPlaying)
+                                isActive: engine.isPlaying && !reduceMotion)
                             .contentTransition(
                                 .symbolEffect(.replace))
                             .font(.system(size: 15,
@@ -2742,7 +2742,7 @@ extension UI2ExploreView {
                 } else if engine.isPlaying {
                     Image(systemName: "waveform")
                         .symbolEffect(.variableColor.iterative,
-                                      isActive: true)
+                                      isActive: !reduceMotion)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(DesignTokens.ink)
                         .accessibilityLabel("正在播放")
