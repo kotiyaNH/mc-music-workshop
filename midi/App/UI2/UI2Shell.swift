@@ -13,7 +13,8 @@ import UIKit
 // 封面进度钮进系统 tabViewBottomAccessory。
 // 环境光两态都在：
 // 浅色强度降至 45%，
-// Backdrop 遮罩走 ambientVeil（深黑 60% / 浅白 55%）
+// Backdrop 遮罩走 ambientVeil（深黑 35% / 浅奶油 55%，
+// 有自定义壁纸换 wallpaperVeil 保底）
 // 保 ink 文字 ≥4.5:1；黑白单色模式环境光转灰阶。
 //
 // 集成契约（集成方负责）：
