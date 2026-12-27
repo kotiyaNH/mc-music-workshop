@@ -293,6 +293,10 @@ struct UI2Dock: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     @ObservedObject private var desktop = DesktopStore.shared
+    /// 导入三点确认弹窗状态（27.8.16 回归补回：
+    /// Dock 回归时引用了附件条时代的弹窗状态，
+    /// 声明须随 Dock 一起回来，否则编译未定义）。
+    @State private var showImportDialog = false
 
     /// 横屏紧凑：Dock 整体缩小并限宽居中，
     /// 390pt 高里不挤内容、不遮末行。
