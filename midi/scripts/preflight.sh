@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.16}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-114}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-80}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.17}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-115}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-81}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -569,7 +569,7 @@ SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' 
 [ "$SHADOW_N" -le 4 ] || bad ".shadow $SHADOW_N 处超浮层白名单上限4"
 grep -q "mochiEnableEdgeToEdge()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 mochiEnableEdgeToEdge 丢失"
 grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 ProvideMochiOverscroll 丢失"
-grep -rq "selectedIndicator()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中同源丢失"
+grep -rq "0xFF66666B" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中浅灰同源丢失(27.8.17)"
 # 命名参数缺逗号门（#98 Ui2CoverPicker shape 未解析：modifier 链后漏逗号，
 # 编译器把 shape= 当未解析引用；同批共 9 处。扫 modifier 链/命名参数后
 # 直接跟 shape/color/contentColor/enabled 等命名参数且上一行无逗号）

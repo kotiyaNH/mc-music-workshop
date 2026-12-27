@@ -308,7 +308,7 @@ struct UI2Dock: View {
             DesignTokens.dockCapsuleHeight,
             landscape: isLandscape)
     }
-    private var iconSize: CGFloat { isLandscape ? 19 : 22 }
+    private var iconSize: CGFloat { isLandscape ? 17 : 20 }
 
     /// 模块隐藏消费：被隐藏的 tab 不进 Dock；
     /// 走带（transport）隐藏时右封面钮一并移除，
@@ -347,7 +347,10 @@ struct UI2Dock: View {
         }
         .frame(maxWidth: isLandscape ? 560 : .infinity)
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.bottom, DesignTokens.dockBottomPadding(
+        // iPhone 17 贴底边恢复：safeAreaInset 内坐标
+        // 须用物理口径（距物理底16），旧 dockBottomPadding
+        // 在安全区内再加34致 Dock 悬空靠上。
+        .padding(.bottom, DesignTokens.physicalBottomPadding(
             landscape: isLandscape))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,

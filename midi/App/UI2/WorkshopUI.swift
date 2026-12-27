@@ -764,10 +764,10 @@ struct UI2WorkshopView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(DesignTokens.ink)
                 .frame(width: DesignTokens.scaled(
-                           DesignTokens.roundButtonSize,
+                           DesignTokens.barHeight,
                            landscape: isCompactHeight),
                        height: DesignTokens.scaled(
-                           DesignTokens.roundButtonSize,
+                           DesignTokens.barHeight,
                            landscape: isCompactHeight))
                 .liquidGlassSurface(in: Circle(),
                                     interactive: false,

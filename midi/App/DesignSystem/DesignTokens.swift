@@ -32,13 +32,13 @@ enum DesignTokens {
                        blue: 24 / 255, alpha: 1))
     /// 次级文字：深白 62% / 浅黑 60%（≥4.5:1）
     static let inkSecondary = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.62),
+        dark: UIColor.white.withAlphaComponent(0.72),
         light: UIColor.black.withAlphaComponent(0.60))
     /// 弱文字：深白 52%（黑底 5.66:1）/ 浅黑 56%
     /// （浅底 4.81:1）。旧 45%/48% 只有 4.41/3.64，
     /// 小字与图标不达 4.5:1，故上调（仍弱于次级）。
     static let inkTertiary = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.52),
+        dark: UIColor.white.withAlphaComponent(0.64),
         light: UIColor.black.withAlphaComponent(0.56))
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
@@ -98,8 +98,25 @@ enum DesignTokens {
     /// 轮廓、浅白 55% 保悬浮感；不全实底，内容
     /// 仍模糊透出。禁 clear 玻璃（不自适应明暗）。
     static let barGlassTint = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.10),
-        light: UIColor.white.withAlphaComponent(0.55))
+        dark: UIColor(red: 28 / 255, green: 28 / 255,
+                      blue: 30 / 255, alpha: 0.88),
+        light: UIColor.white.withAlphaComponent(0.72))
+    /// 顶/底栏选中块（27.8.17 回旧图）：深浅灰
+    /// #66666B + 白字，非纯白刺眼；浅 #D9D9DE+黑字。
+    /// 与 primaryFill（主操作键）分开，顶底同源。
+    static let barSelectedFill = adaptive(
+        dark: UIColor(red: 102 / 255, green: 102 / 255,
+                      blue: 107 / 255, alpha: 1),
+        light: UIColor(red: 217 / 255, green: 217 / 255,
+                       blue: 222 / 255, alpha: 1))
+    static let barSelectedInk = adaptive(
+        dark: .white, light: .black)
+    /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
+    /// 从栏下过时标题不与分段叠读（不吃触摸）。
+    static let topBarScrim = adaptive(
+        dark: UIColor.black.withAlphaComponent(0.82),
+        light: UIColor(red: 242 / 255, green: 243 / 255,
+                       blue: 245 / 255, alpha: 0.82))
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
         dark: UIColor.white.withAlphaComponent(0.20),
@@ -137,6 +154,10 @@ enum DesignTokens {
     static let capsulePrimaryHeight: CGFloat = 56
     static let capsuleSecondaryHeight: CGFloat = 44
     static let roundButtonSize: CGFloat = 48
+    /// 顶/底栏同档（27.8.17 iPhone17标尺402pt）：
+    /// 胶囊高=圆钮径=56，图标20，段字17，横×0.85。
+    static let barHeight: CGFloat = 56
+    static let barIconSize: CGFloat = 20
     static let landscapeScale: CGFloat = 0.85
     static func scaled(_ value: CGFloat,
                        landscape: Bool) -> CGFloat {

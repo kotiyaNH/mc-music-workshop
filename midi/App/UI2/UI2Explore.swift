@@ -136,7 +136,7 @@ struct UI2ExploreView: View {
     }
     private var chromeButtonSize: CGFloat {
         DesignTokens.scaled(
-            DesignTokens.roundButtonSize,
+            DesignTokens.barHeight,
             landscape: isLandscape)
     }
     @ObservedObject private var themeStore = UI2ThemeStore.shared
@@ -422,6 +422,11 @@ struct UI2ExploreView: View {
         // safeAreaBar、不挂入场 offset：栏首帧即在
         // 终位，层序 zIndex 写死压内容与色雾之上。
         .overlay(alignment: .top) {
+            GradientBlurScrim(edge: .top, height: 148,
+                              strength: 0.92)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        .overlay(alignment: .top) {
             topBar
                 .padding(.horizontal, DesignTokens.margin)
                 .padding(.top, DesignTokens.topBarInset)
@@ -552,7 +557,7 @@ extension UI2ExploreView {
                 systemImage: chromeHidden
                     ? "chevron.down" : "chevron.up",
                 diameter: chromeButtonSize,
-                iconSize: isLandscape ? 15 : 17)
+                iconSize: isLandscape ? 17 : 20)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(
@@ -611,7 +616,7 @@ extension UI2ExploreView {
             GlassCircleLabel(
                 systemImage: "line.3.horizontal",
                 diameter: chromeButtonSize,
-                iconSize: isLandscape ? 15 : 17)
+                iconSize: isLandscape ? 17 : 20)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(

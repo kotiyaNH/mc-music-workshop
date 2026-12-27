@@ -122,10 +122,11 @@ internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
         text = text,
         style = MochiButtonStyle.Filled,
         guardMs = 500L,
-        minHeight = 56.dp,
+        minHeight = 48.dp,
         horizontalPadding = 16.dp,
         fontSize = 14.sp,
         fontWeight = FontWeight.Bold,
+        textColor = Win.OnAccent,
         onClick = onClick,
     )
 }
@@ -137,9 +138,9 @@ internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
         text = text,
         style = MochiButtonStyle.Tonal,
         guardMs = 350L,
-        minHeight = 44.dp,
+        minHeight = 48.dp,
         horizontalPadding = 16.dp,
-        fontSize = 13.sp,
+        fontSize = 14.sp,
         fontWeight = FontWeight.SemiBold,
         textColor = Win.TextMain,
         onClick = onClick,
@@ -179,7 +180,7 @@ internal fun MochiFilterSegmented(
         items = persistentListOf(*labels.toTypedArray()),
         behavior = MochiSegmentedDefaults.behavior(
             height = 48.dp,
-            segmentPadding = 16.dp,
+            segmentPadding = 10.dp,
         ),
     )
 }

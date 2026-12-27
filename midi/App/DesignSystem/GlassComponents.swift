@@ -270,12 +270,14 @@ struct GradientBlurScrim: View {
         // 画布色多停靠点渐变把内容化开，浓度补足。
         LinearGradient(
             stops: [
+                // 27.8.17 防压字：栏体区(0~0.45)近实，
+                // 滚动标题从浮栏下过不再叠读
                 .init(color: DesignTokens.canvas
-                    .opacity(0.78 * strength), location: 0),
+                    .opacity(0.96 * strength), location: 0),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.42 * strength), location: 0.36),
+                    .opacity(0.88 * strength), location: 0.45),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.12 * strength), location: 0.66),
+                    .opacity(0.35 * strength), location: 0.75),
                 .init(color: .clear, location: 1),
             ],
             startPoint: start, endPoint: end)
@@ -1272,9 +1274,9 @@ struct FloatingTopCircleLabel: View {
         NativeCircleLabel(
             systemImage: systemImage,
             diameter: DesignTokens.scaled(
-                DesignTokens.roundButtonSize,
+                DesignTokens.barHeight,
                 landscape: landscape),
-            iconSize: landscape ? 15 : 17,
+            iconSize: landscape ? 17 : 20,
             filled: filled)
     }
 }
@@ -1433,7 +1435,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
     /// 单段宽；nil = 等分撑满（底栏图标段）
     var segmentWidth: CGFloat? = nil
     var fontSize: CGFloat = 17
-    var iconSize: CGFloat = 22
+    var iconSize: CGFloat = 20
     var onReselect: (() -> Void)? = nil
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)
@@ -1481,7 +1483,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
                 }
             }
             .foregroundStyle(selected
-                ? DesignTokens.primaryInk
+                ? DesignTokens.barSelectedInk
                 : DesignTokens.ink)
             .frame(width: segmentWidth,
                    height: height - 8)
@@ -1490,7 +1492,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
             .background {
                 if selected {
                     Capsule()
-                        .fill(DesignTokens.primaryFill)
+                        .fill(DesignTokens.barSelectedFill)
                         .overlay(Capsule().stroke(
                             LinearGradient(
                                 colors: [
@@ -1526,7 +1528,7 @@ struct GlassCircleLabel: View {
     var body: some View {
         ZStack {
             if filled {
-                Circle().fill(DesignTokens.primaryFill)
+                Circle().fill(DesignTokens.barSelectedFill)
                     .allowsHitTesting(false)
             } else {
                 GlassPlatter(shape: Circle())
@@ -1535,7 +1537,7 @@ struct GlassCircleLabel: View {
                 .font(.system(size: iconSize,
                               weight: .semibold))
                 .foregroundStyle(filled
-                    ? DesignTokens.primaryInk
+                    ? DesignTokens.barSelectedInk
                     : DesignTokens.ink)
                 .allowsHitTesting(false)
         }

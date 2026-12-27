@@ -324,8 +324,8 @@ fun ShellDock(
     }
     // 选中同源（Mochi 规范）：选中底块/前景全走库默认，
     // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
-    val selectedBg = MochiDefaults.selectedIndicator()
-    val selectedFg = MochiDefaults.selectedContent(glass = true)
+    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedFg = Color.White
     Row(
         modifier
             .padding(bottom = ShellTokens.DockBottomMargin)
@@ -591,8 +591,8 @@ private fun DockIcon(
     var menuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     // 选中同源：聚焦底块/前景走库默认（同开始钮）
-    val selectedBg = MochiDefaults.selectedIndicator()
-    val selectedFg = MochiDefaults.selectedContent(glass = true)
+    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedFg = Color.White
     fun menuAction(action: () -> Unit) {
         menuOpen = false
         // 菜单项都是窗口状态改变（开/关/最小化等），震一次
@@ -821,8 +821,8 @@ fun StartMenu(
     }
     val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
     // 选中同源：电源展开态与 Dock 选中同一套库默认色
-    val selectedBg = MochiDefaults.selectedIndicator()
-    val selectedFg = MochiDefaults.selectedContent(glass = true)
+    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedFg = Color.White
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {

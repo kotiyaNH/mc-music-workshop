@@ -3,6 +3,14 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.17 选中浅灰+顶底同档+iPhone17适配恢复（build115/vc81，本地未推送）
+- 选中块纯白根因：顶底栏借用 primaryFill（深白/浅黑主操作键）。新增 barSelectedFill 深#66666B白字/浅#D9D9DE黑字（旧图采样约#625E64），barGlassTint 改深#1C1C1E@88%不灰透，顶底同源；安卓 Dock 三处选中同步#66666B白字。只改颜色令牌不改结构触摸。
+- iPhone17适配审计：原适配=402pt标尺/灵动岛安全区避让/底栏匹配屏幕底边/液态玻璃。被删：27.8.16 safeAreaInset承载后 Dock 仍用 dockBottomPadding 在安全区内再加34致悬空（改 physicalBottomPadding 距物理底16恢复）；27.8.15原生化删玻璃底衬致栏体灰透（本批 tint 恢复）；曲库页顶栏无防压字背衬（补 GradientBlurScrim），工坊等页 scrim 栏区浓度0.35致05模拟器标题压流水线分段（stops 栏区提至0.88-0.96）。灵动岛/安全区/高刷：仓内无 ActivityKit/CADisable 记录，deploymentTarget iOS26+UILaunchScreen 在，未被删。
+- 尺寸同档：barHeight56=胶囊高=圆钮径，图标20，段字17（顶圆48→56、底图标22→20、顶图标17→20），横屏×0.85。
+- 红绿灯审计：全部窗口经 Win2Frame 统一三灯(关/最小化/最大化)，无半截窗口；符号原仅hover显、触屏永不显，改常显。
+- 追加批：安卓曲库窗手机<600dp显示铺满、按钮全48高14字同档、浅蓝主钮深字(9.6:1，白字1.5:1不合格)、筛选分段内边距10不裁、次级/弱字提至72%/64%；动画规格入场380/最小化430/关闭240/几何320/选中280弹簧/按压缩放(elegantMotion默认开)，菜单DropdownMenu为系统Popup不被窗口clip切。
+- 自查10轮：1旧图采样对照 2纯白引用清零(栏) 3安卓同步 4版本27.8.17/115/vc81 5顶栏scrim全页扫 6 Dock物理底距 7尺寸grep 8预览标注读回 9 preflight 10 diff压仓不入。未验双端编译真机。
+
 ## 2026-12-27 · v27.8.16 iOS #184 showImportDialog 未定义修复（版本不变）
 - #184 失败 UI2Shell.swift:362 cannot find showImportDialog。根因：27.8.16 回归 Dock 时导入三点 confirmationDialog（三导入+取消）带回了，但弹窗状态声明留在 27.8.15 附件条结构里没随 Dock 回来。修：UI2Dock 补 `@State private var showImportDialog = false`，三导入项不变。
 - 全仓扫同类：27.8.16 改动三 Swift 文件大写符号定义核对（余下全系统类型）、$绑定声明核对（showImportDialog/tab/showStudio/selection/coverTarget/showFeatures 均有声明），无第二处未定义。preflight quick 过。压仓 workflow 不入。未验：Groundbox 重跑。

@@ -119,7 +119,7 @@ fun Win2Frame(
     } else {
         0f
     }
-    val rect = if (state.maximized) {
+    val rect = if (state.maximized || desktopWidthDp in 1f..599f) { // 手机单窗铺满
         if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
             // 最大化边距与页面边距同口径 20（抓取环仍 14，
             // 在玻璃外不占内容）；底边贴 Dock 安全线。
@@ -557,21 +557,21 @@ private fun TrafficLights(
             description = "关闭 ${kind.title}",
             color = Color(0xFFFF5F57),
             symbol = "×",
-            showSymbol = hovered,
+            showSymbol = true,
             onClick = onClose,
         )
         TrafficLight(
             description = "最小化 ${kind.title}",
             color = Color(0xFFFEBC2E),
             symbol = "−",
-            showSymbol = hovered,
+            showSymbol = true,
             onClick = onMinimize,
         )
         TrafficLight(
             description = if (maximized) "还原 ${kind.title}" else "最大化 ${kind.title}",
             color = Color(0xFF28C840),
             symbol = if (maximized) "−" else "+",
-            showSymbol = hovered,
+            showSymbol = true,
             onClick = onMaximize,
         )
     }
