@@ -907,6 +907,14 @@ grep -q "多线条只在开屏引导点缀" README.md || bad "README缺多线条
 grep -q "平板多窗口、手机单页" README.md || bad "README缺平板多窗口手机单页文案"
 echo "iOS去线/单路径/堆叠/单避让/Lazy/链接导入门通过"
 
+say "6v. 安卓构建503根治门 (wrapper jar/tsf.h入库免下载)"
+[ -s midi/android/gradle/wrapper/gradle-wrapper.jar ] || bad "gradle-wrapper.jar未入库(503回归)"
+[ -s midi/android/app/src/main/cpp/tsf.h ] || bad "tsf.h未入库(503回归)"
+echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  midi/android/app/src/main/cpp/tsf.h" | sha256sum -c - >/dev/null 2>&1 || bad "tsf.h哈希不符(须固定commit原文件,补丁只在CI打)"
+grep -q 'if \[ ! -s gradle/wrapper/gradle-wrapper.jar \]' .github/workflows/midi-android.yml || bad "workflow wrapper未改已有跳过"
+grep -q 'if \[ ! -s app/src/main/cpp/tsf.h \]' .github/workflows/midi-android.yml || bad "workflow tsf.h未改已有跳过"
+echo "安卓503根治门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

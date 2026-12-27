@@ -23,7 +23,10 @@ jobs:
     - name: Restore Gradle wrapper
       run: |
         chmod +x ./gradlew
-        curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
+        # wrapper jar 已入库（上游 raw 连续 503 根治）：有文件不下载，缺失才重试拉
+        if [ ! -s gradle/wrapper/gradle-wrapper.jar ]; then
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.6.0/gradle/wrapper/gradle-wrapper.jar
+        fi
     - name: Cache bundled soundfont
       uses: actions/cache@v4
       with:
@@ -33,7 +36,10 @@ jobs:
       run: bash ../scripts/fetch_soundfonts.sh app/src/main/assets
     - name: Fetch TinySoundFont header
       run: |
-        curl -L --fail -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
+        # tsf.h 已入库（固定 commit 原文件）：有文件不下载，缺失才重试拉
+        if [ ! -s app/src/main/cpp/tsf.h ]; then
+          curl -L --fail --retry 5 --retry-delay 5 --retry-all-errors -o app/src/main/cpp/tsf.h https://raw.githubusercontent.com/schellingb/TinySoundFont/a3621a19c6504885cd9583e6e26c35bc954fc8ec/tsf.h
+        fi
         echo "70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197  app/src/main/cpp/tsf.h" | sha256sum -c -
     - name: Patch TinySoundFont for mmap zero-copy samples
       run: |

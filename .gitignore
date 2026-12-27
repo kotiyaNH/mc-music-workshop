@@ -16,7 +16,6 @@ midi/android/app/build/
 midi/android/app/src/main/assets/FluidR3Mono_GM.sf2
 midi/android/app/src/main/assets/TimGM6mb.sf2
 midi/android/app/src/main/assets/GeneralUser-GS.sf2
-midi/android/app/src/main/cpp/tsf.h
 *.apk
 *.aab
 *.jks

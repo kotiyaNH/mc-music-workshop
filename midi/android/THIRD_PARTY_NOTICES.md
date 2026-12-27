@@ -15,10 +15,11 @@
 
 - 作者：Bernhard Schelling（基于 Steve Folta 的 SFZero）
 - 版本：v0.9，单头文件 `tsf.h`
-- 来源：`schellingb/TinySoundFont`，构建时按固定 commit
-  `a3621a19c6504885cd9583e6e26c35bc954fc8ec` 下载并校验 SHA-256
+- 来源：`schellingb/TinySoundFont` 固定 commit
+  `a3621a19c6504885cd9583e6e26c35bc954fc8ec` 原文件已入库
+  `app/src/main/cpp/tsf.h`（上游 raw 连续 503 根治），SHA-256
   `70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197`，
-  不把第三方源码提交进仓库。
+  CI 校验后打 mmap 补丁，仓库内保持原文件。
 - 许可证：MIT，全文如下。
 
 ```
