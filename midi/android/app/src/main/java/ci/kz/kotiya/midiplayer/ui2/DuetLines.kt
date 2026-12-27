@@ -90,11 +90,14 @@ internal fun DuetMultiLines(
     }
     LaunchedEffect(resumed, reduceMotion) {
         if (!resumed || reduceMotion) return@LaunchedEffect
-        // 原口径 360 单位 / 180s = 2 单位每秒；逐帧累加
-        // 实际帧间隔，非 RESUMED 时循环整体取消、time 冻结。
+        // 原口径 360 单位 / 180s = 2 单位每秒；累加实际
+        // 帧间隔，非 RESUMED 时循环整体取消、time 冻结。
+        // 封顶约 30fps 与 iOS 同口径：120Hz 屏不逐帧重绘
+        // 四条路径，开屏线条慢游荡 30fps 足够顺。
         var lastMs = withFrameMillis { it }
         while (true) {
             val frameMs = withFrameMillis { it }
+            if (frameMs - lastMs < 33L) continue
             val dtSec = (frameMs - lastMs).coerceIn(0L, 100L) / 1000f
             lastMs = frameMs
             timeState.floatValue += dtSec * 2f

@@ -1785,8 +1785,8 @@ extension UI2ExploreView {
 extension UI2ExploreView {
     /// 双列卡尺寸：按可用宽算列数与卡宽并显式定宽，
     /// 防封面 scaledToFill 把 LazyVGrid 单元格撑爆
-    /// 贴边重叠（真机截图实证）。手机 2 列、宽屏增列，
-    /// 卡宽封顶 210 不再过大。
+    /// 贴边重叠（真机截图实证）。手机 2 列、宽屏按
+    /// 可用宽增列填满，卡宽封顶 240 不再过大。
     private func gridLayout(width: CGFloat)
         -> (columns: [GridItem], cardWidth: CGFloat) {
         let spacing: CGFloat = DesignTokens.gap
@@ -1795,13 +1795,16 @@ extension UI2ExploreView {
         // margin 改 24 后卡宽算大贴边，禁复发）
         let available = max(
             width - DesignTokens.margin * 2, 200)
-        // 横屏宽裕：增列 + 卡宽封顶更小，一行完整
-        // 露出且第二行露头，不再一张卡占满屏高
-        let count = isLandscape
-            ? (available >= 620 ? 4 : 3)
-            : (available >= 980 ? 4
-               : (available >= 640 ? 3 : 2))
-        let cardWidth = min(isLandscape ? 180 : 210,
+        // 列数按可用宽反推，不再封顶 4 列：旧口径
+        // iPad 最大化窗可用约 1114 只排 4×210，两侧
+        // 空约 226；iPad 竖屏 786 排 3×210 空约 124。
+        // 目标卡宽横屏 180/其余 210，卡宽封顶
+        // 180/240 填满行宽；手机竖屏仍 2 列同宽，
+        // iPhone 横屏仍 4×180，数值零变化。
+        let target: CGFloat = isLandscape ? 180 : 210
+        let count = min(6, max(2, Int(
+            (available + spacing) / (target + spacing))))
+        let cardWidth = min(isLandscape ? 180 : 240,
             (available - spacing * CGFloat(count - 1))
                 / CGFloat(count))
         let columns = Array(
