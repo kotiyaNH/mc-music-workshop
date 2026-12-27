@@ -408,12 +408,12 @@ struct PressScaleButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
             // 与全 App 同闸门：减弱动态/优雅动画关 = 瞬时，
             // 不再只停缩放却留弹簧动画在跑
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
-                .spring(response: 0.25, dampingFraction: 0.7)),
+                UI2Motion.pressCurve),
                 value: configuration.isPressed)
     }
 }

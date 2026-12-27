@@ -3,6 +3,12 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.21 黑滑块+液态动效（build119/vc85，本地未推送）
+- 选中灰改黑：barSelectedFill 深浅纯黑+白字21:1（旧#66666B真机嫌灰），内容区分段 liquidSelectionSlider 渐变改#2A2A2E→纯黑、选中字改白；安卓 Dock 三处选中同步纯黑，Ui2Theme 深#333/浅#DEDEE4选中同步纯黑白字（Mochi分段经primaryContainer/onPrimaryContainer同源受益）。
+- 动效无感根因：滑块 snappy0.28/0.25太利落、按压等比缩0.96太小。新增 UI2Motion.sliderCurve 弹簧response0.42阻尼0.68过冲滑动、pressCurve response0.24阻尼0.55；LiquidPressButtonStyle 按下横拉x1.04纵压y0.92液滴形变松开过冲弹回（顶/底栏+内容分段），全局 PressScale 0.96→0.92同pressCurve；安卓 Dock 按压0.92 tween110→0.88弹簧阻尼0.55过冲。减弱动态/优雅动画关仍瞬时闸门不变，命中帧不变（scaleEffect不改布局）。
+- 扫全App选中态：顶/底栏、内容分段、Features黑72%已黑、背包格白=已占用非选中保留、主操作primaryFill非选中保留；安卓Dock/主题/Mochi同源。
+- 自查10轮：1灰#66666B清零grep(仅注释) 2黑白对比21:1验算 3选中同源扫 4 slider/press曲线grep 5形变命中不变查 6安卓黑+弹簧同步 7版本27.8.21/119/vc85+preflight期望 8预览真实内容三帧读回 9 preflight quick 10 diff压仓不入。未验双端编译真机动效手感。
+
 ## 2026-12-27 · v27.8.20 胶囊透玻璃（build118/vc84，本地未推送）
 - 根因：左右圆钮 NativeCircleLabel 纯 glassEffect 无底色透明，顶/底胶囊 GlassPlatter 垫 barGlassTint 深#1C1C1E@88% 太不透（真机截图流水线/记录+底胶囊）。barGlassTint 改白6%/浅10%微光，与圆钮同透明同材质，内容透出折射；选中滑块 #66666B 实心保留可辨。
 - 扫全App胶囊：GlassSegmentedBar（曲库/搜索/工坊顶+底Dock）共用 GlassPlatter 一处改全透；GlassSegmented/liquidGlassSurface 胶囊本无底色已透；Features 选中黑72%/主钮实心为选中/操作非栏体保留。安卓 Dock GlassTint alpha 0.74→0.18 同步透，选中#66666B保留，升vc84。

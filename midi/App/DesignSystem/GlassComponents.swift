@@ -32,8 +32,36 @@ enum UI2Motion {
     /// 景深模态退出：阻尼更高，滑出不回弹过冲。
     static let modalDismissCurve = Animation.spring(
         response: 0.38, dampingFraction: 0.92)
+    /// 选中滑块液态滑动（27.8.21）：弹簧带过冲
+    /// 回弹，旧 snappy 0.28 太利落真机看不出动。
+    static let sliderCurve = Animation.spring(
+        response: 0.42, dampingFraction: 0.68)
+    /// 点按液态形变回弹：压扁后弹回带过冲。
+    static let pressCurve = Animation.spring(
+        response: 0.24, dampingFraction: 0.55)
     static func staggerDelay(_ index: Int) -> Double {
         Double(min(max(index, 0), 8)) * 0.05
+    }
+}
+
+/// 液态点按形变（27.8.21）：按下横拉纵压
+/// （x1.04/y0.92）像液滴受压，松开弹簧过冲
+/// 弹回；旧等比缩 0.96 真机看不出动效。
+/// 只变形不变命中（scaleEffect 不改布局帧）。
+struct LiquidPressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    func makeBody(configuration: Configuration)
+        -> some View {
+        let pressed = configuration.isPressed
+            && !reduceMotion
+        return configuration.label
+            .scaleEffect(x: pressed ? 1.04 : 1,
+                         y: pressed ? 0.92 : 1)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.pressCurve),
+                value: configuration.isPressed)
     }
 }
 
@@ -1162,7 +1190,10 @@ struct GlassSegmented<T: Hashable>: View {
                     // 让外层标题截断，不竖排两字
                     Text(option.title)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(DesignTokens.ink)
+                        .foregroundStyle(
+                            selection == option.value
+                            ? DesignTokens.barSelectedInk
+                            : DesignTokens.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .fixedSize(horizontal: true,
@@ -1182,7 +1213,7 @@ struct GlassSegmented<T: Hashable>: View {
                         // 视觉 38 高，命中扩到 44
                         .expandedTouchTarget(vertical: 3)
                 }
-                .buttonStyle(PressScaleButtonStyle())
+                .buttonStyle(LiquidPressButtonStyle())
                 .disabled(options.count < 2)
                 .accessibilityAddTraits(
                     selection == option.value
@@ -1193,7 +1224,7 @@ struct GlassSegmented<T: Hashable>: View {
         .liquidGlassSurface(in: Capsule(), interactive: true)
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
-                       .snappy(duration: 0.25)),
+                       UI2Motion.sliderCurve),
                    value: selection)
         }
     }
@@ -1216,7 +1247,7 @@ struct GlassSegmented<T: Hashable>: View {
 /// 只有小一号（真机搜索/工坊胶囊比圆钮矮一截，
 /// 一大一小）。改用曲库同款 GlassSegmentedBar：
 /// 胶囊高=圆钮径=barHeight 56（横×0.85），
-/// 段字17（横15），选中浅灰滑块同源。
+/// 段字17（横15），选中黑滑块同源。
 struct FloatingTopSegmented<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
@@ -1463,7 +1494,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
         .frame(height: height)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
-            .snappy(duration: 0.28)), value: selection)
+            UI2Motion.sliderCurve), value: selection)
     }
 
     private func segmentButton(_ option: Option)
@@ -1519,7 +1550,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
             }
             .contentShape(Capsule())
         }
-        .buttonStyle(PressScaleButtonStyle())
+        .buttonStyle(LiquidPressButtonStyle())
         .accessibilityLabel(option.label)
         .accessibilityAddTraits(
             selected ? .isSelected : [])

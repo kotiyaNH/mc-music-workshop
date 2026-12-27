@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -324,7 +325,7 @@ fun ShellDock(
     }
     // 选中同源（Mochi 规范）：选中底块/前景全走库默认，
     // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
-    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
     val selectedFg = Color.White
     Row(
         modifier
@@ -515,14 +516,18 @@ private fun DockNativeButton(
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    // 27.8.21 液态形变：压到 0.88 弹簧过冲弹回，
+    // 旧 tween110 缩 0.92 真机看不出动效
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = tween(110),
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.55f, stiffness = 400f),
         label = "dockPressScale",
     )
     val bg by animateColorAsState(
         targetValue = if (pressed) pressedContainer else container,
-        animationSpec = tween(110),
+        animationSpec = spring(
+            dampingRatio = 0.7f, stiffness = 400f),
         label = "dockPressBg",
     )
     Box(
@@ -591,7 +596,7 @@ private fun DockIcon(
     var menuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     // 选中同源：聚焦底块/前景走库默认（同开始钮）
-    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
     val selectedFg = Color.White
     fun menuAction(action: () -> Unit) {
         menuOpen = false
@@ -821,7 +826,7 @@ fun StartMenu(
     }
     val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
     // 选中同源：电源展开态与 Dock 选中同一套库默认色
-    val selectedBg = Color(0xFF66666B) // 27.8.17 同iOS旧图浅灰非纯白
+    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
     val selectedFg = Color.White
     val recentExports = exports.take(3)
 

@@ -85,31 +85,32 @@ enum DesignTokens {
     static let ambientVeil = adaptive(
         dark: UIColor.black.withAlphaComponent(0.35),
         light: UIColor.white.withAlphaComponent(0.55))
-    /// 选中滑块渐变两端
+    /// 选中滑块渐变两端（27.8.21 黑滑块）：
+    /// 顶 #2A2A2E 微光→底纯黑，液态反光不灰；
+    /// 深浅同黑，字走 barSelectedInk 白。
     static let selectionTop = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.46),
-        light: UIColor.black.withAlphaComponent(0.22))
+        dark: UIColor(red: 42 / 255, green: 42 / 255,
+                      blue: 46 / 255, alpha: 1),
+        light: UIColor(red: 42 / 255, green: 42 / 255,
+                       blue: 46 / 255, alpha: 1))
     static let selectionBottom = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.14),
-        light: UIColor.black.withAlphaComponent(0.06))
+        dark: .black, light: .black)
     /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
     /// 同透明同材质——圆钮是纯 glassEffect 无底色，
     /// 胶囊旧垫深#1C1C1E@88%太不透（真机截图）。
     /// 只留白6%/浅10%微光托轮廓，内容透出折射；
-    /// 选中滑块实心浅灰保留可辨。
+    /// 选中滑块纯黑保留可辨。
     static let barGlassTint = adaptive(
         dark: UIColor.white.withAlphaComponent(0.06),
         light: UIColor.white.withAlphaComponent(0.10))
-    /// 顶/底栏选中块（27.8.17 回旧图）：深浅灰
-    /// #66666B + 白字，非纯白刺眼；浅 #D9D9DE+黑字。
-    /// 与 primaryFill（主操作键）分开，顶底同源。
+    /// 顶/底栏选中块（27.8.21）：纯黑 + 白字
+    /// （对比 21:1），深浅同黑；旧灰 #66666B
+    /// 真机嫌灰。黑块靠 0.5 高光描边在黑底
+    /// 分界。与 primaryFill 分开，顶底同源。
     static let barSelectedFill = adaptive(
-        dark: UIColor(red: 102 / 255, green: 102 / 255,
-                      blue: 107 / 255, alpha: 1),
-        light: UIColor(red: 217 / 255, green: 217 / 255,
-                       blue: 222 / 255, alpha: 1))
+        dark: .black, light: .black)
     static let barSelectedInk = adaptive(
-        dark: .white, light: .black)
+        dark: .white, light: .white)
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
     static let topBarScrim = adaptive(
