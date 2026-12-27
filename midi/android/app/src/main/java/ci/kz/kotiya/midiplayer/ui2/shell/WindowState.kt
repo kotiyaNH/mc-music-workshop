@@ -20,9 +20,12 @@ enum class Win2Kind(val title: String, val minWidthDp: Float, val minHeightDp: F
     SEARCH("搜索与音色", 320f, 360f),
     CONTROL("中控台", 320f, 360f),
     TRANSPORT("走带", 340f, 320f),
-    PROJECT("音轨", 340f, 300f),
-    ROLL("钢琴卷帘", 360f, 300f),
-    MIXER("混音台", 340f, 300f),
+    // DAW 最小高按固定堆叠算：混音 300 时轨道区只剩约
+    // 12dp（标题+工具栏+主控条吃完），音轨/卷帘 300
+    // 不足一行 144dp 轨道；提到能放下框架的下限。
+    PROJECT("音轨", 340f, 380f),
+    ROLL("钢琴卷帘", 360f, 380f),
+    MIXER("混音台", 340f, 460f),
     SCORE("五线谱", 340f, 320f),
     LYRICS("歌词与和弦", 320f, 380f),
     EDITOR("MIDI 编辑器", 360f, 360f),
@@ -111,6 +114,7 @@ class Win2Manager(context: Context) {
     private var desktopWidthDp = 1280f
     private var desktopHeightDp = 800f
     private var hasDesktopSize = false
+    private var restoredLayout = false
 
     val windows = mutableStateMapOf<Win2Kind, Win2State>()
     var focused by mutableStateOf<Win2Kind?>(null)
@@ -126,36 +130,73 @@ class Win2Manager(context: Context) {
     /**
      * 桌面尺寸变化（旋转/分屏/折叠展开）：仍停留在旧档默认位置的
      * 窗口换到新档默认平铺位，用户手动拖过的窗口原样保留相对坐标。
-     * 首次上报只记录不迁移（恢复的布局朝向未知，不能误判）。
+     * 首次上报：管理器以写死 1280×800 初始化并已开曲库，竖屏
+     * 平板首启旧版把横屏默认位硬套到竖屏（宽被钳 320、高近
+     * 全屏贴左）。无存档时全部窗口必是默认位，直接迁移；
+     * 有存档时只迁移恰停在任一朝向默认位、且新朝向/档位
+     * 已变的窗口，用户拖过的原样保留。
      */
     fun updateDesktopSize(widthDp: Float, heightDp: Float) {
         if (widthDp <= 0f || heightDp <= 0f) return
-        if (hasDesktopSize && (
-                (widthDp >= heightDp) != (desktopWidthDp >= desktopHeightDp) ||
-                    widthTier(widthDp) != widthTier(desktopWidthDp)
-                )
-        ) {
-            val oldLandscape = desktopWidthDp >= desktopHeightDp
-            val newLandscape = widthDp >= heightDp
+        val newLandscape = widthDp >= heightDp
+        fun nearDefault(
+            rect: Win2Rect,
+            landscape: Boolean,
+            w: Float,
+            h: Float,
+            kind: Win2Kind,
+        ): Boolean {
+            val d = defaultRect(kind, landscape, w, h)
+            return listOf(
+                rect.x - d.x, rect.y - d.y,
+                rect.w - d.w, rect.h - d.h,
+            ).all { kotlin.math.abs(it) < 0.006f }
+        }
+        var migrated = false
+        if (!hasDesktopSize) {
             for ((kind, s) in windows.toMap()) {
                 if (s.maximized) continue
-                val oldDefault = defaultRect(
-                    kind, oldLandscape, desktopWidthDp, desktopHeightDp,
-                )
-                val nearDefault = listOf(
-                    s.rect.x - oldDefault.x, s.rect.y - oldDefault.y,
-                    s.rect.w - oldDefault.w, s.rect.h - oldDefault.h,
-                ).all { kotlin.math.abs(it) < 0.006f }
-                if (nearDefault) {
+                val atOldDefault = !restoredLayout ||
+                    nearDefault(s.rect, true, 1280f, 800f, kind) &&
+                    (!newLandscape ||
+                        widthTier(widthDp) != widthTier(1280f)) ||
+                    nearDefault(s.rect, false, 800f, 1100f, kind) &&
+                    (newLandscape ||
+                        widthTier(widthDp) != widthTier(800f))
+                if (atOldDefault) {
                     windows[kind] = s.copy(
-                        rect = defaultRect(kind, newLandscape, widthDp, heightDp),
+                        rect = defaultRect(
+                            kind, newLandscape, widthDp, heightDp,
+                        ),
                     )
+                    migrated = true
+                }
+            }
+        } else if (
+            newLandscape != (desktopWidthDp >= desktopHeightDp) ||
+            widthTier(widthDp) != widthTier(desktopWidthDp)
+        ) {
+            val oldLandscape = desktopWidthDp >= desktopHeightDp
+            for ((kind, s) in windows.toMap()) {
+                if (s.maximized) continue
+                if (nearDefault(
+                        s.rect, oldLandscape,
+                        desktopWidthDp, desktopHeightDp, kind,
+                    )
+                ) {
+                    windows[kind] = s.copy(
+                        rect = defaultRect(
+                            kind, newLandscape, widthDp, heightDp,
+                        ),
+                    )
+                    migrated = true
                 }
             }
         }
         desktopWidthDp = widthDp
         desktopHeightDp = heightDp
         hasDesktopSize = true
+        if (migrated) persist()
     }
 
     private fun widthTier(widthDp: Float): Int = when {
@@ -374,6 +415,7 @@ class Win2Manager(context: Context) {
             focused = windows.entries
                 .filter { it.value.open && !it.value.minimized }
                 .maxByOrNull { it.value.z }?.key
+            restoredLayout = true
         }.onFailure { windows.clear() }
     }
 

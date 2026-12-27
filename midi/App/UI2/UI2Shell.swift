@@ -631,17 +631,6 @@ struct UI2RootView: View {
         }
     }
 
-    /// 切 tab 震动诊断：命中切换即震。
-    private var tabBinding: Binding<UI2Tab> {
-        Binding(get: { tab }, set: { newTab in
-            if newTab != tab {
-                UIImpactFeedbackGenerator(style: .light)
-                    .impactOccurred()
-            }
-            tab = newTab
-        })
-    }
-
     var body: some View {
         GeometryReader { geo in
             // 形态按设备+短边判：iPhone 横屏仍手机，
