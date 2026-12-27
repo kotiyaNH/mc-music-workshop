@@ -404,7 +404,12 @@ private fun TrackRowIconButton(
                 },
                 indication = null,
                 role = Role.Button,
-            ) { onClick() },
+            ) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                stateDescription =
+                    if (selected) "已选中" else "未选中"
+            },
         contentAlignment = Alignment.Center,
     ) {
         MochiIconButton(

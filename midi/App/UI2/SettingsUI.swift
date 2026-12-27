@@ -1499,7 +1499,9 @@ struct UI2SettingsSheet: View {
                 }
                 ScrollView(.vertical, showsIndicators: false) {
                     Text(logText)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .scaledFont(size: 10.5,
+                                    design: .monospaced,
+                                    relativeTo: .caption)
                         .foregroundStyle(DesignTokens.ink.opacity(0.75))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)

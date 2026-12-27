@@ -212,7 +212,10 @@ internal fun MochiActionChip(text: String, onClick: () -> Unit) {
                 },
                 indication = null,
                 role = Role.Button,
-            ) { if (guard.tryAcquire()) onClick() },
+            ) { if (guard.tryAcquire()) onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = text
+            },
         contentAlignment = Alignment.Center,
     ) {
         MochiChip(
