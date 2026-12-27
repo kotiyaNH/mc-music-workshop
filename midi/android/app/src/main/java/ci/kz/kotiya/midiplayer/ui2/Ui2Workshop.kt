@@ -198,10 +198,128 @@ private data class Ui2Receipt(
     val location: String = "未记录",
     /** 进来/出去加密状态 + 是否实际加密/解密/跟随。 */
     val encryption: String = "未记录",
+    /** 生成形式键 + 参数指纹：参数改后完成卡标过期。 */
+    val kind: String = "",
+    val fingerprint: String = "",
 ) {
     fun recordDetail(): String =
         "形式：$form；位置：$location；加解密：$encryption"
 }
+
+/** 完成卡参数指纹：只含真正影响该形式产物的字段。
+ * side 是估算派生值不进指纹（布局/静音已在内，
+ * side 变化必有源头字段变化，防估算未刷新假过期）。 */
+private fun ui2ReceiptFingerprint(
+    kind: Ui2ExportKind,
+    songId: String,
+    options: ExportOptions,
+    customCommand: String?,
+    encryptionExplicit: Boolean,
+): String {
+    val parts = mutableListOf(
+        kind.name, songId, options.title,
+        options.syntax.name,
+        options.mutedChannels.sorted().joinToString(","),
+        options.soundOverrides.entries.sortedBy { it.key }
+            .joinToString(",") { "${it.key}:${it.value.name}" },
+        options.channelVolumes.entries.sortedBy { it.key }
+            .joinToString(",") { "${it.key}:${it.value}" },
+        options.transpose.toString(),
+        if (options.layerEnabled) {
+            options.layerSound.name
+        } else {
+            "-"
+        },
+    )
+    when (kind) {
+        Ui2ExportKind.FUNCTION_PACK -> parts += listOf(
+            customCommand.orEmpty(),
+            options.bucketLineCap.toString(),
+        )
+        Ui2ExportKind.INJECT_FUNCTION -> parts += listOf(
+            customCommand.orEmpty(),
+            options.bucketLineCap.toString(),
+            options.saveEncryption.name,
+            encryptionExplicit.toString(),
+            options.syntaxAutoDetect.toString(),
+        )
+        Ui2ExportKind.STRUCTURE -> parts += listOf(
+            options.structureName, options.layout.name,
+        )
+        Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.MCWORLD,
+        Ui2ExportKind.INJECT -> {
+            val preset = options.inventoryPreset
+            parts += listOf(
+                options.layout.name,
+                if (options.towerOriginCustom) {
+                    "${options.towerX},${options.towerY}," +
+                        options.towerZ
+                } else {
+                    "spawn"
+                },
+                if (preset.enabled) {
+                    "${preset.blockId}|${preset.slot}|" +
+                        "${preset.count}|${preset.structureName}"
+                } else {
+                    "-"
+                },
+                options.saveEncryption.name,
+            )
+            if (kind == Ui2ExportKind.INJECT) {
+                parts += listOf(
+                    encryptionExplicit.toString(),
+                    options.syntaxAutoDetect.toString(),
+                )
+            }
+        }
+        Ui2ExportKind.BATCH_INJECT_FUNCTION -> Unit
+    }
+    return parts.joinToString("\u001f")
+}
+
+private fun ui2BatchFingerprint(
+    kind: Ui2ExportKind,
+    entries: List<String>,
+    shared: ExportOptions,
+    encryptionExplicit: Boolean,
+): String {
+    val parts = mutableListOf(kind.name, shared.syntax.name)
+    if (kind == Ui2ExportKind.BATCH_INJECT_FUNCTION) {
+        parts += listOf(
+            shared.bucketLineCap.toString(),
+            shared.saveEncryption.name,
+            encryptionExplicit.toString(),
+            shared.syntaxAutoDetect.toString(),
+        )
+    } else {
+        parts += listOf(shared.structureName, shared.layout.name)
+    }
+    parts += entries
+    return parts.joinToString("\u001f")
+}
+
+private fun ui2ArchiveFingerprint(
+    inject: Boolean,
+    entryPath: String,
+    outputName: String,
+    customCommand: String?,
+    syntax: CommandSyntax,
+    syntaxAutoDetect: Boolean,
+    bucketLineCap: Int,
+    scanned: McPlaysoundScan.ScanResult,
+    withBeatTableZip: Boolean = false,
+): String = listOf(
+    if (inject) "archive-inject" else "archive-pack",
+    entryPath, outputName, customCommand.orEmpty(),
+    syntax.name, syntaxAutoDetect.toString(),
+    bucketLineCap.toString(),
+    scanned.playsoundCount.toString(),
+    scanned.sequenceCount.toString(),
+    scanned.durationTicks.toString(),
+    withBeatTableZip.toString(),
+    // 行为包不含存档 db，加解密不影响包；注入才比。
+    if (inject) scanned.encryptionState.name else "-",
+).joinToString("\u001f")
 
 private fun ui2DurationText(seconds: Double): String {
     if (!seconds.isFinite() || seconds <= 0) return "—"
@@ -1410,6 +1528,17 @@ internal fun Ui2WorkshopPanel(
                 val syntax = effectiveSyntax(
                     Ui2ExportKind.FUNCTION_PACK,
                 )
+                val fingerprint = ui2ArchiveFingerprint(
+                    inject = false,
+                    entryPath = entry.dir.path,
+                    outputName = outputName,
+                    customCommand = customCommand,
+                    syntax = syntax,
+                    syntaxAutoDetect = false,
+                    bucketLineCap = bucketLineCap,
+                    scanned = scanned,
+                    withBeatTableZip = withBeatTableZip,
+                )
                 var receiptWarnings: List<String> = emptyList()
                 var genBase = ""
                 var genNotes = 0
@@ -1497,6 +1626,8 @@ internal fun Ui2WorkshopPanel(
                         "进来/出去均无 db，未加密/" +
                         "解密操作（来源存档进来是" +
                         entry.encryptionLabel + "）",
+                    kind = "archive-pack",
+                    fingerprint = fingerprint,
                 )
                 retainExport(out, out.name, sourceKey)
                 status = detail
@@ -1532,6 +1663,19 @@ internal fun Ui2WorkshopPanel(
         archiveBusy = true
         val outputName = archiveExportName(entry)
         val sourceKey = archiveSourceKey(entry)
+        val fingerprint = ui2ArchiveFingerprint(
+            inject = true,
+            entryPath = entry.dir.path,
+            outputName = outputName,
+            customCommand = customCommand,
+            syntax = effectiveSyntax(
+                Ui2ExportKind.INJECT_FUNCTION,
+            ),
+            syntaxAutoDetect =
+                commandStyle == CommandStyle.FOLLOW,
+            bucketLineCap = bucketLineCap,
+            scanned = scanned,
+        )
         scope.launch {
             try {
                 val pair = withContext(Dispatchers.IO) {
@@ -1616,6 +1760,8 @@ internal fun Ui2WorkshopPanel(
                     encryption = pair.third.encryptionNote +
                         "；未实际加密/解密，db 字节" +
                         "跟随原存档",
+                    kind = "archive-inject",
+                    fingerprint = fingerprint,
                 )
                 retainExport(outFile, outFile.name, sourceKey)
                 status = detail
@@ -1754,6 +1900,106 @@ internal fun Ui2WorkshopPanel(
         )
     }
 
+    fun currentReceiptFingerprint(done: Ui2Receipt): String =
+        when (done.kind) {
+            "archive-pack", "archive-inject" -> {
+                val entry = selectedArchiveEntry
+                val scanned = selectedArchiveScan
+                if (entry == null || scanned == null) {
+                    "missing"
+                } else {
+                    ui2ArchiveFingerprint(
+                        inject = done.kind == "archive-inject",
+                        entryPath = entry.dir.path,
+                        outputName = archiveExportName(entry),
+                        customCommand = currentCustomCommand(),
+                        syntax = effectiveSyntax(
+                            if (done.kind == "archive-inject") {
+                                Ui2ExportKind.INJECT_FUNCTION
+                            } else {
+                                Ui2ExportKind.FUNCTION_PACK
+                            },
+                        ),
+                        syntaxAutoDetect =
+                            done.kind == "archive-inject" &&
+                                commandStyle ==
+                                CommandStyle.FOLLOW,
+                        bucketLineCap = bucketLineCap,
+                        scanned = scanned,
+                        // 完成卡不区分是否带节拍表 zip；
+                        // 该项只影响打包形式，当前无
+                        // 对应开关状态可比，固定 false
+                        // 会让带 zip 的卡假过期，故从
+                        // 当前值回填生成时标记。
+                        withBeatTableZip =
+                            done.fingerprint
+                                .split("\u001f")
+                                .getOrNull(10) == "true",
+                    )
+                }
+            }
+            Ui2ExportKind.BATCH_INJECT_FUNCTION.name ->
+                ui2BatchFingerprint(
+                    kind = Ui2ExportKind.BATCH_INJECT_FUNCTION,
+                    entries = batchSongs().map { item ->
+                        "${item.id}\u001e${batchTitle(item)}" +
+                            "\u001e" +
+                            batchStoredCommand(item).orEmpty()
+                    },
+                    shared = optionsFor(16).copy(
+                        syntax = effectiveSyntax(
+                            Ui2ExportKind.BATCH_INJECT_FUNCTION,
+                        ),
+                        syntaxAutoDetect =
+                            commandStyle == CommandStyle.FOLLOW,
+                    ),
+                    encryptionExplicit =
+                        saveEncryptionExplicit,
+                )
+            "batch-structure" -> ui2BatchFingerprint(
+                kind = Ui2ExportKind.STRUCTURE,
+                entries = batchSongs().map { item ->
+                    "${item.id}\u001e${batchTitle(item)}\u001e"
+                },
+                shared = optionsFor(16).copy(
+                    syntax = effectiveSyntax(
+                        Ui2ExportKind.STRUCTURE,
+                    ),
+                ),
+                encryptionExplicit = saveEncryptionExplicit,
+            )
+            else -> {
+                val kind = Ui2ExportKind.entries
+                    .firstOrNull { it.name == done.kind }
+                if (kind == null) {
+                    "missing"
+                } else {
+                    ui2ReceiptFingerprint(
+                        kind = kind,
+                        songId = song?.id.orEmpty(),
+                        options = optionsFor(16).copy(
+                            syntax = effectiveSyntax(kind),
+                            syntaxAutoDetect =
+                                commandStyle ==
+                                    CommandStyle.FOLLOW &&
+                                    (kind ==
+                                        Ui2ExportKind.INJECT ||
+                                        kind ==
+                                        Ui2ExportKind
+                                            .INJECT_FUNCTION),
+                        ),
+                        customCommand = currentCustomCommand(),
+                        encryptionExplicit =
+                            saveEncryptionExplicit,
+                    )
+                }
+            }
+        }
+    val visibleReceiptStale = visibleReceipt?.let { done ->
+        done.fingerprint.isNotEmpty() &&
+            done.fingerprint != currentReceiptFingerprint(done)
+    } ?: false
+
     LaunchedEffect(
         parsed, layout, previewSyntax, soundOverrides, mutedVoices,
         presetEnabled, presetBlockId, presetSlot, presetCount,
@@ -1843,6 +2089,20 @@ internal fun Ui2WorkshopPanel(
         val totalFiles = batchTotalFiles()
         val sourceKey = "batch:" +
             items.joinToString(",") { it.id }
+        val fingerprint = ui2BatchFingerprint(
+            kind = kind,
+            entries = items.mapIndexed { index, item ->
+                "${item.id}\u001e${titles[index]}" +
+                    "\u001e${customs[index].orEmpty()}"
+            },
+            shared = optionsFor(16).copy(
+                syntax = eff,
+                syntaxAutoDetect =
+                    commandStyle == CommandStyle.FOLLOW,
+                bucketLineCap = cap,
+            ),
+            encryptionExplicit = saveEncryptionExplicit,
+        )
         exporting = true
         progress = 0f
         stage = "批量函数注入准备…"
@@ -2021,6 +2281,8 @@ internal fun Ui2WorkshopPanel(
                     encryption = out.third.third.second +
                         "；全程未实际加密/解密，db " +
                         "跟随原存档",
+                    kind = kind.name,
+                    fingerprint = fingerprint,
                 )
                 retainExport(out.first, fileName, sourceKey)
                 pendingFile = null
@@ -2080,6 +2342,14 @@ internal fun Ui2WorkshopPanel(
         val fileName = "批量结构-${items.size}首-$tag.zip"
         val sourceKey = "batch-structure:" +
             items.joinToString(",") { it.id }
+        val fingerprint = ui2BatchFingerprint(
+            kind = kind,
+            entries = items.mapIndexed { index, item ->
+                "${item.id}\u001e${titles[index]}\u001e"
+            },
+            shared = optionsFor(16).copy(syntax = eff),
+            encryptionExplicit = saveEncryptionExplicit,
+        )
         exporting = true
         progress = 0f
         stage = "批量结构准备…"
@@ -2296,6 +2566,8 @@ internal fun Ui2WorkshopPanel(
                     encryption = "结构文件无 db：" +
                         "进来/出去均无 db，未加密/" +
                         "解密操作",
+                    kind = "batch-structure",
+                    fingerprint = fingerprint,
                 )
                 retainExport(out.first, fileName, sourceKey)
                 pendingFile = null
@@ -2421,6 +2693,13 @@ internal fun Ui2WorkshopPanel(
                     kind == Ui2ExportKind.INJECT_FUNCTION),
         )
         val expectedEstimate = estimate
+        val fingerprint = ui2ReceiptFingerprint(
+            kind = kind,
+            songId = song?.id.orEmpty(),
+            options = options,
+            customCommand = customCommand,
+            encryptionExplicit = saveEncryptionExplicit,
+        )
         // 导出归属来源在启动时定死：导出途中切歌/改名，
         // 完成回执与再次保存仍绑启动那一份。
         val exportSourceKey = songSourceKey()
@@ -2971,6 +3250,8 @@ internal fun Ui2WorkshopPanel(
                     form = exportForm,
                     location = exportLocation,
                     encryption = exportEncryption,
+                    kind = kind.name,
+                    fingerprint = fingerprint,
                 )
                 status = detail
                 statusError = false
@@ -4632,6 +4913,17 @@ internal fun Ui2WorkshopPanel(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold,
                             )
+                            if (visibleReceiptStale) {
+                                Text(
+                                    "参数已改 · 需重新生成：" +
+                                        "下面是生成时实况，" +
+                                        "重新点主按钮才按" +
+                                        "新参数生成。",
+                                    color = WsWarn,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                             Text(
                                 "文件已生成；保存/分享成功才算" +
                                     "落到你手里，取消后可用下方" +
@@ -5746,6 +6038,18 @@ internal fun Ui2WorkshopPanel(
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
+                                if (visibleReceiptStale) {
+                                    Text(
+                                        "参数已改 · 需重新生成：" +
+                                            "下面是生成时实况，" +
+                                            "重新点主按钮才按" +
+                                            "新参数生成。",
+                                        color = Color(0xFF8A5A00),
+                                        fontSize = 12.sp,
+                                        fontWeight =
+                                            FontWeight.Bold,
+                                    )
+                                }
                                 Text(
                                     "文件已生成；保存/分享成功" +
                                         "才算落到你手里，取消后" +
