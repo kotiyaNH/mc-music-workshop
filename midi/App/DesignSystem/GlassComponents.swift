@@ -1442,15 +1442,17 @@ struct GlassSegmentedBar<T: Hashable>: View {
     private var reduceMotion
 
     var body: some View {
-        ZStack {
-            GlassPlatter(shape: Capsule())
-            HStack(spacing: 2) {
-                ForEach(options, id: \.value) { option in
-                    segmentButton(option)
-                }
+        // 27.8.18 底衬走 background 跟随内容宽：
+        // 旧 ZStack 里 Capsule().fill 贪宽撑满提议
+        // 宽度，胶囊钻到左右圆钮底下重叠挤压
+        // （402pt 真机：内容216却画成约250）。
+        HStack(spacing: 2) {
+            ForEach(options, id: \.value) { option in
+                segmentButton(option)
             }
-            .padding(4)
         }
+        .padding(4)
+        .background { GlassPlatter(shape: Capsule()) }
         .frame(height: height)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,

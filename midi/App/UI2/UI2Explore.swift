@@ -645,8 +645,10 @@ extension UI2ExploreView {
             })
     }
 
-    /// 三段恒显玻璃胶囊：高与圆钮齐（竖 48/横 41），
-    /// 段宽约 72×3，393 宽组间隙约 16.5 不溢出。
+    /// 三段恒显玻璃胶囊：高与圆钮齐（56/横47），
+    /// 段宽66×3+内距8+段距4=210；402标尺：
+    /// 页边24+圆56+间隙16+胶囊210+间隙16+
+    /// 圆56+页边24=402，间隙16同档不重叠。
     private var collectionSegment: some View {
         // 玻璃底衬胶囊 + plain 段（GlassSegmentedBar）：
         // 静息即有反光折射，选中滑块实心反色；
@@ -663,7 +665,7 @@ extension UI2ExploreView {
                 }),
             height: chromeButtonSize,
             segmentWidth: DesignTokens.scaled(
-                72, landscape: isLandscape) - 4,
+                70, landscape: isLandscape) - 4,
             fontSize: isLandscape ? 15 : 17,
             onReselect: { topBarHaptic() })
     }
@@ -1545,9 +1547,10 @@ extension UI2ExploreView {
     /// 下层子分类（全部状态/已导出/未导出），沿弧倾斜、
     /// 选中 ink 粗体居中放大、两侧 inkTertiary 下沉倾斜，
     /// 刻度弧带在最下方。点按 + 横拨步进上层 + 触觉。
+    /// 27.8.18 间距104→80收紧，左右不再大片空白。
     private var doubleArcDial: some View {
         GeometryReader { geo in
-            let spacing = min(104, geo.size.width / 3.6)
+            let spacing = min(80, geo.size.width / 5)
             ZStack {
                 dialTicks(spacing: spacing)
                 ForEach(Array(UI2ExploreFilter.allCases.enumerated()),
@@ -1707,7 +1710,7 @@ extension UI2ExploreView {
                 dialDragLayer = value.startLocation.y
                     > (isLandscape ? 32 : 50) ? 1 : 0
                 dialOffset = value.translation.width
-                let spacing: CGFloat = 96
+                let spacing: CGFloat = 80
                 while dialOffset < -spacing / 2 {
                     if stepDial(1) { dialOffset += spacing }
                     else { dialOffset = -spacing / 2; break }
