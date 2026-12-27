@@ -1098,20 +1098,14 @@ struct UI2FeaturesView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                if isCompactHeight {
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 8),
-                        GridItem(.flexible(), spacing: 8),
-                    ], spacing: 8) {
-                        ForEach(list) { track in
-                            smartRow(track, list: list)
-                        }
-                    }
-                } else {
-                    LazyVStack(spacing: 8) {
-                        ForEach(list) { track in
-                            smartRow(track, list: list)
-                        }
+                // 按可用宽自适应列数：手机竖 1 列、
+                // 横屏/iPad 2 列、宽屏 3 列，不再
+                // iPad 单列拉满整行空一大截
+                LazyVGrid(columns: [GridItem(
+                    .adaptive(minimum: 340), spacing: 8)],
+                    spacing: 8) {
+                    ForEach(list) { track in
+                        smartRow(track, list: list)
                     }
                 }
             }
@@ -1534,21 +1528,13 @@ struct UI2BatchExportView: View {
 
     private var trackList: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            if isCompactHeight {
-                // 横屏勾选列表双列，少滚动
-                LazyVGrid(columns: [
-                    GridItem(.flexible(), spacing: 8),
-                    GridItem(.flexible(), spacing: 8),
-                ], spacing: 8) {
-                    ForEach(library.tracks) { track in
-                        trackRow(track)
-                    }
-                }
-            } else {
-                LazyVStack(spacing: 8) {
-                    ForEach(library.tracks) { track in
-                        trackRow(track)
-                    }
+            // 按可用宽自适应列数：横屏/iPad 双列、
+            // 宽屏三列，勾选少滚动（同智能列表口径）
+            LazyVGrid(columns: [GridItem(
+                .adaptive(minimum: 340), spacing: 8)],
+                spacing: 8) {
+                ForEach(library.tracks) { track in
+                    trackRow(track)
                 }
             }
         }
@@ -2331,20 +2317,12 @@ struct UI2RecommendView: View {
                            alignment: .leading)
             }
             ScrollView(.vertical, showsIndicators: false) {
-                if isCompactHeight {
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 8),
-                        GridItem(.flexible(), spacing: 8),
-                    ], spacing: 8) {
-                        ForEach(items) { item in
-                            row(item)
-                        }
-                    }
-                } else {
-                    LazyVStack(spacing: 8) {
-                        ForEach(items) { item in
-                            row(item)
-                        }
+                // 按可用宽自适应列数（同智能列表口径）
+                LazyVGrid(columns: [GridItem(
+                    .adaptive(minimum: 340), spacing: 8)],
+                    spacing: 8) {
+                    ForEach(items) { item in
+                        row(item)
                     }
                 }
             }
