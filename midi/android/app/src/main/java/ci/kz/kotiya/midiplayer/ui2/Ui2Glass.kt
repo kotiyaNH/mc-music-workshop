@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.snap
@@ -426,6 +428,17 @@ internal fun Ui2SliderRow(
 
 /** 全 UI2 展开/收起同一规格：从触发处长出、收回原处，
  *  不再各面板自定裸时长。进 260 / 出 200，淡入略快于高度。 */
+/**
+ * 动画总闸（同 iOS UI2Motion.resolve）：优雅动画关
+ * 或系统减动效（动画时长缩放=0）→ 瞬时到位。
+ * 旧版只有按压/入场/窗口走闸，展开/状态行/歌词/
+ * 开始菜单无视开关照样动，与设置文案不符。
+ */
+@Composable
+internal fun ui2MotionEnabled(): Boolean =
+    DesktopStore.config.elegantMotion &&
+        !ci.kz.kotiya.midiplayer.rememberReduceMotion()
+
 internal object Ui2Motion {
     // 弹簧曲线（可打断且速度连续）：展开 stiffness 380
     // damping 0.9 约 280ms 到位微过冲；收起 520/0.95
@@ -482,14 +495,23 @@ internal fun Ui2SectionHeader(
 /** 展开/收起动画容器（步骤卡内容）。 */
 @Composable
 internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
+    val motion = ui2MotionEnabled()
     AnimatedVisibility(
         visible = expanded,
-        enter = expandVertically(
-            Ui2Motion.Expand, expandFrom = Alignment.Top,
-        ) + fadeIn(Ui2Motion.FadeIn),
-        exit = shrinkVertically(
-            Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
-        ) + fadeOut(Ui2Motion.FadeOut),
+        enter = if (motion) {
+            expandVertically(
+                Ui2Motion.Expand, expandFrom = Alignment.Top,
+            ) + fadeIn(Ui2Motion.FadeIn)
+        } else {
+            EnterTransition.None
+        },
+        exit = if (motion) {
+            shrinkVertically(
+                Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+            ) + fadeOut(Ui2Motion.FadeOut)
+        } else {
+            ExitTransition.None
+        },
     ) {
         Column { content() }
     }
@@ -499,15 +521,25 @@ internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {
  *  读屏 liveRegion（错误 assertive、状态 polite）原样保留。 */
 @Composable
 internal fun Ui2StatusLine(text: String, isError: Boolean = false) {
+    val motion = ui2MotionEnabled()
     AnimatedVisibility(
         visible = text.isNotBlank(),
-        // 高度展开+淡入同步，不再整行突然插入顶走下方内容
-        enter = expandVertically(
-            Ui2Motion.Expand, expandFrom = Alignment.Top,
-        ) + fadeIn(Ui2Motion.FadeIn),
-        exit = shrinkVertically(
-            Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
-        ) + fadeOut(Ui2Motion.FadeOut),
+        // 高度展开+淡入同步，不再整行突然插入顶走下方内容；
+        // 动画总闸关时瞬时出现/消失
+        enter = if (motion) {
+            expandVertically(
+                Ui2Motion.Expand, expandFrom = Alignment.Top,
+            ) + fadeIn(Ui2Motion.FadeIn)
+        } else {
+            EnterTransition.None
+        },
+        exit = if (motion) {
+            shrinkVertically(
+                Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+            ) + fadeOut(Ui2Motion.FadeOut)
+        } else {
+            ExitTransition.None
+        },
     ) {
         MochiSurface(
             modifier = Modifier.fillMaxWidth()

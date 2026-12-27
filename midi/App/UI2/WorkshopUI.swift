@@ -373,11 +373,14 @@ struct UI2WorkshopView: View {
         colorScheme == .light ? DesignTokens.ink : .white
     }
     private func onCard(_ alpha: Double) -> Color {
-        // AA 地板：浅卡小字 alpha<0.72 对比<4.5:1
-        // （0.6 仅 3.9:1、0.45 仅 2.6:1，黑配黑根源之一），
-        // 深卡 0.6 已 6.8:1 不动。层级靠字号字重，不靠糊字。
-        onCard.opacity(colorScheme == .light
-                       ? max(alpha, 0.72) : alpha)
+        // AA 地板双模式：浅卡小字 alpha<0.72 对比<4.5:1
+        // （0.6 仅 3.9:1）；深卡直压卡面 0.6 虽 6.8:1，
+        // 但压 onCardFill 内层底（白透封顶 0.22 合成后
+        // 约 #4C4947）时 0.55 仅约 4.0:1、0.45 仅约
+        // 3.2:1（statBox 标签/背包格号实测，夜审第3轮）。
+        // 双模式统一地板 0.72（内层底上约 5.5:1），
+        // 层级靠字号字重，不靠糊字。
+        onCard.opacity(max(alpha, 0.72))
     }
     /// 卡内面板/描边填充：深卡白透、浅卡墨透。
     /// AA 上限：深卡白透 alpha 0.64 底变浅灰、白字仅

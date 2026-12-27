@@ -1455,9 +1455,9 @@ struct WCMcFolderSection: View {
         colorScheme == .light ? DesignTokens.ink : .white
     }
     private func onCard(_ alpha: Double) -> Color {
-        // AA 地板同 WorkshopUI：浅卡小字 alpha≥0.72
-        onCard.opacity(colorScheme == .light
-                       ? max(alpha, 0.72) : alpha)
+        // AA 地板同 WorkshopUI：双模式小字 alpha≥0.72
+        // （深卡压内层底时 0.65 亦可能 <4.5:1）
+        onCard.opacity(max(alpha, 0.72))
     }
     private func onCardFill(_ alpha: Double) -> Color {
         // AA 上限同 WorkshopUI：深卡白透封顶 0.22，

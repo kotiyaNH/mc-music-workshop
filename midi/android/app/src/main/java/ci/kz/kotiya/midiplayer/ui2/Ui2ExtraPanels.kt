@@ -3,6 +3,8 @@ package ci.kz.kotiya.midiplayer.ui2
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -2376,25 +2378,39 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
     }
     // 歌词行（当前行 + 下一行）
     val lyricCard: @Composable () -> Unit = {
+        val motion = ui2MotionEnabled()
         AnimatedVisibility(
             visible = currentLyric != null,
-            enter = expandVertically(
-                Ui2Motion.Expand, expandFrom = Alignment.Top,
-            ) + fadeIn(Ui2Motion.FadeIn),
-            exit = shrinkVertically(
-                Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
-            ) + fadeOut(Ui2Motion.FadeOut),
+            enter = if (motion) {
+                expandVertically(
+                    Ui2Motion.Expand, expandFrom = Alignment.Top,
+                ) + fadeIn(Ui2Motion.FadeIn)
+            } else {
+                EnterTransition.None
+            },
+            exit = if (motion) {
+                shrinkVertically(
+                    Ui2Motion.Shrink, shrinkTowards = Alignment.Top,
+                ) + fadeOut(Ui2Motion.FadeOut)
+            } else {
+                ExitTransition.None
+            },
         ) {
             Ui2Card(Modifier.fillMaxWidth()) {
                 AnimatedContent(
                     targetState = currentLyric?.text ?: "",
                     transitionSpec = {
-                        (fadeIn(tween(200)) + slideInVertically(
-                            spring(dampingRatio = 0.9f, stiffness = 380f),
-                        ) { it / 3 }) togetherWith
-                            (fadeOut(tween(150)) + slideOutVertically(
-                                spring(dampingRatio = 0.95f, stiffness = 520f),
-                            ) { -it / 3 })
+                        if (motion) {
+                            (fadeIn(tween(200)) + slideInVertically(
+                                spring(dampingRatio = 0.9f, stiffness = 380f),
+                            ) { it / 3 }) togetherWith
+                                (fadeOut(tween(150)) + slideOutVertically(
+                                    spring(dampingRatio = 0.95f, stiffness = 520f),
+                                ) { -it / 3 })
+                        } else {
+                            EnterTransition.None togetherWith
+                                ExitTransition.None
+                        }
                     },
                     label = "lyricLine",
                 ) { line ->

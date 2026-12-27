@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -785,26 +787,37 @@ fun StartMenu(
         onDismiss()
     }
 
+    val motion = ci.kz.kotiya.midiplayer.ui2
+        .ui2MotionEnabled()
     AnimatedVisibility(
         visible = visible,
         // 从 Dock 开始钮一侧长出：底边中心为锚上滑+微缩放，
         // 关闭沿同一路径收回 Dock，不再中心缩放。
-        enter = fadeIn(tween(200)) + slideInVertically(
-            animationSpec = tween(260, easing = FastOutSlowInEasing),
-            initialOffsetY = { it / 4 },
-        ) + scaleIn(
-            tween(260, easing = FastOutSlowInEasing),
-            initialScale = 0.97f,
-            transformOrigin = TransformOrigin(0.5f, 1f),
-        ),
-        exit = fadeOut(tween(150)) + slideOutVertically(
-            tween(200, easing = FastOutSlowInEasing),
-            targetOffsetY = { it / 4 },
-        ) + scaleOut(
-            tween(200, easing = FastOutSlowInEasing),
-            targetScale = 0.97f,
-            transformOrigin = TransformOrigin(0.5f, 1f),
-        ),
+        // 动画总闸关时瞬时出现/消失。
+        enter = if (!motion) {
+            EnterTransition.None
+        } else {
+            fadeIn(tween(200)) + slideInVertically(
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                initialOffsetY = { it / 4 },
+            ) + scaleIn(
+                tween(260, easing = FastOutSlowInEasing),
+                initialScale = 0.97f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+            )
+        },
+        exit = if (!motion) {
+            ExitTransition.None
+        } else {
+            fadeOut(tween(150)) + slideOutVertically(
+                tween(200, easing = FastOutSlowInEasing),
+                targetOffsetY = { it / 4 },
+            ) + scaleOut(
+                tween(200, easing = FastOutSlowInEasing),
+                targetScale = 0.97f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+            )
+        },
         modifier = modifier,
     ) {
         BoxWithConstraints(
@@ -1061,14 +1074,23 @@ fun StartMenu(
                     visible = powerOpen,
                     // 电源钮在底部栏：面板贴着底栏向上长出、
                     // 向下收回，不再从顶部往下揭。
-                    enter = fadeIn(tween(200)) + expandVertically(
-                        tween(260, easing = FastOutSlowInEasing),
-                        expandFrom = Alignment.Bottom,
-                    ),
-                    exit = fadeOut(tween(150)) + shrinkVertically(
-                        tween(200, easing = FastOutSlowInEasing),
-                        shrinkTowards = Alignment.Bottom,
-                    ),
+                    // 动画总闸关时瞬时。
+                    enter = if (!motion) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(tween(200)) + expandVertically(
+                            tween(260, easing = FastOutSlowInEasing),
+                            expandFrom = Alignment.Bottom,
+                        )
+                    },
+                    exit = if (!motion) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(tween(150)) + shrinkVertically(
+                            tween(200, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Bottom,
+                        )
+                    },
                 ) {
                     Row(
                         Modifier

@@ -282,7 +282,16 @@ private enum class Ui2PipelineMethod(
 private val WsInk: Color
     get() = if (Win.isDark) Color.White else Color(0xFF2D2520)
 
-private fun wsInk(alpha: Float): Color = WsInk.copy(alpha = alpha)
+// AA 地板（同 iOS onCard）：alpha≥0.5 是文字/图标
+// 意图，浅卡 0.65 小字压卡面仅 4.5:1、压内层底
+// E9DFD0 仅 4.26:1，地板抬 0.72（约 5.2:1 起）；
+// alpha<0.5 是填充/辉光/禁用意图，不动。
+private fun wsInk(alpha: Float): Color =
+    WsInk.copy(alpha = if (alpha >= 0.5f) {
+        maxOf(alpha, 0.72f)
+    } else {
+        alpha
+    })
 
 /** 卡内未选内层底：深色黑罩、浅色深一档浅暖实色。 */
 private val WsInnerFill: Color
@@ -6666,7 +6675,15 @@ private fun Ui2StepCard(
                 if (collapsible) {
                     val chevron by animateFloatAsState(
                         if (expanded || selected) 180f else 0f,
-                        spring(dampingRatio = 0.9f, stiffness = 380f),
+                        if (ui2MotionEnabled()) {
+                            spring(
+                                dampingRatio = 0.9f,
+                                stiffness = 380f,
+                            )
+                        } else {
+                            androidx.compose.animation.core
+                                .snap()
+                        },
                         label = "stepChevron",
                     )
                     Text(
