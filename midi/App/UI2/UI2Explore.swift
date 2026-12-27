@@ -1376,14 +1376,16 @@ extension UI2ExploreView {
                 VStack(alignment: .leading,
                        spacing: DesignTokens.titleGap) {
                     Text(displayTitle(track))
-                        .font(.system(size: 15,
-                                      weight: isCurrent
-                                          ? .bold : .semibold))
+                        .scaledFont(size: 15,
+                                    weight: isCurrent
+                                        ? .bold : .semibold,
+                                    relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(track.subtitle(displayTitle: displayTitle(track)))
                         .truncationMode(.middle)
-                        .font(.system(size: 11))
+                        .scaledFont(size: 11,
+                                    relativeTo: .caption2)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
                 }
@@ -2713,16 +2715,18 @@ extension UI2ExploreView {
                 VStack(alignment: .leading,
                        spacing: DesignTokens.titleGap) {
                     Text(displayTitle(track))
-                        .font(.system(size: 15,
-                                      weight: isCurrent
-                                          ? .bold : .semibold))
+                        .scaledFont(size: 15,
+                                    weight: isCurrent
+                                        ? .bold : .semibold,
+                                    relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     if let detail = track
                         .unnamedDetailSubtitle(
                             displayTitle: displayTitle(track)) {
                         Text(detail)
-                            .font(.system(size: 11))
+                            .scaledFont(size: 11,
+                                        relativeTo: .caption2)
                             .foregroundStyle(DesignTokens.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
