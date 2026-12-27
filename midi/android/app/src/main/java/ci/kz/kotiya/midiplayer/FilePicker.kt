@@ -1502,7 +1502,7 @@ private fun pickerMochiColors(
     content = content,
     outline = outline,
     pressedContainer = Win.SelectedSoft,
-    glow = Color.White.copy(alpha = 0.22f),
+    glow = Color.White.copy(alpha = 0.12f),
     disabledContainer = container,
     disabledContent = content.copy(alpha = 0.38f),
 )

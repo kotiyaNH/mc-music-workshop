@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.13}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-111}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-77}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.14}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-112}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-78}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -575,6 +575,15 @@ grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/mid
 grep -rq "selectedIndicator()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中同源丢失"
 grep -q "mochiPressDeform" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 按压形变丢失"
 echo "Mochi 规范门通过 (border=$BORDER_N shadow=$SHADOW_N)"
+
+say "6l. 液态玻璃 Spec 门 (27.8.14，去 AI 味)"
+# 禁发光：glow alpha 上限 0.12（安卓按钮）/ 色雾 0.32（双端）
+if grep -rn -A1 "glow = Color.White" midi/android/app/src/main/java --include='*.kt' | grep -E "alpha = 0\.[2-9]" | grep -q .; then bad "安卓 glow 发光回归 alpha>0.12"; fi
+grep -q "0.32 \* strength" midi/App/DesignSystem/GlassComponents.swift || bad "iOS 色雾未收敛 0.32"
+# 克制描边：高光边 ≤0.5，禁 0.8 粗边回归
+if grep -q "lineWidth: 0.8" midi/App/DesignSystem/GlassComponents.swift; then bad "0.8 粗高光边回归"; fi
+grep -q "withAlphaComponent(0.20)" midi/App/DesignSystem/DesignTokens.swift || bad "玻璃高光未收敛"
+echo "液态玻璃 Spec 门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

@@ -3376,8 +3376,7 @@ internal fun Ui2WorkshopPanel(
                                                     Color.White.copy(
                                                         alpha = 0.12f,
                                                     ),
-                                                glow = Color.White
-                                                    .copy(alpha = 0.24f),
+                                                glow = Color.White.copy(alpha = 0.12f),
                                                 disabledContainer =
                                                     Color.Black.copy(
                                                         alpha = 0.35f,
@@ -3596,7 +3595,7 @@ internal fun Ui2WorkshopPanel(
                         content = Win.OnAccent,
                         outline = Color.Transparent,
                         pressedContainer = Color.Transparent,
-                        glow = Color.White.copy(alpha = 0.24f),
+                        glow = Color.White.copy(alpha = 0.12f),
                         disabledContainer = if (Win.isDark) {
                             Color.White.copy(alpha = 0.38f)
                         } else {

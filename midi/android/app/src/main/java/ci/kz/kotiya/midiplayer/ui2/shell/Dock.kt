@@ -199,7 +199,7 @@ internal fun shellMochiColors(
     // 零装饰描边：outline 恒透明，靠底色色阶区分
     outline = Color.Transparent,
     pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.08f),
-    glow = Color.White.copy(alpha = 0.22f),
+    glow = Color.White.copy(alpha = 0.12f),
     disabledContainer = container,
     disabledContent = content.copy(alpha = 0.38f),
 )
@@ -883,7 +883,7 @@ fun StartMenu(
                 )
                 // 阴影白名单：菜单浮层可有、不重于 raised；
                 // 0.7.0 无公开 drawMochiShadow，保留 shadow 降柔 24→12
-                .shadow(12.dp, MochiRoundedRectangle(ShellTokens.StartMenuCorner))
+                .shadow(8.dp, MochiRoundedRectangle(ShellTokens.StartMenuCorner))
                 .clip(MochiRoundedRectangle(ShellTokens.StartMenuCorner))
                 .windowGlassBlur(ambient, ShellTokens.StartMenuCorner.value) { false }
                 .background(ShellTokens.GlassTint.copy(alpha = ShellTokens.StartMenuTintAlpha)),

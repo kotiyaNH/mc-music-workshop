@@ -28,7 +28,7 @@ enum UI2Motion {
     /// 空间景深模态升起/回弹：底部弹簧升起带一点
     /// 回弹，与页面切换同手感家族、略沉。
     static let modalCurve = Animation.spring(
-        response: 0.45, dampingFraction: 0.86)
+        response: 0.38, dampingFraction: 0.86)
     /// 景深模态退出：阻尼更高，滑出不回弹过冲。
     static let modalDismissCurve = Animation.spring(
         response: 0.38, dampingFraction: 0.92)
@@ -100,7 +100,7 @@ extension View {
                                  DesignTokens.glassHighlightLow],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing),
-                    lineWidth: 0.8))
+                    lineWidth: 0.5))
         }
     }
 }
@@ -123,9 +123,9 @@ struct GradientBlurMelt: View {
             RadialGradient(
                 colors: [
                     DesignTokens.themed(glow ?? melt)
-                        .opacity(0.55 * strength),
+                        .opacity(0.32 * strength),
                     DesignTokens.themed(melt)
-                        .opacity(0.30 * strength),
+                        .opacity(0.18 * strength),
                     .clear,
                 ],
                 center: UnitPoint(x: 0.5, y: 1.05),
@@ -1333,7 +1333,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
                                         .glassHighlightLow],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing),
-                            lineWidth: 0.8))
+                            lineWidth: 0.5))
                         .matchedGeometryEffect(
                             id: "glassSegmentSlider",
                             in: ns)

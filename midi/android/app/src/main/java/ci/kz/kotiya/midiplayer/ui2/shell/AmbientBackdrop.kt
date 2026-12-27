@@ -66,7 +66,7 @@ fun AmbientBackdrop(
     // 优雅动画开关真控制极光过渡：关 = 切歌主色直接切换
     val glow by animateColorAsState(
         targetValue = glowColor,
-        animationSpec = if (motionEnabled) tween(450) else snap(),
+        animationSpec = if (motionEnabled) tween(300) else snap(),
         label = "ambientGlow",
     )
     val layer = rememberGraphicsLayer()
@@ -149,7 +149,7 @@ fun AmbientBackdrop(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            glow.copy(alpha = if (Win.isDark) 0.55f else 0.28f),
+                            glow.copy(alpha = if (Win.isDark) 0.32f else 0.18f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.28f, size.height * 0.16f),
@@ -161,7 +161,7 @@ fun AmbientBackdrop(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            glow.copy(alpha = if (Win.isDark) 0.30f else 0.16f),
+                            glow.copy(alpha = if (Win.isDark) 0.18f else 0.10f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.86f, size.height * 0.78f),

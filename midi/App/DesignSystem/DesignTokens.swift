@@ -102,14 +102,14 @@ enum DesignTokens {
         light: UIColor.white.withAlphaComponent(0.55))
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.35),
-        light: UIColor.white.withAlphaComponent(0.60))
+        dark: UIColor.white.withAlphaComponent(0.20),
+        light: UIColor.white.withAlphaComponent(0.32))
     static let glassHighlightLow = adaptive(
         dark: UIColor.white.withAlphaComponent(0.10),
         light: UIColor.black.withAlphaComponent(0.08))
     /// 投影：浅色更淡
     static let shadow = adaptive(
-        dark: UIColor.black.withAlphaComponent(0.25),
+        dark: UIColor.black.withAlphaComponent(0.20),
         light: UIColor.black.withAlphaComponent(0.12))
     /// 圆角三档（2026-12-25 安全区统一规范）：
     /// 大卡 32 / 卡 28 / 小件 16，禁再散落字面量。
