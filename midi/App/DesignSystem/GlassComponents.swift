@@ -1211,28 +1211,35 @@ struct GlassSegmented<T: Hashable>: View {
 // 自研底衬/滑块/容器。静息反光弱于自研底衬是
 // 原生控件的已知代价，换触摸与形状正确。
 
-/// 原生分段：系统 segmented Picker，段宽恒定
-/// （总宽=段宽×段数），选中态系统呈现。
+/// 顶栏分段（27.8.19 与曲库单曲胶囊对齐）：
+/// 旧系统 segmented Picker 框高56但控件本体
+/// 只有小一号（真机搜索/工坊胶囊比圆钮矮一截，
+/// 一大一小）。改用曲库同款 GlassSegmentedBar：
+/// 胶囊高=圆钮径=barHeight 56（横×0.85），
+/// 段字17（横15），选中浅灰滑块同源。
 struct FloatingTopSegmented<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
-    var segmentWidth: CGFloat = 64
-    var fontSize: CGFloat = 16
+    var segmentWidth: CGFloat = 66
+    var fontSize: CGFloat = 17
     var landscape: Bool = false
+    @State private var reselectTick = 0
 
     var body: some View {
-        Picker("", selection: $selection) {
-            ForEach(options, id: \.value) { option in
-                Text(option.title).tag(option.value)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: DesignTokens.scaled(
-                   segmentWidth, landscape: landscape)
-               * CGFloat(options.count),
-               height: landscape ? 48 : 56)
+        GlassSegmentedBar(
+            options: options.map {
+                .init(value: $0.value, title: $0.title)
+            },
+            selection: $selection,
+            height: DesignTokens.scaled(
+                DesignTokens.barHeight,
+                landscape: landscape),
+            segmentWidth: DesignTokens.scaled(
+                segmentWidth, landscape: landscape),
+            fontSize: landscape ? 15 : 17,
+            onReselect: { reselectTick += 1 })
         .sensoryFeedback(.selection, trigger: selection)
+        .sensoryFeedback(.selection, trigger: reselectTick)
     }
 }
 

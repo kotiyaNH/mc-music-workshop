@@ -150,7 +150,7 @@ struct UI2SearchSoundView: View {
         .overlay(alignment: .top) {
             GradientBlurScrim(
                 edge: .top,
-                height: isLandscape ? 120 : 210,
+                height: isLandscape ? 180 : 220,
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
         }
@@ -173,8 +173,8 @@ struct UI2SearchSoundView: View {
                             (Segment.search, "曲库搜索"),
                             (Segment.soundFonts, "音色库")],
                         selection: $segment,
-                        segmentWidth: 88,
-                        fontSize: 15,
+                        segmentWidth: 100,
+                        fontSize: 17,
                         landscape: isLandscape)
                     Spacer(minLength: 0)
                         .allowsHitTesting(false)
@@ -312,10 +312,12 @@ struct UI2SearchSoundView: View {
                 .accessibilityLabel("清除搜索")
             }
         }
-        // 内距 16（旧 margin 20 占搜索文字宽）；
-        // 高 56→48 压缩顶栏（横屏原缩放亦 48）
+        // 内距 16；高与顶栏胶囊同档 56（横48），
+        // 不再一大一小（27.8.19）
         .padding(.horizontal, 16)
-        .frame(minHeight: 48)
+        .frame(minHeight: DesignTokens.scaled(
+            DesignTokens.barHeight,
+            landscape: isLandscape))
         .liquidGlassSurface(in: Capsule(), interactive: true)
     }
 
@@ -381,8 +383,8 @@ struct UI2SearchSoundView: View {
             selection: Binding(
                 get: { filterKind },
                 set: { filterRaw = $0.rawValue }),
-            segmentWidth: 76,
-            fontSize: 14,
+            segmentWidth: 66,
+            fontSize: 17,
             landscape: isLandscape)
     }
 

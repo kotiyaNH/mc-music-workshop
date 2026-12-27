@@ -581,7 +581,7 @@ struct UI2FeaturesView: View {
             // 悬浮顶栏（首页口径）：左玻璃圆关闭钮
             // + 页签收进一颗可横滚玻璃胶囊，无整宽
             // 实底、无标题行占高，内容从栏下透出。
-            HStack(spacing: 12) {
+            HStack(spacing: 16) {
                 closeButton
                 featureTabCapsule
             }
@@ -667,7 +667,7 @@ struct UI2FeaturesView: View {
                         Text(item.label)
                             .font(.system(
                                 size: isCompactHeight
-                                    ? 13 : 14,
+                                    ? 15 : 17,
                                 weight: tab == item
                                     ? .bold : .semibold))
                             .foregroundStyle(tab == item

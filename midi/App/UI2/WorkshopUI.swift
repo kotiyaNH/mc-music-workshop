@@ -737,8 +737,8 @@ struct UI2WorkshopView: View {
             FloatingTopSegmented(
                 options: [(0, "流水线"), (1, "记录")],
                 selection: $tab,
-                segmentWidth: 72,
-                fontSize: 15,
+                segmentWidth: 100,
+                fontSize: 17,
                 landscape: isCompactHeight)
             Spacer(minLength: 0)
                 .allowsHitTesting(false)
