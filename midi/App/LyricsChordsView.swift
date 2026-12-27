@@ -730,8 +730,9 @@ struct LyricsChordsView: View {
         VStack(alignment: .leading,
                spacing: compactHeight ? 5 : 8) {
             Text(title)
-                .font(.system(size: compactHeight ? 12 : 13,
-                              weight: .bold))
+                .scaledFont(size: compactHeight ? 12 : 13,
+                            weight: .bold,
+                            relativeTo: .subheadline)
                 .tracking(1)
                 .foregroundStyle(pal.secondary)
             content()
@@ -765,8 +766,10 @@ struct LyricsChordsView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(chord?.symbol ?? "—")
-                    .font(.system(size: compactHeight ? 36 : 52,
-                                  weight: .heavy))
+                    .scaledFont(
+                        size: compactHeight ? 36 : 52,
+                        weight: .heavy,
+                        relativeTo: .largeTitle)
                     .foregroundStyle(pal.text)
                     .keyText(minScale: 0.55)
                     .accessibilityLabel("当前和弦 \(chord?.symbol ?? "无")")
@@ -796,8 +799,10 @@ struct LyricsChordsView: View {
 
             VStack(alignment: .trailing, spacing: 4) {
                 Text(segment.map { "\($0.bar).\($0.beat)" } ?? "-.-")
-                    .font(.system(size: compactHeight ? 16 : 20,
-                                  weight: .bold, design: .monospaced))
+                    .scaledFont(
+                        size: compactHeight ? 16 : 20,
+                        weight: .bold, design: .monospaced,
+                        relativeTo: .title3)
                     .foregroundStyle(pal.text)
                     .keyText()
                 Text("小节.拍")

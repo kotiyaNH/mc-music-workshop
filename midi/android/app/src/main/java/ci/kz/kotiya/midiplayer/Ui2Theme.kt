@@ -355,8 +355,13 @@ internal fun ModuleEnter(
     stepMs: Long = 45L,
     content: @Composable () -> Unit,
 ) {
-    val reduceMotion = rememberReduceMotion()
-    val enter = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    // 动画总闸：优雅动画关或系统减动效都直接到位
+    // （旧版只认减动效，关优雅动画入场照样动）
+    val motionEnabled = DesktopStore.config.elegantMotion &&
+        !rememberReduceMotion()
+    val enter = remember {
+        Animatable(if (motionEnabled) 0f else 1f)
+    }
     LaunchedEffect(Unit) {
         if (enter.value < 1f) {
             delay(baseDelayMs + index.coerceIn(0, 8) * stepMs)
@@ -439,7 +444,10 @@ internal fun TitleBarButton(
                 },
                 indication = null,
                 role = Role.Button,
-            ) { onClick() },
+            ) { onClick() }
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+            },
         contentAlignment = Alignment.Center,
     ) {
         MochiIconButton(

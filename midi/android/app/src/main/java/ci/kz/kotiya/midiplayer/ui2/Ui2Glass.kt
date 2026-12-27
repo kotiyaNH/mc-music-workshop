@@ -146,7 +146,7 @@ internal fun rememberPressScale(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
-        if (DesktopStore.config.elegantMotion) {
+        if (ui2MotionEnabled()) {
             spring(dampingRatio = 0.82f, stiffness = 700f)
         } else {
             snap()
@@ -621,7 +621,7 @@ internal fun Ui2EmptyState(
  *  优雅动画关时直接到位，不强塞入场动画。 */
 @Composable
 internal fun Modifier.ui2Enter(index: Int): Modifier {
-    val elegant = DesktopStore.config.elegantMotion
+    val elegant = ui2MotionEnabled()
     var shown = remember {
         androidx.compose.runtime.mutableStateOf(!elegant)
     }

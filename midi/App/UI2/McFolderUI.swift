@@ -2080,7 +2080,8 @@ struct WCMcFolderSection: View {
                     Image(systemName: result.encryptionState.icon)
                         .foregroundStyle(onCard)
                     Text("当前：\(result.encryptionState.label)")
-                        .font(.system(size: 12, weight: .bold))
+                        .scaledFont(size: 12, weight: .bold,
+                                    relativeTo: .footnote)
                         .foregroundStyle(onCard)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -2100,7 +2101,8 @@ struct WCMcFolderSection: View {
                         Image(systemName: result.encryptionState.icon)
                             .foregroundStyle(onCard)
                         Text("当前：\(result.encryptionState.label)")
-                            .font(.system(size: 12, weight: .bold))
+                            .scaledFont(size: 12, weight: .bold,
+                                    relativeTo: .footnote)
                             .foregroundStyle(onCard)
                     }
                     if canEncrypt || canDecrypt {

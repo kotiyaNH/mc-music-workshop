@@ -1586,8 +1586,9 @@ struct MidiEditorView: View {
     private func toolbar(_ pal: Palette) -> some View {
         HStack(spacing: 6) {
             Text(displayTitle)
-                .font(.system(size: isCompactHeight ? 14 : 16,
-                              weight: .bold))
+                .scaledFont(
+                    size: isCompactHeight ? 14 : 16,
+                    weight: .bold, relativeTo: .body)
                 .foregroundStyle(pal.text)
                 .lineLimit(1)
                 .truncationMode(.tail)

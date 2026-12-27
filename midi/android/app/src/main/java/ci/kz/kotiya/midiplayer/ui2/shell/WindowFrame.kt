@@ -58,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ci.kz.kotiya.midiplayer.DesktopStore
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
@@ -181,8 +180,10 @@ fun Win2Frame(
     // 非拖拽几何四边共用同一条无回弹曲线：最大化/还原/吸附
     // 同步到位，不再各边弹簧相位不同导致内容抖动。拖拽直跟手，
     // 优雅动画关则直接到位。
+    val motionEnabled =
+        ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
     val geometrySpec = if (
-        DesktopStore.config.elegantMotion && !dragging && !resizing
+        motionEnabled && !dragging && !resizing
     ) {
         tween<Float>(durationMillis = 320, easing = FastOutSlowInEasing)
     } else {
@@ -202,7 +203,7 @@ fun Win2Frame(
     )
     val visibilityProgress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = if (DesktopStore.config.elegantMotion) {
+        animationSpec = if (motionEnabled) {
             tween(
                 // 打开/还原都从 Dock 飞出（380），最小化吸回
                 // Dock（430），关闭原地收起（240）：从哪进

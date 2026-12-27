@@ -795,8 +795,9 @@ struct FloatingTopTitle: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: landscape ? 15 : 17,
-                          weight: .semibold))
+            .scaledFont(size: landscape ? 15 : 17,
+                        weight: .semibold,
+                        relativeTo: .body)
             .foregroundStyle(DesignTokens.ink)
             .lineLimit(1)
             .accessibilityAddTraits(.isHeader)

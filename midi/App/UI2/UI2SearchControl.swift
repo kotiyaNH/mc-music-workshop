@@ -833,8 +833,10 @@ struct UI2SearchSoundView: View {
                         cornerRadius: DesignTokens.smallCardRadius, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: isLandscape ? 15 : 16,
-                                      weight: .semibold))
+                        .scaledFont(
+                            size: isLandscape ? 15 : 16,
+                            weight: .semibold,
+                            relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(track.subtitle(displayTitle: title))
