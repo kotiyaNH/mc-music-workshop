@@ -309,6 +309,8 @@ struct UI2WorkshopView: View {
     @State private var pendingCardTargetSaveName: String?
     @State private var receiptCard: WCExportDoneCard?
     @State private var copiedCommand: String?
+    /// 预览进度拖动中位置（松手才 seek，防 timer 抢滑杆）
+    @State private var previewScrub: Double?
     /// 导出步两输入框焦点：竖屏层叠卡与横屏
     /// 分栏是两棵树，旋转换树焦点被系统收掉；
     /// 记最近焦点+丢失时刻，旋转后 0.5s 内
@@ -940,53 +942,83 @@ struct UI2WorkshopView: View {
 
     /// 实时预览：听到的就是将注入游戏的同一批
     /// 音（移调/静音/音色/叠加/来源全跟随，
-    /// pitch 直算不折叠、居中声像）。改参数后
-    /// 停下再点即按新参数播；播放中改参数自动
-    /// 停（防听到旧参数冒充新效果）。
+    /// pitch 直算不折叠、居中声像），发声用真实
+    /// 音色包采样（音色包不可用才合成回退并明示）。
+    /// 播放/暂停/拖动进度；改参数自动停并清会话
+    /// （防旧参数冒充新效果），再点按新参数播。
     private var realtimePreviewModule: some View {
         let notes = previewNoteSummary
+        let active = player.gamePreviewActive
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("实时预览")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
-                Text("游戏同参数")
+                Text(player.gamePreviewPreparing
+                     ? "音色包准备中…"
+                     : player.gamePreviewTimbreLabel)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.9),
                                 in: Capsule())
+                    .lineLimit(1)
                 Spacer(minLength: 0)
+                if active {
+                    Button("停止") {
+                        player.stopGamePreview()
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                }
             }
             HStack(spacing: 12) {
                 Button {
                     toggleRealtimePreview()
                 } label: {
                     Image(systemName: player.gamePreviewPlaying
-                          ? "stop.fill" : "play.fill")
+                          ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(.black)
                         .frame(width: 48, height: 48)
                         .background(Color.white, in: Circle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
-                .disabled(notes.count == 0)
-                .opacity(notes.count == 0 ? 0.4 : 1)
+                .disabled(notes.count == 0 && !active)
+                .opacity(notes.count == 0 && !active
+                         ? 0.4 : 1)
                 .accessibilityLabel(
                     player.gamePreviewPlaying
-                        ? "停止实时预览" : "播放实时预览")
+                        ? "暂停实时预览" : "播放实时预览")
                 VStack(alignment: .leading, spacing: 4) {
                     Text(notes.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    ProgressView(
-                        value: player.gamePreviewProgress)
-                        .tint(.white)
+                    Slider(
+                        value: Binding(
+                            get: {
+                                previewScrub
+                                    ?? player.gamePreviewProgress
+                            },
+                            set: { previewScrub = $0 }),
+                        in: 0...1,
+                        onEditingChanged: { editing in
+                            if !editing,
+                               let scrub = previewScrub {
+                                player.seekGamePreview(
+                                    fraction: scrub)
+                                previewScrub = nil
+                            }
+                        })
+                    .tint(.white)
+                    .disabled(!active)
+                    .accessibilityLabel("实时预览进度")
                     Text(notes.rangeText)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
                 }
             }
         }
@@ -996,17 +1028,30 @@ struct UI2WorkshopView: View {
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
-        .onChange(of: resetKey) { _, _ in
-            if player.gamePreviewPlaying {
+        .onChange(of: previewParamKey) { _, _ in
+            // 播放/暂停/准备中改参一律清会话：旧版
+            // 只停播放中，暂停会话续播仍是旧参数；
+            // 存档切换旧版也不停（key 不含存档身份）。
+            if player.gamePreviewActive {
                 player.stopGamePreview()
             }
-        }
-        .onChange(of: exportSourceRaw) { _, _ in
-            if player.gamePreviewPlaying {
-                player.stopGamePreview()
-            }
+            previewScrub = nil
         }
         .onDisappear { player.stopGamePreview() }
+    }
+
+    /// 预览参数指纹：工坊设置（resetKey 含曲目/
+    /// 静音/移调/音色覆盖/通道音量/叠加，混音台
+    /// 经 syncMixerToSession 落进同一批字段）+
+    /// 来源 + 存档身份与扫描口径。
+    private var previewParamKey: String {
+        let scan = mcStore.scanResult
+        return resetKey + "|" + exportSourceRaw
+            + "|" + (mcStore.selectedSaveID ?? "-")
+            + "|" + (scan.map {
+                "\($0.saveName)|\($0.playsoundCount)"
+                    + "|\($0.durationTicks)"
+            } ?? "-")
     }
 
     private var previewNoteSummary:
@@ -1042,42 +1087,118 @@ struct UI2WorkshopView: View {
 
     private func toggleRealtimePreview() {
         if player.gamePreviewPlaying {
-            player.stopGamePreview()
+            player.pauseGamePreview()
             return
         }
+        if player.gamePreviewPaused
+            || player.gamePreviewPreparing {
+            if !player.resumeGamePreview() {
+                session.setStatus(
+                    "主播放进行中，先暂停再实时预览",
+                    .warning)
+            }
+            return
+        }
+        let notes: [CorePlayer.GamePreviewNote]
         if exportSource == .saveMusic {
             guard let scan = mcStore.scanResult else { return }
-            let notes = scan.events.compactMap {
+            notes = scan.events.compactMap {
                 event -> CorePlayer.GamePreviewNote? in
                 guard let pitch = event.pitch,
-                      pitch > 0 else { return nil }
-                let sound = WCSound(
-                    rawValue: event.sound
-                        .replacingOccurrences(
-                            of: "note.", with: "")) ?? .harp
-                let midi = sound == .drums ? 60
-                    : Int((Double(sound.basePitch)
-                        + 12 * log2(pitch)).rounded())
+                      pitch > 0, pitch.isFinite
+                else { return nil }
+                // 存档音量即游戏响度：力度按 volume
+                // 直算（旧版恒 100，强弱全丢）；>1 是
+                // 传播距离口径，响度封顶 1。
+                let velocity = max(1, min(127, Int(
+                    (min(1, max(0, event.volume ?? 1))
+                        * 127).rounded())))
+                let name = event.sound
+                    .replacingOccurrences(of: "note.",
+                                          with: "")
+                if let drum = previewDrumMidi(
+                    name: name, pitch: pitch) {
+                    return CorePlayer.GamePreviewNote(
+                        tick: max(0, event.tick), midi: drum,
+                        velocity: velocity, program: 0,
+                        isDrums: true,
+                        instrument: .drum(pitch: drum))
+                }
+                let sound = WCSound(rawValue: name) ?? .harp
+                let midi = Int((Double(sound.basePitch)
+                    + 12 * log2(pitch)).rounded())
                 return CorePlayer.GamePreviewNote(
                     tick: max(0, event.tick),
                     midi: min(127, max(0, midi)),
-                    velocity: 100,
+                    velocity: velocity,
+                    program: previewProgram(sound),
+                    isDrums: false,
                     instrument: previewInstrument(sound,
                                                   midi: midi))
             }
-            player.toggleGamePreview(notes: notes)
+        } else {
+            // 与注入同一批 effectiveNotes；力度按
+            // 游戏 volume 直算（旧版逆公式只还原
+            // 原力度，通道音量/叠加分音全丢）。
+            notes = session.gamePreviewNotes().map { note in
+                CorePlayer.GamePreviewNote(
+                    tick: note.gameTick, midi: note.midi,
+                    velocity: max(1, min(127, Int(
+                        (min(1, max(0, note.volume))
+                            * 127).rounded()))),
+                    program: previewProgram(note.sound),
+                    isDrums: note.sound == .drums,
+                    instrument: previewInstrument(
+                        note.sound, midi: note.midi))
+            }
+        }
+        if notes.isEmpty {
+            session.setStatus(
+                "还没有可预览的音，先选歌或识别存档",
+                .warning)
             return
         }
-        let notes = session.gamePreviewNotes().map { note in
-            CorePlayer.GamePreviewNote(
-                tick: note.gameTick, midi: note.midi,
-                velocity: max(1, min(127, Int(
-                    ((note.volume - 0.35) / 0.65 * 127)
-                        .rounded()))),
-                instrument: previewInstrument(note.sound,
-                                              midi: note.midi))
+        if !player.toggleGamePreview(notes: notes) {
+            session.setStatus(
+                "主播放进行中，先暂停再实时预览",
+                .warning)
         }
-        player.toggleGamePreview(notes: notes)
+    }
+
+    /// 游戏音色 → GM 真实采样乐器。MC harp 本体是
+    /// 钢琴类采样，故映射大钢琴而非竖琴；bell 是
+    /// 钟琴类；bass 是原声贝斯拨弦。与安卓
+    /// Ui2Workshop.programFor 逐项一致。
+    private func previewProgram(_ sound: WCSound) -> Int {
+        switch sound {
+        case .harp: return 0    // Acoustic Grand Piano
+        case .bass: return 32   // Acoustic Bass
+        case .guitar: return 24 // Nylon Guitar
+        case .flute: return 73  // Flute
+        case .bell: return 9    // Glockenspiel
+        case .drums: return 0   // GM 鼓组（通道 9）
+        }
+    }
+
+    /// 存档鼓件（note.bd/snare/hat + pitch）→ GM
+    /// 鼓音高：按 drumMap 逆查最近 pitch 档（旧版
+    /// bd/snare/hat 不在 WCSound 里全落 harp 高音）。
+    /// 非鼓件返回 nil。
+    private func previewDrumMidi(
+        name: String, pitch: Double
+    ) -> Int? {
+        let table: [String: [(Double, Int)]] = [
+            "bd": [(0.8, 41), (0.9, 43), (1.0, 36),
+                   (1.1, 47), (1.2, 48), (1.3, 50)],
+            "snare": [(0.8, 39), (1.0, 38)],
+            "hat": [(0.6, 49), (0.65, 57), (0.7, 37),
+                    (0.8, 46), (0.85, 51), (0.9, 44),
+                    (1.0, 42), (1.2, 54)],
+        ]
+        guard let options = table[name] else { return nil }
+        return options.min {
+            abs($0.0 - pitch) < abs($1.0 - pitch)
+        }?.1
     }
 
     private func previewInstrument(

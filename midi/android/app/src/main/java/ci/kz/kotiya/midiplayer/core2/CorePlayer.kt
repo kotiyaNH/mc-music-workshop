@@ -249,6 +249,10 @@ object CorePlayer {
      */
     private fun cancelPreviewAndWait(): Boolean {
         previewGeneration.incrementAndGet()
+        // 主播放/切歌/切音色接管：预览会话一并清，
+        // 不留假播放/暂停态（旧版只作废代际，
+        // gamePreviewPlaying 永真）
+        clearGamePreviewSession()
         val future = previewFuture ?: return true
         if (future.isDone) return true
         return try {
@@ -1389,6 +1393,14 @@ object CorePlayer {
     }
 
     fun pause(manual: Boolean = true) {
+        // 只有预览在响时暂停键作用于预览保留进度
+        if (gamePreviewActive && !_state.value.isPlaying &&
+            pendingTrackId == null
+        ) {
+            pauseGamePreview()
+            if (manual) resumeOnFocusGain.set(false)
+            return
+        }
         // 手动暂停清中断恢复标记：中断期间手动停了，
         // 焦点回来不许自动续播违背用户。中断自身暂停
         // 传 manual=false 保留恢复意图。
@@ -1475,6 +1487,7 @@ object CorePlayer {
     }
 
     private fun stopLocked() {
+        stopGamePreview()
         stopRenderOrReport()
         persistResume(_state.value.currentTrack, 0.0, 0.0)
         setAnchor(0.0, playing = false)
@@ -2751,6 +2764,9 @@ object CorePlayer {
         val vel = velocity.coerceIn(1, 127)
         controlExecutor.execute {
             try {
+                // 试听与工坊预览共用渲染线程/合成器：
+                // 试听接管先停预览，不排队等整曲播完
+                if (gamePreviewActive) stopGamePreview()
                 if (!_state.value.isPlaying) {
                     applyPendingSampleRateLocked()
                 }
@@ -2824,84 +2840,375 @@ object CorePlayer {
         audition(channel, program, pitch)
 
     /** 工坊实时预览音：tick=游戏 tick，midi=导出
-     *  实际音高（pitch 直算等效），program 按导出
-     *  音色反选。居中、不叠移调/弯音。 */
+     *  实际音高（pitch 直算等效），program=游戏音色
+     *  映射的 GM 真实采样乐器，isDrums 走鼓组通道。
+     *  居中、不叠主播放移调/弯音/静音（静音移调已
+     *  在 effectiveNotes 里决定这批音本身）。 */
     data class GamePreviewNote(
         val tick: Int,
-        val channel: Int,
         val program: Int,
         val midi: Int,
         val velocity: Int,
-    )
+        val isDrums: Boolean,
+        var releaseTick: Int = 0,
+    ) {
+        /** 每种乐器固定通道：同通道中途换 program
+         *  会让在响长音串音色（旧版全挤一个借用通道
+         *  逐音换 preset，长音/释放全串）。 */
+        val channel: Int
+            get() = when {
+                isDrums -> 9
+                program == 32 -> 1   // bass
+                program == 24 -> 2   // guitar
+                program == 73 -> 3   // flute
+                program == 9 -> 4    // bell
+                else -> 0            // harp 及其余
+            }
+    }
 
     private val _gamePreviewPlaying =
         kotlinx.coroutines.flow.MutableStateFlow(false)
     val gamePreviewPlaying:
         kotlinx.coroutines.flow.StateFlow<Boolean> =
         _gamePreviewPlaying
+    private val _gamePreviewPaused =
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    val gamePreviewPaused:
+        kotlinx.coroutines.flow.StateFlow<Boolean> =
+        _gamePreviewPaused
+    private val _gamePreviewPreparing =
+        kotlinx.coroutines.flow.MutableStateFlow(false)
+    val gamePreviewPreparing:
+        kotlinx.coroutines.flow.StateFlow<Boolean> =
+        _gamePreviewPreparing
     private val _gamePreviewProgress =
         kotlinx.coroutines.flow.MutableStateFlow(0f)
     val gamePreviewProgress:
         kotlinx.coroutines.flow.StateFlow<Float> =
         _gamePreviewProgress
+    private val _gamePreviewDuration =
+        kotlinx.coroutines.flow.MutableStateFlow(0.0)
+    val gamePreviewDuration:
+        kotlinx.coroutines.flow.StateFlow<Double> =
+        _gamePreviewDuration
+    /** 实际发声口径明示：真实音色包名，或合成回退。 */
+    private val _gamePreviewTimbreLabel =
+        kotlinx.coroutines.flow.MutableStateFlow("真实音色包")
+    val gamePreviewTimbreLabel:
+        kotlinx.coroutines.flow.StateFlow<String> =
+        _gamePreviewTimbreLabel
 
-    fun stopGamePreview() {
-        previewGeneration.incrementAndGet()
-        _gamePreviewPlaying.value = false
-        _gamePreviewProgress.value = 0f
+    // 预览会话（暂停/拖动保留，改参/切页/主播放清）
+    @Volatile private var gamePreviewNotes:
+        List<GamePreviewNote> = emptyList()
+    @Volatile private var gamePreviewPositionSec = 0.0
+    @Volatile private var gamePreviewAutoplayIntent = false
+    @Volatile private var gamePreviewFontHandle = 0L
+    @Volatile private var gamePreviewUsingSf2 = false
+
+    val gamePreviewActive: Boolean
+        get() = _gamePreviewPlaying.value ||
+            _gamePreviewPaused.value ||
+            _gamePreviewPreparing.value
+
+    /** 归一化：首音 tick 归零（注入含 5 tick 起始
+     *  偏移/存档绝对 tick，不留死寂前奏）、排序、
+     *  钳制、算释放时刻。游戏音一次采样衰减无
+     *  noteOff；SF2 持续音色（长笛）必须释放：
+     *  旋律 1.0s、长笛 0.45s、鼓 0.3s，且不晚于
+     *  同通道同音高下一音前 1 tick。 */
+    private fun normalizedGamePreview(
+        notes: List<GamePreviewNote>,
+    ): List<GamePreviewNote> {
+        val first = notes.minOfOrNull { it.tick }
+            ?: return emptyList()
+        val sorted = notes.map {
+            it.copy(
+                tick = maxOf(0, it.tick - first),
+                program = it.program.coerceIn(0, 127),
+                midi = it.midi.coerceIn(0, 127),
+                velocity = it.velocity.coerceIn(1, 127),
+            )
+        }.sortedWith(
+            compareBy({ it.tick }, { it.channel }),
+        )
+        val nextTickByKey = HashMap<Int, Int>()
+        for (index in sorted.indices.reversed()) {
+            val note = sorted[index]
+            val hold = when {
+                note.isDrums -> 6
+                note.program == 73 -> 9
+                else -> 20
+            }
+            var release = note.tick + hold
+            val key = note.channel * 128 + note.midi
+            nextTickByKey[key]?.let { next ->
+                release = minOf(
+                    release, maxOf(note.tick + 1, next - 1),
+                )
+            }
+            note.releaseTick = release
+            nextTickByKey[key] = note.tick
+        }
+        return sorted
     }
 
-    /** 主播放中不抢合成器（返回 false 由 UI 提示
-     *  先暂停）；未播放时独立渲染整曲预览。 */
-    fun toggleGamePreview(
-        notes: List<GamePreviewNote>,
-    ): Boolean {
-        if (_gamePreviewPlaying.value) {
-            stopGamePreview()
-            return true
+    /** 全停清会话（改参/切来源/切页/主播放接管）。 */
+    fun stopGamePreview() {
+        previewGeneration.incrementAndGet()
+        clearGamePreviewSession()
+    }
+
+    private fun clearGamePreviewSession() {
+        gamePreviewNotes = emptyList()
+        gamePreviewPositionSec = 0.0
+        gamePreviewAutoplayIntent = false
+        gamePreviewFontHandle = 0L
+        gamePreviewUsingSf2 = false
+        _gamePreviewPlaying.value = false
+        _gamePreviewPaused.value = false
+        _gamePreviewPreparing.value = false
+        _gamePreviewProgress.value = 0f
+        _gamePreviewDuration.value = 0.0
+        _gamePreviewTimbreLabel.value = "真实音色包"
+    }
+
+    /** 暂停保留会话与进度（旧版只有停止归零）。 */
+    fun pauseGamePreview() {
+        if (_gamePreviewPreparing.value) {
+            gamePreviewAutoplayIntent = false
+            _gamePreviewPaused.value =
+                gamePreviewNotes.isNotEmpty()
+            return
         }
-        if (notes.isEmpty() || _state.value.isPlaying) {
+        if (!_gamePreviewPlaying.value) return
+        previewGeneration.incrementAndGet()
+        _gamePreviewPlaying.value = false
+        _gamePreviewPaused.value =
+            gamePreviewNotes.isNotEmpty()
+        val duration = _gamePreviewDuration.value
+        _gamePreviewProgress.value = if (duration > 0) {
+            (gamePreviewPositionSec / duration)
+                .toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+
+    @Suppress("ReturnCount")
+    fun resumeGamePreview(): Boolean {
+        if (_gamePreviewPlaying.value) return true
+        if (gamePreviewNotes.isEmpty()) return false
+        if (_state.value.isPlaying ||
+            _state.value.isPreparing
+        ) {
             return false
         }
-        val sorted = notes.sortedBy { it.tick }
+        if (_gamePreviewPreparing.value) {
+            gamePreviewAutoplayIntent = true
+            return true
+        }
+        if (gamePreviewPositionSec >=
+            _gamePreviewDuration.value - 0.05
+        ) {
+            gamePreviewPositionSec = 0.0
+        }
+        _gamePreviewPreparing.value = true
+        gamePreviewAutoplayIntent = true
+        val gen = previewGeneration.incrementAndGet()
         controlExecutor.execute {
-            try {
-                applyPendingSampleRateLocked()
-                ensureNoteBlockLocked()
-                if (soundMode == SoundMode.REAL &&
-                    (fontHandle == 0L ||
-                        loadedFontId != selectedFont?.id)
-                ) {
-                    if (!cancelPreviewAndWait()) {
-                        return@execute
-                    }
-                    ensureFontLocked()
-                }
-                if (!requestAudioFocus()) {
-                    reportError("音频焦点被占用，预览已取消")
-                    return@execute
-                }
-                val gen = previewGeneration.incrementAndGet()
-                _gamePreviewPlaying.value = true
-                _gamePreviewProgress.value = 0f
-                previewFuture = previewExecutor.submit(Runnable {
-                    runGamePreview(gen, sorted)
-                })
-            } catch (e: Exception) {
-                _gamePreviewPlaying.value = false
-                reportError("实时预览失败：${e.message ?: "未知错误"}")
-            }
+            prepareAndLaunchGamePreview(gen)
         }
         return true
     }
 
-    private fun runGamePreview(
-        gen: Int,
+    /** 进度拖动：播放中从落点续播，暂停只落点。 */
+    fun seekGamePreview(fraction: Float) {
+        if (gamePreviewNotes.isEmpty() ||
+            !fraction.isFinite()
+        ) {
+            return
+        }
+        val duration = _gamePreviewDuration.value
+        if (duration <= 0) return
+        val target = fraction.coerceIn(0f, 1f) * duration
+        gamePreviewPositionSec = target
+        _gamePreviewProgress.value =
+            fraction.coerceIn(0f, 1f)
+        if (_gamePreviewPlaying.value) {
+            if (_state.value.isPlaying) {
+                stopGamePreview()
+                return
+            }
+            val gen = previewGeneration.incrementAndGet()
+            previewFuture = previewExecutor.submit(Runnable {
+                runGamePreview(gen, target)
+            })
+        }
+    }
+
+    /**
+     * 起播新预览：主播放/准备中拒绝（返回 false 由
+     * UI 提示先暂停）；播放中再点=暂停，暂停中再
+     * 点=续播。发声恒真实音色包（不跟随主播放
+     * 模式）：已有句柄用已有，无句柄加载内置
+     * TimGM6mb（不走 ensureFontLocked 改全局模式/
+     * 选中库/持久化），加载失败合成回退并明示。
+     */
+    fun toggleGamePreview(
         notes: List<GamePreviewNote>,
-    ) {
-        var track: AudioTrack? = null
-        val active = ArrayDeque<Pair<Double, AuditionHandle>>()
+    ): Boolean {
+        if (_gamePreviewPlaying.value) {
+            pauseGamePreview()
+            return true
+        }
+        if (_gamePreviewPaused.value ||
+            _gamePreviewPreparing.value
+        ) {
+            return resumeGamePreview()
+        }
+        if (notes.isEmpty() || _state.value.isPlaying ||
+            _state.value.isPreparing
+        ) {
+            return false
+        }
+        val normalized = normalizedGamePreview(notes)
+        if (normalized.isEmpty()) return false
+        gamePreviewNotes = normalized
+        _gamePreviewDuration.value =
+            (normalized.last().tick / 20.0) + 1.2
+        gamePreviewPositionSec = 0.0
+        _gamePreviewProgress.value = 0f
+        _gamePreviewPaused.value = true
+        _gamePreviewPreparing.value = true
+        gamePreviewAutoplayIntent = true
+        val gen = previewGeneration.incrementAndGet()
+        controlExecutor.execute {
+            prepareAndLaunchGamePreview(gen)
+        }
+        return true
+    }
+
+    /** control 线程备音色并起渲染（与主播放启停
+     *  同线程串行，防抢合成器竞态）。 */
+    private fun prepareAndLaunchGamePreview(gen: Int) {
         try {
+            if (gen != previewGeneration.get()) return
+            // 试听与预览共用 previewExecutor：旧试听
+            // 先作废等退出，不排队堵预览（反之亦然，
+            // 见 audition 入口 stopGamePreview）。
+            // 本函数已在 control 线程，cancel 的等待
+            // 只等试听线程不死锁。
+            if (previewFuture?.isDone == false &&
+                !_gamePreviewPlaying.value
+            ) {
+                // 上一预览段（暂停/拖动）或试听还在收尾：
+                // 等它退出再动句柄，超时放弃本次起播。
+                val future = previewFuture
+                try {
+                    future?.get(2, TimeUnit.SECONDS)
+                } catch (_: Exception) {
+                    if (gen == previewGeneration.get()) {
+                        _gamePreviewPreparing.value = false
+                        reportError("预览引擎忙，请稍后再点播放")
+                    }
+                    return
+                }
+            }
+            if (gen != previewGeneration.get()) return
+            applyPendingSampleRateLocked()
+            ensureNoteBlockLocked()
+            var handle = fontHandle
+            var label = if (
+                selectedFont != null &&
+                loadedFontId == selectedFont?.id
+            ) {
+                "真实音色 ${selectedFont!!.name}"
+            } else {
+                "真实音色 TimGM6mb（内置）"
+            }
+            if (handle == 0L) {
+                try {
+                    val fallback =
+                        soundFontStore.fallbackEntry()
+                    handle = loadFontHandle(fallback)
+                    installFontHandle(fallback, handle)
+                    label = "真实音色 TimGM6mb（内置）"
+                } catch (_: Exception) {
+                    handle = 0L
+                }
+            }
+            if (gen != previewGeneration.get()) return
+            gamePreviewFontHandle = handle
+            gamePreviewUsingSf2 = handle != 0L
+            _gamePreviewTimbreLabel.value = if (handle != 0L) {
+                label
+            } else {
+                "音色包不可用 · 合成回退"
+            }
+            _gamePreviewPreparing.value = false
+            if (!gamePreviewAutoplayIntent) {
+                _gamePreviewPaused.value =
+                    gamePreviewNotes.isNotEmpty()
+                return
+            }
+            if (_state.value.isPlaying ||
+                _state.value.isPreparing
+            ) {
+                clearGamePreviewSession()
+                reportError("主播放进行中，先暂停再实时预览")
+                return
+            }
+            if (!requestAudioFocus()) {
+                clearGamePreviewSession()
+                reportError("音频焦点被占用，预览已取消")
+                return
+            }
+            val start = gamePreviewPositionSec
+            _gamePreviewPlaying.value = true
+            _gamePreviewPaused.value = false
+            previewFuture = previewExecutor.submit(Runnable {
+                runGamePreview(gen, start)
+            })
+        } catch (e: Exception) {
+            if (gen == previewGeneration.get()) {
+                clearGamePreviewSession()
+                reportError(
+                    "实时预览失败：${e.message ?: "未知错误"}",
+                )
+            }
+        }
+    }
+
+    private data class GamePreviewOff(
+        val frame: Long,
+        val channel: Int,
+        val midi: Int,
+    )
+
+    /**
+     * 预览渲染：帧级时间线分段派发（旧版整块
+     * 2048 帧≈42ms 内音符全挤块首，游戏 tick
+     * 50ms 的节奏被抹平）；同刻先 off 后 on；
+     * CC7 每块按主音量×duck 重申（音量实时跟随，
+     * 不吃主播放通道音量/声像/弯音/踏板）。
+     * 长曲只保留音符表+在响释放队列，逐块渲染
+     * 不整曲预渲染，内存 O(音数)。
+     */
+    private fun runGamePreview(gen: Int, startSec: Double) {
+        val notes = gamePreviewNotes
+        val duration = _gamePreviewDuration.value
+        var track: AudioTrack? = null
+        val usedChannels = notes.map { it.channel }.toSet()
+        val sf2Handle = gamePreviewFontHandle
+        var useSf2 = gamePreviewUsingSf2 && sf2Handle != 0L
+        try {
+            if (notes.isEmpty() || _state.value.isPlaying) {
+                if (gen == previewGeneration.get()) {
+                    clearGamePreviewSession()
+                }
+                return
+            }
             val minBuffer = AudioTrack.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -2913,68 +3220,171 @@ object CorePlayer {
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 throw IllegalStateException("音频输出初始化失败")
             }
+            setupGamePreviewChannels(
+                notes, usedChannels, useSf2, sf2Handle,
+            )
             val buffer = ByteBuffer
                 .allocateDirect(CHUNK_FRAMES * 4)
                 .order(ByteOrder.nativeOrder())
-            val duration = (notes.last().tick / 20.0) + 1.0
-            val chunkSeconds =
-                CHUNK_FRAMES.toDouble() / sampleRate
-            var index = 0
-            var elapsed = 0.0
+            val framesPerTick = sampleRate / 20.0
+            fun frameOf(tick: Int): Long =
+                (tick * framesPerTick).toLong()
+            val totalFrames =
+                (duration * sampleRate).toLong()
+            var frame = (startSec * sampleRate).toLong()
+                .coerceIn(0L, totalFrames)
+            var index = notes.indexOfFirst {
+                frameOf(it.tick) >= frame
+            }
+            if (index < 0) index = notes.size
+            val offs = java.util.PriorityQueue<GamePreviewOff>(
+                compareBy { it.frame },
+            )
             track.play()
-            while (elapsed < duration &&
+            while (frame < totalFrames &&
                 gen == previewGeneration.get()
             ) {
-                while (index < notes.size &&
-                    notes[index].tick / 20.0 <=
-                        elapsed + chunkSeconds
-                ) {
-                    val note = notes[index++]
-                    val spare = (15 downTo 0).firstOrNull {
-                        it != 9 && it !in usedChannels
-                    } ?: if (9 !in usedChannels) 9 else -1
-                    auditionNoteOn(
-                        spare, note.channel, note.program,
-                        note.midi, note.velocity, raw = true,
-                    )?.let {
-                        active.addLast(elapsed + 0.6 to it)
+                // 派发本帧到期事件：off 先于 on
+                while (true) {
+                    val nextOff = offs.peek()
+                    val nextOn = notes.getOrNull(index)
+                    val offDue = nextOff != null &&
+                        nextOff.frame <= frame
+                    val onDue = nextOn != null &&
+                        frameOf(nextOn.tick) <= frame
+                    if (!offDue && !onDue) break
+                    if (offDue) {
+                        val off = offs.poll()!!
+                        gamePreviewNoteOff(
+                            useSf2, sf2Handle,
+                            off.channel, off.midi,
+                        )
+                    }
+                    if (onDue && nextOn != null) {
+                        index++
+                        gamePreviewNoteOn(
+                            useSf2, sf2Handle, nextOn,
+                        )
+                        offs.add(
+                            GamePreviewOff(
+                                frameOf(nextOn.releaseTick),
+                                nextOn.channel, nextOn.midi,
+                            ),
+                        )
                     }
                 }
-                while (active.isNotEmpty() &&
-                    active.first().first <= elapsed
-                ) {
-                    auditionNoteOff(active.removeFirst().second)
-                }
+                val nextEvent = minOf(
+                    notes.getOrNull(index)
+                        ?.let { frameOf(it.tick) }
+                        ?: totalFrames,
+                    offs.peek()?.frame ?: totalFrames,
+                    totalFrames,
+                )
+                val segment = minOf(
+                    CHUNK_FRAMES.toLong(),
+                    maxOf(1L, nextEvent - frame),
+                ).toInt()
+                // 控制操作（音量刷新等）逐段排空，
+                // 不积压到主播放才执行过期操作
                 drainSynthOps()
-                renderChunk(buffer, 0, CHUNK_FRAMES)
+                // 主音量/duck 实时跟随（SF2 CC7 重申；
+                // 合成增益在 noteOn 时取，块间重申
+                // 通道增益作用于在响长音）
+                refreshGamePreviewVolume(
+                    usedChannels, useSf2, sf2Handle,
+                )
                 buffer.clear()
+                try {
+                    if (useSf2) {
+                        NativeSynth.renderMix(
+                            longArrayOf(sf2Handle), 0L,
+                            buffer, 0, segment,
+                        )
+                    } else {
+                        NativeSynth.renderMix(
+                            emptyFontHandles,
+                            noteBlockHandle, buffer, 0,
+                            segment,
+                        )
+                    }
+                } catch (e: Exception) {
+                    if (!useSf2) throw e
+                    // SF2 渲染中途失败：切合成回退续播
+                    // 并明示，不整段哑掉。
+                    useSf2 = false
+                    gamePreviewUsingSf2 = false
+                    _gamePreviewTimbreLabel.value =
+                        "音色包渲染失败 · 合成回退"
+                    setupGamePreviewChannels(
+                        notes, usedChannels, false, 0L,
+                    )
+                    buffer.clear()
+                    NativeSynth.renderMix(
+                        emptyFontHandles, noteBlockHandle,
+                        buffer, 0, segment,
+                    )
+                }
+                buffer.position(0)
                 var written = 0
                 var zeroWrites = 0
-                while (written < CHUNK_FRAMES * 4) {
+                while (written < segment * 4) {
                     if (gen != previewGeneration.get()) break
                     val result = track.write(
-                        buffer,
-                        CHUNK_FRAMES * 4 - written,
+                        buffer, segment * 4 - written,
                         AudioTrack.WRITE_BLOCKING,
                     )
                     if (result < 0) break
                     if (result == 0 && ++zeroWrites > 50) break
                     written += result
                 }
-                elapsed += chunkSeconds
-                _gamePreviewProgress.value =
-                    (elapsed / duration).toFloat()
-                        .coerceIn(0f, 1f)
+                frame += segment
+                // 进度按可听位置（playbackHead），不按
+                // 已写入缓冲位置，暂停续播不跳段。
+                val head = track.playbackHeadPosition
+                    .toLong() and 0xFFFFFFFFL
+                val audible = minOf(
+                    frame,
+                    (startSec * sampleRate).toLong() + head,
+                )
+                gamePreviewPositionSec =
+                    audible.toDouble() / sampleRate
+                if (duration > 0) {
+                    _gamePreviewProgress.value =
+                        (gamePreviewPositionSec / duration)
+                            .toFloat().coerceIn(0f, 1f)
+                }
+            }
+            if (gen == previewGeneration.get() &&
+                frame >= totalFrames
+            ) {
+                // 自然播完清会话，进度归零可重播
+                clearGamePreviewSession()
             }
         } catch (e: Exception) {
             if (gen == previewGeneration.get()) {
+                clearGamePreviewSession()
                 reportError(
                     "实时预览失败：${e.message ?: "未知错误"}",
                 )
             }
         } finally {
-            while (active.isNotEmpty()) {
-                auditionNoteOff(active.removeFirst().second)
+            // 只停预览用过的通道并恢复主播放跟踪状态；
+            // 本段在 previewExecutor 串行，下一段
+            // （续播/拖动）必在本清理之后才 setup。
+            try {
+                for (channel in usedChannels) {
+                    if (useSf2) {
+                        NativeSynth.soundsOff(sf2Handle, channel)
+                    } else if (noteBlockHandle != 0L) {
+                        NoteBlockSynth.soundsOff(
+                            noteBlockHandle, channel,
+                        )
+                    }
+                }
+                restoreGamePreviewChannels(
+                    usedChannels, useSf2, sf2Handle,
+                )
+            } catch (_: Exception) {
             }
             try {
                 track?.pause()
@@ -2982,10 +3392,175 @@ object CorePlayer {
                 track?.release()
             } catch (_: Exception) {
             }
-            if (gen == previewGeneration.get()) {
-                _gamePreviewPlaying.value = false
-                _gamePreviewProgress.value = 0f
+        }
+    }
+
+    private fun gamePreviewGain(): Float =
+        (masterVolume * duckFactor).coerceIn(0f, 1f)
+
+    private fun setupGamePreviewChannels(
+        notes: List<GamePreviewNote>,
+        usedChannels: Set<Int>,
+        useSf2: Boolean,
+        sf2Handle: Long,
+    ) {
+        val programs = HashMap<Int, Pair<Int, Boolean>>()
+        for (note in notes) {
+            programs[note.channel] =
+                note.program to note.isDrums
+        }
+        for (channel in usedChannels) {
+            val (program, drums) = programs[channel]
+                ?: (0 to (channel == 9))
+            if (useSf2) {
+                NativeSynth.setPreset(
+                    sf2Handle, channel, program, drums,
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 11, 127,
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 10, 64,
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 64, 0,
+                )
+                NativeSynth.pitchWheel(
+                    sf2Handle, channel, 8192,
+                )
+            } else if (noteBlockHandle != 0L) {
+                NoteBlockSynth.setPedal(
+                    noteBlockHandle, channel, false,
+                )
+                NoteBlockSynth.setChannelPan(
+                    noteBlockHandle, channel, 0f,
+                )
+                NoteBlockSynth.setChannelBend(
+                    noteBlockHandle, channel, 0f,
+                )
             }
+        }
+        refreshGamePreviewVolume(
+            usedChannels, useSf2, sf2Handle,
+        )
+    }
+
+    private fun refreshGamePreviewVolume(
+        usedChannels: Set<Int>,
+        useSf2: Boolean,
+        sf2Handle: Long,
+    ) {
+        val gain = gamePreviewGain()
+        for (channel in usedChannels) {
+            if (useSf2) {
+                NativeSynth.control(
+                    sf2Handle, channel, 7,
+                    (127 * gain).roundToInt()
+                        .coerceIn(0, 127),
+                )
+            } else if (noteBlockHandle != 0L) {
+                NoteBlockSynth.setChannelGain(
+                    noteBlockHandle, channel, gain,
+                )
+                sentNoteBlockGain[channel] = gain
+            }
+        }
+    }
+
+    private fun restoreGamePreviewChannels(
+        usedChannels: Set<Int>,
+        useSf2: Boolean,
+        sf2Handle: Long,
+    ) {
+        for (channel in usedChannels) {
+            if (useSf2) {
+                NativeSynth.setPreset(
+                    sf2Handle, channel,
+                    channelPrograms[channel], channel == 9,
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 7,
+                    scaledVolumeValue(
+                        channel,
+                        (channelVolumes[channel] * 127f)
+                            .roundToInt(),
+                    ),
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 11,
+                    (channelExpressions[channel] * 127f)
+                        .roundToInt().coerceIn(0, 127),
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 10,
+                    panCcValue(channel),
+                )
+                NativeSynth.control(
+                    sf2Handle, channel, 64,
+                    if (channelPedals[channel]) 127 else 0,
+                )
+                NativeSynth.pitchWheel(
+                    sf2Handle, channel,
+                    (8192 + channelBends[channel] /
+                        channelBendRanges[channel]
+                            .coerceAtLeast(0.01f) *
+                        8192f).roundToInt()
+                        .coerceIn(0, 16383),
+                )
+            } else if (noteBlockHandle != 0L) {
+                NoteBlockSynth.setPedal(
+                    noteBlockHandle, channel,
+                    channelPedals[channel],
+                )
+                sendNoteBlockGain(channel)
+                sendNoteBlockPan(channel)
+                sendNoteBlockBend(
+                    channel, channelBends[channel],
+                )
+            }
+        }
+    }
+
+    private fun gamePreviewNoteOn(
+        useSf2: Boolean,
+        sf2Handle: Long,
+        note: GamePreviewNote,
+    ) {
+        if (useSf2) {
+            NativeSynth.noteOn(
+                sf2Handle, note.channel, note.midi,
+                note.velocity,
+            )
+        } else if (noteBlockHandle != 0L) {
+            val instrument = if (note.isDrums) {
+                NoteBlockMapping.drumInstrumentForPitch(
+                    note.midi,
+                )
+            } else {
+                NoteBlockMapping.instrumentForProgram(
+                    note.program,
+                )
+            }
+            NoteBlockSynth.noteOn(
+                noteBlockHandle, note.channel, instrument,
+                note.midi, note.velocity,
+                gamePreviewGain(), 0f, 0f,
+            )
+        }
+    }
+
+    private fun gamePreviewNoteOff(
+        useSf2: Boolean,
+        sf2Handle: Long,
+        channel: Int,
+        midi: Int,
+    ) {
+        if (useSf2) {
+            NativeSynth.noteOff(sf2Handle, channel, midi)
+        } else if (noteBlockHandle != 0L) {
+            NoteBlockSynth.noteOff(
+                noteBlockHandle, channel, midi,
+            )
         }
     }
 
@@ -3373,7 +3948,9 @@ object CorePlayer {
      */
     private fun stopRenderThreadLocked(): Boolean {
         generation += 1
-        previewGeneration.incrementAndGet()
+        // 主暂停/停渲染时预览同暂停保留进度，
+        // 不只作废代际留假播放态
+        pauseGamePreview()
         synthOps.clear()
         val thread = renderThread
         // 先停并清空已排队音频：解阻塞 write + 杜绝旧尾巴叠加。
@@ -4705,13 +5282,13 @@ object CorePlayer {
                     AudioManager.AUDIOFOCUS_LOSS -> {
                         resumeOnFocusGain.set(false)
                         duckFactor = 1f
-                        previewGeneration.incrementAndGet()
+                        pauseGamePreview()
                         pause(manual = false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                         // 准备中/待自动播也算想播，中断后恢复。
                         resumeOnFocusGain.set(wantsPlayback)
-                        previewGeneration.incrementAndGet()
+                        pauseGamePreview()
                         pause(manual = false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {

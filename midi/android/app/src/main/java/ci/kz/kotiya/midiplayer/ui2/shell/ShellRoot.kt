@@ -369,7 +369,15 @@ fun ShellRoot(
             .sortedBy { manager.state(it).z }
         for (kind in ordered) {
             key(kind) {
-                Box(Modifier.zIndex(manager.state(kind).z.toFloat())) {
+                // z 封顶在全屏点按层（1_000_000）之下：z 随
+                // 开窗/置顶单调涨且持久化，极端累计也不能
+                // 盖过开始菜单与 Dock（1_000_002）抢触摸
+                Box(
+                    Modifier.zIndex(
+                        manager.state(kind).z
+                            .coerceAtMost(999_999).toFloat(),
+                    ),
+                ) {
                     Win2Frame(
                         kind = kind,
                         state = manager.state(kind),
@@ -402,13 +410,15 @@ fun ShellRoot(
         // Win11 开始菜单：底部居中，桌面端固定 640 宽；
         // 窄屏只留 24dp 总边距。widthIn 必须在 fillMaxWidth 前，
         // 否则 fill 先锁死整屏宽，max 上限失效导致面板铺满。
+        // 外层 Box 只包内容不 fillMaxWidth：菜单关时
+        // AnimatedVisibility 尺寸为 0，整层宽 0 不占位、
+        // 不拦 Dock 触摸（旧版整宽+底部 padding 在屏底
+        // 留一条约 96dp 高的占位带，虽 z 低于 Dock 仍是
+        // 整层失效的嫌疑面，27.8.11 拆掉）。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
                 .padding(
-                    start = ShellTokens.PageMargin,
-                    end = ShellTokens.PageMargin,
                     bottom = ShellTokens.BottomSafeInset + ShellTokens.TitleGap,
                 )
                 .zIndex(1_000_001f),

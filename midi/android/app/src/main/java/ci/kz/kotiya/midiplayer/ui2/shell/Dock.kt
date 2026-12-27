@@ -1,6 +1,8 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -12,6 +14,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -64,6 +71,11 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,10 +92,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -104,16 +119,12 @@ import java.util.Locale
 import ui.feice.mochi.basic.MochiAvatar
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
-import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiItem
-import ui.feice.mochi.basic.MochiProgressRing
 import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiSurface
-import ui.feice.mochi.basic.MochiVerticalDivider
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -271,10 +282,12 @@ internal fun windowContextMenuItems(
  * Windows 11 式底部居中任务栏：一整条悬浮玻璃胶囊居中，
  * 内含四格开始按钮、固定/运行窗口、分隔线与圆形封面进度钮。
  * 平板横屏不贴边、不靠左，空间利用与 Win11 一致。
- * Mochi 化口径：胶囊补真背景模糊（与窗口/开始菜单同采样
- * 环境光底布）；开始钮/Dock 图标/封面钮换 MochiIconButton
- * （按压放大+跟手+高光），封面进度换 MochiProgressRing，
- * Dock 图标长按出 MochiContextMenu 窗口菜单。整条不换
+ * 原生口径（27.8.11 kotiya 真机反馈「全都没有反馈、点开
+ * 也没功能」，要求底下也用原生的）：胶囊补真背景模糊
+ * （与窗口/开始菜单同采样环境光底布）；开始钮/Dock 图标/
+ * 封面钮全换原生 combinedClickable（按压加深+缩放+波纹+
+ * 震动），封面进度换原生 CircularProgressIndicator，Dock
+ * 图标长按出原生 DropdownMenu 窗口菜单。整条不换
  * MochiTabBar：它强制单选、无横滚、格宽固定，装不下
  * 固定+运行最多 16 窗、也表达不了无焦点/最小化态，
  * 硬套必丢横滚与点按最小化语义，故胶囊结构保留。
@@ -328,23 +341,23 @@ fun ShellDock(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
     ) {
-        MochiIconButton(
+        DockNativeButton(
             onClick = onToggleStartMenu,
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                contentDescription = "开始菜单"
-                stateDescription = if (startMenuOpen) "已打开" else "已关闭"
-            },
-            style = MochiButtonStyle.Tonal,
-            colors = shellMochiColors(
-                container = if (startMenuOpen) {
-                    ShellTokens.TextPrimary
-                } else {
-                    ShellTokens.TextPrimary.copy(alpha = 0.10f)
-                },
-                content = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
-            ),
-            cornerRadius = ShellTokens.CornerSmall,
             size = slotDp,
+            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+            container = if (startMenuOpen) {
+                ShellTokens.TextPrimary
+            } else {
+                ShellTokens.TextPrimary.copy(alpha = 0.10f)
+            },
+            // 已打开是实色选中态，按压再压暗一档仍看得见
+            pressedContainer = if (startMenuOpen) {
+                ShellTokens.TextPrimary.copy(alpha = 0.72f)
+            } else {
+                ShellTokens.TextPrimary.copy(alpha = 0.32f)
+            },
+            contentDescription = "开始菜单",
+            stateDescription = if (startMenuOpen) "已打开" else "已关闭",
         ) {
             WindowsMark(
                 color = if (startMenuOpen) ShellTokens.GlassTint else ShellTokens.TextPrimary,
@@ -381,37 +394,35 @@ fun ShellDock(
             }
         }
         DockDivider()
-        MochiIconButton(
+        DockNativeButton(
             onClick = {
                 onDismissStartMenu()
                 onCoverClick()
             },
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                contentDescription = "当前曲目 ${cover.title}"
-                stateDescription = when {
-                    cover.isPreparing -> "准备中"
-                    cover.isPlaying -> "正在播放"
-                    else -> "已暂停"
-                }
-            },
-            style = MochiButtonStyle.Tonal,
-            colors = shellMochiColors(
-                container = Color.Transparent,
-                content = ShellTokens.TextPrimary,
-            ),
-            cornerRadius = slotDp / 2,
             size = slotDp,
+            shape = CircleShape,
+            container = Color.Transparent,
+            pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.32f),
+            contentDescription = "当前曲目 ${cover.title}",
+            stateDescription = when {
+                cover.isPreparing -> "准备中"
+                cover.isPlaying -> "正在播放"
+                else -> "已暂停"
+            },
         ) {
-            // Mochi 环形进度：弹簧过渡+圆头弧，轨道/进度色
-            // 沿用旧口径；准备中中心转圈（同 Studio/曲库
-            // 列表），不与暂停混淆。
-            MochiProgressRing(
-                progress = cover.progress.coerceIn(0f, 1f),
-                size = slotDp - 2.dp,
-                strokeWidth = 2.dp,
-                color = ShellTokens.TextPrimary,
-                trackColor = ShellTokens.TextPrimary.copy(alpha = 0.25f),
+            // 原生环形进度：轨道/进度色沿用旧口径；准备中
+            // 中心转圈（同 Studio/曲库列表），不与暂停混淆。
+            Box(
+                Modifier.size(slotDp - 2.dp),
+                contentAlignment = Alignment.Center,
             ) {
+                CircularProgressIndicator(
+                    progress = { cover.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxSize(),
+                    color = ShellTokens.TextPrimary,
+                    strokeWidth = 2.dp,
+                    trackColor = ShellTokens.TextPrimary.copy(alpha = 0.25f),
+                )
                 Box(
                     Modifier
                         .size(slotDp - 8.dp)
@@ -420,10 +431,6 @@ fun ShellDock(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (cover.isPreparing) {
-                        // 保留 Material 不定转圈：仓内实证的
-                        // MochiProgressRing 只有定值 progress，
-                        // MochiWavyProgressBar 是横条装不进
-                        // 圆形封面位，无不定环 API 可换。
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 2.dp,
@@ -462,11 +469,88 @@ private fun WindowsMark(color: Color) {
 
 @Composable
 private fun DockDivider() {
-    MochiVerticalDivider(
-        modifier = Modifier.height(32.dp),
-        thickness = 0.5.dp,
-        color = ShellTokens.TextPrimary.copy(alpha = 0.16f),
+    Box(
+        Modifier
+            .width(0.5.dp)
+            .height(32.dp)
+            .background(ShellTokens.TextPrimary.copy(alpha = 0.16f)),
     )
+}
+
+/**
+ * Dock 原生按钮（27.8.11）：combinedClickable 真点按/长按，
+ * 按下即加深底色（pressedContainer）+ 缩到 0.92 + 原生
+ * 波纹，松手触发并震动；长按震动更重并出菜单。旧
+ * MochiIconButton 按压底色只有 8% 透明（shellMochiColors
+ * pressedContainer alpha 0.08，库里再乘 pressAmount），
+ * 玻璃胶囊上几乎看不见、且库内 playTapHaptic 未接线无
+ * 震动，真机反馈「全都没有反馈」。选中/运行态由调用方
+ * container 表达（开始实色、聚焦 20%、运行小点）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DockNativeButton(
+    onClick: () -> Unit,
+    size: androidx.compose.ui.unit.Dp,
+    shape: androidx.compose.ui.graphics.Shape,
+    container: Color,
+    pressedContainer: Color,
+    contentDescription: String,
+    stateDescription: String,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = tween(110),
+        label = "dockPressScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) pressedContainer else container,
+        animationSpec = tween(110),
+        label = "dockPressBg",
+    )
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bg)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(
+                    bounded = true,
+                    color = ShellTokens.TextPrimary,
+                ),
+                onClick = {
+                    haptic.performHapticFeedback(
+                        HapticFeedbackType.LongPress,
+                    )
+                    onClick()
+                },
+                onLongClick = onLongClick?.let { longClick ->
+                    {
+                        haptic.performHapticFeedback(
+                            HapticFeedbackType.LongPress,
+                        )
+                        longClick()
+                    }
+                },
+            )
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = contentDescription
+                this.stateDescription = stateDescription
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
 }
 
 @Composable
@@ -481,48 +565,37 @@ private fun DockIcon(
     onMenuAction: (() -> Unit) -> Unit,
     manager: Win2Manager,
 ) {
-    // 长按窗口菜单（新增手势，点按语义不变）：打开/还原/
-    // 置顶/最大化/最小化/关闭直达 manager；横滚中移动
-    // 过阈值菜单自动放弃、滚动照常接管。
-    MochiContextMenu(
-        items = windowContextMenuItems(
-            kind = kind,
-            running = running,
-            minimized = minimized,
-            maximized = maximized,
-            focused = focused,
-            onOpen = { onMenuAction { manager.open(kind) } },
-            onToggleMaximize = { onMenuAction { manager.toggleMaximize(kind) } },
-            onMinimize = { onMenuAction { manager.minimize(kind) } },
-            onClose = { onMenuAction { manager.close(kind) } },
-        ),
-        shape = RoundedCornerShape(ShellTokens.CornerSmall),
-        cornerRadius = ShellTokens.CornerSmall,
-    ) {
-        MochiIconButton(
+    // 长按窗口菜单（原生 DropdownMenu，点按语义不变）：
+    // 打开/还原/置顶/最大化/最小化/关闭直达 manager，与
+    // windowContextMenuItems（桌面图标长按）同一套动作与
+    // 可见条件；横滚中移动过阈值 combinedClickable 自动
+    // 放弃、滚动照常接管，不误触。
+    var menuOpen by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    fun menuAction(action: () -> Unit) {
+        menuOpen = false
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onMenuAction(action)
+    }
+    Box {
+        DockNativeButton(
             onClick = onClick,
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                contentDescription = kind.title
-                stateDescription = when {
-                    focused -> "当前窗口"
-                    minimized -> "已最小化"
-                    running -> "已打开"
-                    else -> "未打开"
-                }
-            },
-            style = MochiButtonStyle.Tonal,
-            colors = shellMochiColors(
-                container = if (focused) {
-                    ShellTokens.TextPrimary.copy(alpha = 0.20f)
-                } else {
-                    Color.Transparent
-                },
-                content = ShellTokens.TextPrimary,
-            ),
-            cornerRadius = ShellTokens.CornerSmall,
+            onLongClick = { menuOpen = true },
             size = slotDp,
-            // 在横滚行里：滑滚过阈值让给滚动，不误触点按
-            behavior = MochiButtonDefaults.behavior(yieldToScroll = true),
+            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+            container = if (focused) {
+                ShellTokens.TextPrimary.copy(alpha = 0.20f)
+            } else {
+                Color.Transparent
+            },
+            pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.32f),
+            contentDescription = kind.title,
+            stateDescription = when {
+                focused -> "当前窗口"
+                minimized -> "已最小化"
+                running -> "已打开"
+                else -> "未打开"
+            },
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
@@ -540,9 +613,128 @@ private fun DockIcon(
                     Modifier
                         .size(5.dp)
                         .background(
-                            if (running) ShellTokens.TextPrimary else Color.Transparent,
+                            if (running) {
+                                ShellTokens.TextPrimary
+                            } else {
+                                Color.Transparent
+                            },
                             CircleShape,
                         ),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+            containerColor = ShellTokens.GlassTint,
+            shape = RoundedCornerShape(ShellTokens.CornerSmall),
+        ) {
+            val itemColors = MenuDefaults.itemColors(
+                textColor = ShellTokens.TextPrimary,
+                leadingIconColor = ShellTokens.TextPrimary,
+            )
+            when {
+                !running -> DropdownMenuItem(
+                    text = { Text("打开窗口") },
+                    leadingIcon = {
+                        Icon(
+                            kind.icon(), contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    colors = itemColors,
+                    onClick = { menuAction { manager.open(kind) } },
+                )
+                minimized -> DropdownMenuItem(
+                    text = { Text("还原窗口") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    colors = itemColors,
+                    onClick = { menuAction { manager.open(kind) } },
+                )
+                !focused -> DropdownMenuItem(
+                    text = { Text("置顶窗口") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.VerticalAlignTop,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    colors = itemColors,
+                    onClick = { menuAction { manager.open(kind) } },
+                )
+            }
+            if (running) {
+                DropdownMenuItem(
+                    text = {
+                        Text(if (maximized) "还原大小" else "最大化")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            if (maximized) {
+                                Icons.Filled.FullscreenExit
+                            } else {
+                                Icons.Filled.Fullscreen
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    trailingIcon = if (maximized) {
+                        {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "已最大化",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    colors = itemColors,
+                    onClick = {
+                        menuAction { manager.toggleMaximize(kind) }
+                    },
+                )
+                if (!minimized) {
+                    DropdownMenuItem(
+                        text = { Text("最小化") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Remove,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        colors = itemColors,
+                        onClick = {
+                            menuAction { manager.minimize(kind) }
+                        },
+                    )
+                }
+                HorizontalDivider(
+                    color = ShellTokens.TextPrimary.copy(alpha = 0.16f),
+                )
+                DropdownMenuItem(
+                    text = { Text("关闭窗口") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    colors = MenuDefaults.itemColors(
+                        textColor = Color(0xFFE5484D),
+                        leadingIconColor = Color(0xFFE5484D),
+                    ),
+                    onClick = { menuAction { manager.close(kind) } },
                 )
             }
         }

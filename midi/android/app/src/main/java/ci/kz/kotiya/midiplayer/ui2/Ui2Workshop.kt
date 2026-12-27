@@ -18,6 +18,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -3710,37 +3712,94 @@ internal fun Ui2WorkshopPanel(
             Spacer(Modifier.height(10.dp))
             // 实时预览：与注入同一批 effectiveNotes
             // （移调/静音/音色/叠加/来源跟随），pitch
-            // 直算不折叠、居中。改参数自动停，防旧
-            // 参数冒充新效果。
+            // 直算不折叠、居中，发声用真实音色包采样
+            // （不可用才合成回退并明示）。播放/暂停/
+            // 拖动；改参数自动停清会话，防旧参数冒充。
             run {
                 val previewPlaying by CorePlayer
                     .gamePreviewPlaying.collectAsState()
+                val previewPaused by CorePlayer
+                    .gamePreviewPaused.collectAsState()
+                val previewPreparing by CorePlayer
+                    .gamePreviewPreparing.collectAsState()
                 val previewProgress by CorePlayer
                     .gamePreviewProgress.collectAsState()
+                val previewTimbre by CorePlayer
+                    .gamePreviewTimbreLabel.collectAsState()
+                val previewActive = previewPlaying ||
+                    previewPaused || previewPreparing
+                var previewScrub by remember {
+                    mutableStateOf<Float?>(null)
+                }
+                // 参数指纹补全：旧版漏混音台静音/独奏/
+                // 通道音量/当前播放曲（mixerApplies 随
+                // 它变）与扫描结果身份，改这些旧预览
+                // 照播冒充新效果。
                 val previewKey = listOf(
                     sourceKindName, song?.id,
+                    System.identityHashCode(parsed),
                     soundOverrides, mutedVoices,
-                    layerEnabled, layerSound, applyMixer,
-                    if (applyMixer) transpose else 0,
+                    layerEnabled, layerSound, mixerApplies,
+                    if (mixerApplies) mutedChannels
+                    else emptySet(),
+                    if (mixerApplies) soloChannels
+                    else emptySet(),
+                    if (mixerApplies) channelUserVolumes
+                    else emptyMap(),
+                    if (mixerApplies) transpose else 0,
+                    if (mixerApplies) currentSong?.id
+                    else null,
                     selectedArchivePath,
+                    System.identityHashCode(
+                        selectedArchiveScan,
+                    ),
                 )
                 LaunchedEffect(previewKey) {
-                    if (previewPlaying) {
+                    if (CorePlayer.gamePreviewActive) {
                         CorePlayer.stopGamePreview()
                     }
+                    previewScrub = null
                 }
                 DisposableEffect(Unit) {
                     onDispose { CorePlayer.stopGamePreview() }
                 }
+                // 游戏音色 → GM 真实采样：MC harp 本体
+                // 钢琴类、bell 钟琴类、bass 原声贝斯；
+                // 旧版 flute→41 小提琴、bell→8 钢片琴、
+                // bass→33 电贝斯全偏。与 iOS 逐项一致。
                 fun programFor(sound: Sound): Int =
                     when (sound) {
                         Sound.HARP -> 0
-                        Sound.BASS -> 33
+                        Sound.BASS -> 32
                         Sound.GUITAR -> 24
-                        Sound.FLUTE -> 40
-                        Sound.BELL -> 8
+                        Sound.FLUTE -> 73
+                        Sound.BELL -> 9
                         Sound.DRUMS -> 0
                     }
+                // 存档鼓件 bd/snare/hat+pitch → GM 鼓
+                // 音高（drumMap 逆查最近档；旧版不在
+                // Sound 里全落 harp 高音）。
+                fun drumMidiFor(
+                    name: String, pitch: Double,
+                ): Int? {
+                    val table = mapOf(
+                        "bd" to listOf(
+                            0.8 to 41, 0.9 to 43, 1.0 to 36,
+                            1.1 to 47, 1.2 to 48, 1.3 to 50,
+                        ),
+                        "snare" to listOf(
+                            0.8 to 39, 1.0 to 38,
+                        ),
+                        "hat" to listOf(
+                            0.6 to 49, 0.65 to 57, 0.7 to 37,
+                            0.8 to 46, 0.85 to 51, 0.9 to 44,
+                            1.0 to 42, 1.2 to 54,
+                        ),
+                    )
+                    return table[name]?.minByOrNull {
+                        kotlin.math.abs(it.first - pitch)
+                    }?.second
+                }
                 val previewTitle = if (
                     sourceKind == Ui2SourceKind.SONG
                 ) {
@@ -3796,10 +3855,32 @@ internal fun Ui2WorkshopPanel(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "游戏同参数",
+                                if (previewPreparing) {
+                                    "音色包准备中…"
+                                } else {
+                                    previewTimbre
+                                },
                                 fontSize = 11.sp,
                                 color = Win.TextDim,
+                                maxLines = 1,
+                                overflow =
+                                    TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (previewActive) {
+                                Text(
+                                    "停止",
+                                    fontSize = 12.sp,
+                                    fontWeight =
+                                        FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable {
+                                            CorePlayer
+                                                .stopGamePreview()
+                                        }
+                                        .padding(4.dp),
+                                )
+                            }
                         }
                         Row(
                             verticalAlignment =
@@ -3809,79 +3890,109 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             MochiIconButton(
                                 onClick = {
-                                    if (previewPlaying) {
-                                        CorePlayer
-                                            .stopGamePreview()
-                                    } else {
-                                        val notes = if (
-                                            sourceKind ==
-                                                Ui2SourceKind.SONG
-                                        ) {
-                                            val current = parsed
-                                            if (current == null) {
-                                                emptyList()
+                                    when {
+                                        previewPlaying ->
+                                            CorePlayer
+                                                .pauseGamePreview()
+                                        previewPaused ||
+                                            previewPreparing -> {
+                                            if (!CorePlayer
+                                                    .resumeGamePreview()
+                                            ) {
+                                                status =
+                                                    "主播放进行中，先暂停再实时预览"
+                                                statusError = true
+                                            }
+                                        }
+                                        else -> {
+                                            val notes = if (
+                                                sourceKind ==
+                                                    Ui2SourceKind.SONG
+                                            ) {
+                                                val current = parsed
+                                                if (current == null) {
+                                                    emptyList()
+                                                } else {
+                                                    // 力度按游戏
+                                                    // volume 直算：
+                                                    // 旧逆公式丢
+                                                    // 通道音量/叠加
+                                                    MusicExporter
+                                                        .effectiveNotes(
+                                                            current,
+                                                            optionsFor(16),
+                                                        ).map { note ->
+                                                            CorePlayer
+                                                                .GamePreviewNote(
+                                                                    tick = note.gameTick,
+                                                                    program = programFor(note.sound),
+                                                                    midi = note.midi,
+                                                                    velocity = (note.volume.coerceIn(0.0, 1.0) * 127)
+                                                                        .roundToInt()
+                                                                        .coerceIn(1, 127),
+                                                                    isDrums = note.sound == Sound.DRUMS,
+                                                                )
+                                                        }
+                                                }
                                             } else {
-                                                MusicExporter
-                                                    .effectiveNotes(
-                                                        current,
-                                                        optionsFor(16),
-                                                    ).map { note ->
+                                                selectedArchiveScan
+                                                    ?.events
+                                                    ?.mapNotNull { event ->
+                                                        val pitch =
+                                                            event.pitch
+                                                                ?: return@mapNotNull null
+                                                        if (pitch <= 0 ||
+                                                            !pitch.isFinite()
+                                                        ) {
+                                                            return@mapNotNull null
+                                                        }
+                                                        val velocity =
+                                                            ((event.volume ?: 1.0)
+                                                                .coerceIn(0.0, 1.0) * 127)
+                                                                .roundToInt()
+                                                                .coerceIn(1, 127)
+                                                        val name = event.sound
+                                                            .removePrefix("note.")
+                                                        val drum = drumMidiFor(
+                                                            name, pitch,
+                                                        )
+                                                        if (drum != null) {
+                                                            return@mapNotNull CorePlayer
+                                                                .GamePreviewNote(
+                                                                    tick = event.tick.coerceAtLeast(0),
+                                                                    program = 0,
+                                                                    midi = drum,
+                                                                    velocity = velocity,
+                                                                    isDrums = true,
+                                                                )
+                                                        }
+                                                        val sound = Sound
+                                                            .fromId(name)
+                                                        val midi = (
+                                                            sound.base +
+                                                                12 * kotlin.math.log2(pitch)
+                                                            ).roundToInt()
+                                                            .coerceIn(0, 127)
                                                         CorePlayer
                                                             .GamePreviewNote(
-                                                                tick = note.gameTick,
-                                                                channel = note.channel,
-                                                                program = programFor(note.sound),
-                                                                midi = note.midi,
-                                                                velocity = ((note.volume - 0.35) / 0.65 * 127)
-                                                                    .toInt()
-                                                                    .coerceIn(1, 127),
+                                                                tick = event.tick.coerceAtLeast(0),
+                                                                program = programFor(sound),
+                                                                midi = midi,
+                                                                velocity = velocity,
+                                                                isDrums = false,
                                                             )
-                                                    }
+                                                    }.orEmpty()
                                             }
-                                        } else {
-                                            selectedArchiveScan
-                                                ?.events
-                                                ?.mapNotNull { event ->
-                                                    val pitch =
-                                                        event.pitch
-                                                            ?: return@mapNotNull null
-                                                    if (pitch <= 0) {
-                                                        return@mapNotNull null
-                                                    }
-                                                    val sound = Sound
-                                                        .fromId(
-                                                            event.sound
-                                                                .removePrefix("note."),
-                                                        )
-                                                    val midi = if (
-                                                        sound == Sound.DRUMS
-                                                    ) {
-                                                        60
-                                                    } else {
-                                                        (sound.base +
-                                                            12 * kotlin.math.log2(pitch))
-                                                            .toInt()
-                                                            .coerceIn(0, 127)
-                                                    }
-                                                    CorePlayer
-                                                        .GamePreviewNote(
-                                                            tick = event.tick.coerceAtLeast(0),
-                                                            channel = if (sound == Sound.DRUMS) 9 else 0,
-                                                            program = programFor(sound),
-                                                            midi = midi,
-                                                            velocity = 100,
-                                                        )
-                                                }.orEmpty()
-                                        }
-                                        if (notes.isEmpty()) {
-                                            status = "还没有可预览的音，先选歌或识别存档"
-                                            statusError = true
-                                        } else if (
-                                            !CorePlayer
-                                                .toggleGamePreview(notes)
-                                        ) {
-                                            status = "主播放进行中，先暂停再实时预览"
-                                            statusError = true
+                                            if (notes.isEmpty()) {
+                                                status = "还没有可预览的音，先选歌或识别存档"
+                                                statusError = true
+                                            } else if (
+                                                !CorePlayer
+                                                    .toggleGamePreview(notes)
+                                            ) {
+                                                status = "主播放进行中，先暂停再实时预览"
+                                                statusError = true
+                                            }
                                         }
                                     }
                                 },
@@ -3889,7 +4000,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     if (previewPlaying) {
-                                        "■"
+                                        "❚❚"
                                     } else {
                                         "▶"
                                     },
@@ -3910,33 +4021,36 @@ internal fun Ui2WorkshopPanel(
                                     overflow =
                                         TextOverflow.Ellipsis,
                                 )
-                                Box(
-                                    Modifier.fillMaxWidth()
-                                        .height(4.dp)
-                                        .background(
-                                            Win.TextDim.copy(
-                                                alpha = 0.3f,
-                                            ),
-                                            Ui2.InnerRadius,
-                                        ),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth(
-                                                previewProgress
-                                                    .coerceIn(0f, 1f),
-                                            )
-                                            .height(4.dp)
-                                            .background(
-                                                Win.TextMain,
-                                                Ui2.InnerRadius,
-                                            ),
-                                    )
-                                }
+                                Slider(
+                                    value = previewScrub
+                                        ?: previewProgress
+                                            .coerceIn(0f, 1f),
+                                    onValueChange = {
+                                        previewScrub = it
+                                    },
+                                    onValueChangeFinished = {
+                                        previewScrub?.let {
+                                            CorePlayer
+                                                .seekGamePreview(it)
+                                        }
+                                        previewScrub = null
+                                    },
+                                    valueRange = 0f..1f,
+                                    enabled = previewActive,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics {
+                                            contentDescription =
+                                                "实时预览进度"
+                                        },
+                                )
                                 Text(
                                     previewRange,
                                     fontSize = 11.sp,
                                     color = Win.TextDim,
+                                    maxLines = 1,
+                                    overflow =
+                                        TextOverflow.Ellipsis,
                                 )
                             }
                         }

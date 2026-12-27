@@ -1079,6 +1079,8 @@ final class CorePlayer: ObservableObject {
     // MARK: 播放控制
 
     func play() {
+        // 主播放接管：预览先停，不叠声不抢合成器
+        if gamePreviewActive { stopGamePreview() }
         // SF2 后台加载中且已登记起播意图：不重复触发
         if pendingPlayAfterPrep { return }
         if isPreparing {
@@ -1118,6 +1120,12 @@ final class CorePlayer: ObservableObject {
     }
 
     func pause() {
+        // 只有预览在响时远程/锁屏暂停作用于预览，
+        // 不走主暂停把合成引擎停掉留假进度
+        if gamePreviewActive, !wantsPlayback {
+            pauseGamePreview()
+            return
+        }
         // 中断期间手动暂停：清中断前意图，中断结束
         // 不自动续播（中断自身触发的 pause 在回调里
         // 于 pause 后才登记意图，不被此处误清）。
@@ -1407,11 +1415,14 @@ final class CorePlayer: ObservableObject {
 
     func setSoundMode(_ mode: CoreSoundMode) {
         guard mode != soundMode else { return }
+        // 音色口径变了：旧预览停下防冒充新参数
+        if gamePreviewActive { stopGamePreview() }
         soundMode = mode
         rebuildAtCurrentPosition()
     }
 
     func setSoundFont(id: String) {
+        if gamePreviewActive { stopGamePreview() }
         let previous = soundFontID
         soundFontID = id
         UserDefaults.standard.set(id, forKey: "selectedSoundFont")
@@ -1446,6 +1457,7 @@ final class CorePlayer: ObservableObject {
         guard clamped != masterVolume else { return }
         masterVolume = clamped
         synth.setMasterGain(Double(masterVolume))
+        gamePreviewMasterVolumeChanged()
         if soundMode == .soundFont { scheduleRebuild() }
     }
 
@@ -1680,73 +1692,558 @@ final class CorePlayer: ObservableObject {
     private var auditionPlayer: AVMIDIPlayer?
     private var auditionSeq: UInt64 = 0
 
-    // MARK: 工坊实时预览（游戏同参数）
+    // MARK: 工坊实时预览（游戏同参数·真实音色包）
     /// 预览音：tick=游戏 tick（20/s），midi=移调后
-    /// 实际音高（pitch 直算等效），instrument=导出
-    /// 音色。居中发声不吃通道声像/弯音/移调。
+    /// 实际音高（pitch 直算等效，不折叠），program=
+    /// 游戏音色映射的 GM 真实采样乐器（见
+    /// WorkshopUI.previewProgram），isDrums 走 GM
+    /// 鼓组通道 9，instrument 仅音色包不可用时合成
+    /// 回退用。居中发声，不吃主播放通道声像/弯音/
+    /// 移调/静音（静音与移调已在 effectiveNotes 里
+    /// 决定这批音本身）。
     struct GamePreviewNote {
         var tick: Int
         var midi: Int
         var velocity: Int
+        var program: Int
+        var isDrums: Bool
         var instrument: CoreNBInstrument
+        /// 释放时刻（游戏 tick）：起播时按音色与同键
+        /// 下一音算好，见 normalizedGamePreview。
+        var releaseTick: Int = 0
+        var channel: Int {
+            if isDrums { return 9 }
+            // 每种乐器固定通道：同通道中途换 program
+            // 会让在响长音串音色；五种旋律音色各占一道。
+            switch program {
+            case 32: return 1   // bass
+            case 24: return 2   // guitar
+            case 73: return 3   // flute
+            case 9: return 4    // bell
+            default: return 0   // harp 及其余
+            }
+        }
     }
-    @Published var gamePreviewPlaying = false
-    @Published var gamePreviewProgress: Double = 0
+    @Published private(set) var gamePreviewPlaying = false
+    /// 已备好/已暂停的预览会话（可续播/拖动，与
+    /// 「从未播过」区分，UI 图标与滑杆据此）。
+    @Published private(set) var gamePreviewPaused = false
+    @Published private(set) var gamePreviewPreparing = false
+    @Published private(set) var gamePreviewProgress: Double = 0
+    @Published private(set) var gamePreviewDuration: Double = 0
+    /// 实际发声口径明示：真实音色包名，或合成回退。
+    @Published private(set) var gamePreviewTimbreLabel =
+        "真实音色包"
     private var gamePreviewTimer: Timer?
     private var gamePreviewNotes: [GamePreviewNote] = []
     private var gamePreviewIndex = 0
     private var gamePreviewStart: Date?
-    private var gamePreviewDuration: Double = 0
+    private var gamePreviewStartPosition: Double = 0
+    private var gamePreviewPosition: Double = 0
+    private var gamePreviewPlayer: AVMIDIPlayer?
+    private var gamePreviewUsingSoundFont = false
+    private var gamePreviewGeneration = 0
+    /// 准备中是否备好自动播（暂停/拖动/音量重备共用意图）
+    private var gamePreviewAutoplayIntent = false
+    /// 合成回退在响声部（seq 精确释放，不再
+    /// stopAll 误杀主播放；旧版预览音从不 noteOff，
+    /// 长笛 sustain 声部只进不出叠成嗡鸣）。
+    private var gamePreviewVoices:
+        [(seq: UInt64, channel: Int, pitch: Int,
+          releaseAt: Double)] = []
+    private var gamePreviewVolumeWork: DispatchWorkItem?
+    private static let gamePreviewQueue = DispatchQueue(
+        label: "core.game-preview-prep",
+        qos: .userInitiated)
 
-    func toggleGamePreview(notes: [GamePreviewNote]) {
+    var gamePreviewActive: Bool {
+        gamePreviewPlaying || gamePreviewPaused
+            || gamePreviewPreparing
+    }
+
+    /// 归一化：首音 tick 归零（注入 tick 含 5 tick
+    /// 起始偏移/存档绝对 tick，预览不留死寂前奏，
+    /// 音间隔不变）、排序、钳制、算释放时刻。
+    /// 游戏音是一次性采样衰减、无 noteOff；SF2 持续
+    /// 音色（长笛）必须给释放：旋律 1.0s、长笛
+    /// 0.45s、鼓 0.3s，且不晚于同通道同音高下一音
+    /// 前 1 tick（同键 noteOff 晚到会掐掉新音）。
+    private static func normalizedGamePreview(
+        _ notes: [GamePreviewNote]
+    ) -> [GamePreviewNote] {
+        guard let first = notes.map(\.tick).min()
+        else { return [] }
+        var sorted = notes.map { note -> GamePreviewNote in
+            var note = note
+            note.tick = max(0, note.tick - first)
+            note.midi = min(127, max(0, note.midi))
+            note.velocity = min(127, max(1, note.velocity))
+            note.program = min(127, max(0, note.program))
+            return note
+        }.sorted {
+            $0.tick != $1.tick ? $0.tick < $1.tick
+                : $0.channel < $1.channel
+        }
+        var nextTickByKey: [Int: Int] = [:]
+        for index in sorted.indices.reversed() {
+            let note = sorted[index]
+            let hold = note.isDrums ? 6
+                : (note.program == 73 ? 9 : 20)
+            var release = note.tick + hold
+            let key = note.channel * 128 + note.midi
+            if let next = nextTickByKey[key] {
+                release = min(release, max(note.tick + 1,
+                                           next - 1))
+            }
+            sorted[index].releaseTick = release
+            nextTickByKey[key] = note.tick
+        }
+        return sorted
+    }
+
+    /// 起播新预览。主播放进行中拒绝（不抢合成器/
+    /// 不叠声），返回 false 由 UI 明示先暂停。
+    @discardableResult
+    func toggleGamePreview(notes: [GamePreviewNote]) -> Bool {
         if gamePreviewPlaying {
-            stopGamePreview()
-            return
+            pauseGamePreview()
+            return true
         }
-        guard !notes.isEmpty, synth.startIfNeeded() else {
-            return
+        if gamePreviewPaused || gamePreviewPreparing {
+            return resumeGamePreview()
         }
-        gamePreviewNotes = notes.sorted { $0.tick < $1.tick }
-        gamePreviewIndex = 0
+        guard !notes.isEmpty else { return false }
+        guard !wantsPlayback else {
+            errorMessage = "主播放进行中，先暂停再实时预览"
+            return false
+        }
+        stopGamePreview()
+        let normalized = Self.normalizedGamePreview(notes)
+        guard !normalized.isEmpty else { return false }
+        gamePreviewNotes = normalized
         gamePreviewDuration = Double(
-            gamePreviewNotes.last?.tick ?? 0) / 20.0 + 1.0
-        gamePreviewStart = Date()
-        gamePreviewPlaying = true
+            normalized.last?.tick ?? 0) / 20.0 + 1.2
+        gamePreviewPosition = 0
         gamePreviewProgress = 0
-        let timer = Timer(timeInterval: 0.025, repeats: true) {
-            [weak self] _ in self?.gamePreviewTick()
+        gamePreviewPaused = true
+        prepareGamePreview(at: 0, autoplay: true)
+        return true
+    }
+
+    /// 后台备 SF2：SMF 构建+整库加载不堵主线程
+    /// （长曲数万音+大库同步加载曾卡 UI）。候选链：
+    /// 真实模式用所选库 → 内置 TimGM6mb → 合成回退
+    /// 并明示；音符盒模式直接用内置库（预览恒真实
+    /// 音色，不跟随主播放模式），不为预览加载
+    /// 79MB 大库。代际守卫：备好前改参/切页/停播
+    /// 的过期结果直接丢弃。
+    private func prepareGamePreview(at position: Double,
+                                    autoplay: Bool) {
+        gamePreviewGeneration += 1
+        let generation = gamePreviewGeneration
+        let notes = gamePreviewNotes
+        let volume = masterVolume
+        var candidates: [(url: URL, label: String)] = []
+        if soundMode == .soundFont {
+            let resolved = CoreSoundFontLocator
+                .resolvedURL(forID: soundFontID)
+            if let url = resolved.url {
+                candidates.append((
+                    url, resolved.isFallback
+                        ? "真实音色 TimGM6mb（内置）"
+                        : "真实音色 \(soundFontID)"))
+            }
+        }
+        if let builtin = CoreSoundFontLocator.builtinURL(),
+           !candidates.contains(where: { $0.url == builtin }) {
+            candidates.append(
+                (builtin, "真实音色 TimGM6mb（内置）"))
+        }
+        gamePreviewPreparing = true
+        gamePreviewPosition = position
+        gamePreviewAutoplayIntent = autoplay
+        Self.gamePreviewQueue.async { [weak self] in
+            let data = Self.gamePreviewSMF(
+                notes: notes, masterVolume: volume)
+            var prepared: (AVMIDIPlayer, String)?
+            for candidate in candidates {
+                if let player = try? AVMIDIPlayer(
+                    data: data,
+                    soundBankURL: candidate.url) {
+                    player.prepareToPlay()
+                    prepared = (player, candidate.label)
+                    break
+                }
+            }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      generation == self.gamePreviewGeneration,
+                      !self.gamePreviewNotes.isEmpty
+                else { return }
+                self.gamePreviewPreparing = false
+                if let (player, label) = prepared {
+                    self.gamePreviewPlayer = player
+                    self.gamePreviewUsingSoundFont = true
+                    self.gamePreviewTimbreLabel = label
+                    player.currentPosition = min(
+                        self.gamePreviewPosition,
+                        self.gamePreviewDuration)
+                } else {
+                    // 音色包全不可用：合成回退并明示，
+                    // 不冒充真实音色。
+                    self.gamePreviewPlayer = nil
+                    self.gamePreviewUsingSoundFont = false
+                    self.gamePreviewTimbreLabel =
+                        "音色包不可用 · 合成回退"
+                }
+                self.gamePreviewProgress =
+                    self.gamePreviewDuration > 0
+                    ? min(1, self.gamePreviewPosition
+                          / self.gamePreviewDuration) : 0
+                // 准备期间暂停/拖动只改意图/落点，
+                // 不重载整库；完成时按最新值落定
+                if self.gamePreviewAutoplayIntent {
+                    self.startGamePreviewPlayback()
+                } else {
+                    self.gamePreviewPaused = true
+                }
+            }
+        }
+    }
+
+    /// 预览 SMF：480ppq/120bpm，游戏 tick=48 MIDI
+    /// tick（0.05s）；通道 program/CC7=127/CC10=64
+    /// 居中/CC11=127/CC64=0 先行，力度含主音量。
+    /// 事件先排数组再写 VLQ，长曲 O(n log n) 一遍，
+    /// 内存约每音 40B+SMF 每音约 10B。
+    private static func gamePreviewSMF(
+        notes: [GamePreviewNote], masterVolume: Float
+    ) -> Data {
+        struct Event {
+            var tick: Int
+            var order: Int  // 同刻：program/CC < off < on
+            var bytes: [UInt8]
+        }
+        var events: [Event] = []
+        events.reserveCapacity(notes.count * 2 + 32)
+        var programs: [Int: Int] = [:]
+        for note in notes where !note.isDrums {
+            programs[note.channel] = note.program
+        }
+        for (channel, program) in programs {
+            events.append(Event(tick: 0, order: 0, bytes: [
+                0xC0 | UInt8(channel), UInt8(program)]))
+        }
+        for channel in Set(notes.map(\.channel)) {
+            for (cc, value) in [(7, 127), (10, 64),
+                                (11, 127), (64, 0)] {
+                events.append(Event(tick: 0, order: 0, bytes: [
+                    0xB0 | UInt8(channel), UInt8(cc),
+                    UInt8(value)]))
+            }
+        }
+        let scale = Double(min(1, max(0.05, masterVolume)))
+        for note in notes {
+            let velocity = UInt8(clamping: max(
+                1, Int((Double(note.velocity) * scale)
+                    .rounded())))
+            events.append(Event(
+                tick: note.tick * 48, order: 2, bytes: [
+                    0x90 | UInt8(note.channel),
+                    UInt8(note.midi), velocity]))
+            events.append(Event(
+                tick: note.releaseTick * 48, order: 1,
+                bytes: [0x80 | UInt8(note.channel),
+                        UInt8(note.midi), 64]))
+        }
+        events.sort {
+            $0.tick != $1.tick ? $0.tick < $1.tick
+                : $0.order < $1.order
+        }
+        var track: [UInt8] = [0x00, 0xFF, 0x51, 0x03,
+                              0x07, 0xA1, 0x20]
+        var lastTick = 0
+        for event in events {
+            var delta = max(0, event.tick - lastTick)
+            lastTick = max(lastTick, event.tick)
+            var vlq: [UInt8] = [UInt8(delta & 0x7F)]
+            delta >>= 7
+            while delta > 0 {
+                vlq.append(UInt8(delta & 0x7F) | 0x80)
+                delta >>= 7
+            }
+            track.append(contentsOf: vlq.reversed())
+            track.append(contentsOf: event.bytes)
+        }
+        track.append(contentsOf: [0x00, 0xFF, 0x2F, 0x00])
+        var data = Data()
+        data.append(contentsOf: Array("MThd".utf8))
+        data.append(contentsOf: [0, 0, 0, 6, 0, 0, 0, 1,
+                                 0x01, 0xE0])
+        data.append(contentsOf: Array("MTrk".utf8))
+        let length = track.count
+        data.append(contentsOf: [
+            UInt8((length >> 24) & 0xFF),
+            UInt8((length >> 16) & 0xFF),
+            UInt8((length >> 8) & 0xFF),
+            UInt8(length & 0xFF)])
+        data.append(contentsOf: track)
+        return data
+    }
+
+    private func startGamePreviewPlayback() {
+        guard !gamePreviewNotes.isEmpty,
+              !wantsPlayback else {
+            if wantsPlayback {
+                errorMessage = "主播放进行中，先暂停再实时预览"
+            }
+            gamePreviewPaused = !gamePreviewNotes.isEmpty
+            return
+        }
+        ensurePreferredSampleRate()
+        if gamePreviewUsingSoundFont,
+           let player = gamePreviewPlayer {
+            player.currentPosition = min(
+                gamePreviewPosition, gamePreviewDuration)
+            gamePreviewStartPosition = gamePreviewPosition
+            gamePreviewStart = Date()
+            player.play()
+        } else {
+            guard synth.startIfNeeded() else {
+                errorMessage = "音频引擎启动失败，预览已取消"
+                stopGamePreview()
+                return
+            }
+            synth.setMasterGain(Double(masterVolume))
+            gamePreviewIndex = gamePreviewNotes
+                .firstIndex {
+                    Double($0.tick) / 20.0
+                        >= gamePreviewPosition - 0.001
+                } ?? gamePreviewNotes.count
+            gamePreviewStartPosition = gamePreviewPosition
+            gamePreviewStart = Date()
+        }
+        gamePreviewPlaying = true
+        gamePreviewPaused = false
+        gamePreviewTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.05,
+                          repeats: true) { [weak self] _ in
+            self?.gamePreviewTick()
         }
         RunLoop.main.add(timer, forMode: .common)
         gamePreviewTimer = timer
         gamePreviewTick()
     }
 
-    func stopGamePreview() {
+    @discardableResult
+    func resumeGamePreview() -> Bool {
+        if gamePreviewPlaying { return true }
+        guard gamePreviewPaused || gamePreviewPreparing
+        else { return false }
+        if gamePreviewPreparing {
+            if !gamePreviewAutoplayIntent {
+                prepareGamePreview(
+                    at: gamePreviewPosition, autoplay: true)
+            }
+            return true
+        }
+        if gamePreviewPosition
+            >= gamePreviewDuration - 0.05 {
+            gamePreviewPosition = 0
+        }
+        startGamePreviewPlayback()
+        return gamePreviewPlaying
+    }
+
+    /// 暂停保留会话与进度（旧版只有停止、进度归零，
+    /// 长曲预览无法暂停续听）。
+    func pauseGamePreview() {
+        guard gamePreviewPlaying || gamePreviewPreparing
+        else { return }
+        if gamePreviewUsingSoundFont,
+           let player = gamePreviewPlayer {
+            gamePreviewPosition = min(
+                gamePreviewDuration,
+                max(0, player.currentPosition))
+            player.stop()
+            player.currentPosition = gamePreviewPosition
+        } else if let start = gamePreviewStart {
+            gamePreviewPosition = min(
+                gamePreviewDuration,
+                gamePreviewStartPosition
+                    + Date().timeIntervalSince(start))
+            releaseGamePreviewVoices()
+        }
+        if gamePreviewPreparing {
+            gamePreviewAutoplayIntent = false
+        }
         gamePreviewTimer?.invalidate()
         gamePreviewTimer = nil
         gamePreviewPlaying = false
+        gamePreviewPaused = !gamePreviewNotes.isEmpty
+        gamePreviewStart = nil
+        gamePreviewProgress = gamePreviewDuration > 0
+            ? min(1, gamePreviewPosition
+                  / gamePreviewDuration) : 0
+    }
+
+    /// 进度拖动：播放中拖到哪从哪续播，暂停中只落点。
+    func seekGamePreview(fraction: Double) {
+        guard gamePreviewActive,
+              gamePreviewDuration > 0,
+              fraction.isFinite else { return }
+        let target = min(1, max(0, fraction))
+            * gamePreviewDuration
+        let wasPlaying = gamePreviewPlaying
+        if gamePreviewPreparing {
+            gamePreviewPosition = target
+            gamePreviewProgress = min(1, max(0, fraction))
+            return
+        }
+        if gamePreviewUsingSoundFont,
+           let player = gamePreviewPlayer {
+            player.stop()
+            player.currentPosition = target
+            gamePreviewPosition = target
+            if wasPlaying { player.play() }
+        } else {
+            releaseGamePreviewVoices()
+            gamePreviewPosition = target
+            if wasPlaying {
+                gamePreviewIndex = gamePreviewNotes
+                    .firstIndex {
+                        Double($0.tick) / 20.0
+                            >= target - 0.001
+                    } ?? gamePreviewNotes.count
+                gamePreviewStartPosition = target
+                gamePreviewStart = Date()
+            }
+        }
+        gamePreviewProgress = min(1, max(0, fraction))
+    }
+
+    /// 全停并清会话（改参/切来源/切页/主播放接管）。
+    /// 只释放预览自己的声部/播放器，不碰主播放。
+    func stopGamePreview() {
+        gamePreviewGeneration += 1
+        gamePreviewVolumeWork?.cancel()
+        gamePreviewVolumeWork = nil
+        gamePreviewTimer?.invalidate()
+        gamePreviewTimer = nil
+        gamePreviewPlayer?.stop()
+        gamePreviewPlayer = nil
+        releaseGamePreviewVoices()
+        gamePreviewPlaying = false
+        gamePreviewPaused = false
+        gamePreviewPreparing = false
         gamePreviewProgress = 0
+        gamePreviewDuration = 0
+        gamePreviewPosition = 0
         gamePreviewNotes = []
-        synth.stopAll()
+        gamePreviewIndex = 0
+        gamePreviewStart = nil
+        gamePreviewUsingSoundFont = false
+        gamePreviewAutoplayIntent = false
+        gamePreviewTimbreLabel = "真实音色包"
+    }
+
+    private func releaseGamePreviewVoices() {
+        for voice in gamePreviewVoices {
+            synth.noteOff(seq: voice.seq,
+                          channel: voice.channel,
+                          pitch: voice.pitch)
+        }
+        gamePreviewVoices = []
+    }
+
+    /// 主音量变化：SF2 力度已烘进 SMF，停手 0.3s
+    /// 按当前进度重备（与主播放 SF2 重建同口径）；
+    /// 合成回退走 masterGain 实时生效不用重备。
+    func gamePreviewMasterVolumeChanged() {
+        guard gamePreviewActive,
+              gamePreviewUsingSoundFont
+                  || gamePreviewPreparing
+        else { return }
+        gamePreviewVolumeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.gamePreviewActive
+                else { return }
+                let wasPlaying = self.gamePreviewPlaying
+                    || self.gamePreviewAutoplayIntent
+                if self.gamePreviewPlaying {
+                    self.pauseGamePreview()
+                }
+                self.prepareGamePreview(
+                    at: self.gamePreviewPosition,
+                    autoplay: wasPlaying)
+            }
+        }
+        gamePreviewVolumeWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.3, execute: work)
     }
 
     private func gamePreviewTick() {
+        guard gamePreviewPlaying else { return }
+        if gamePreviewUsingSoundFont,
+           let player = gamePreviewPlayer {
+            gamePreviewPosition = min(
+                gamePreviewDuration,
+                max(0, player.currentPosition))
+            gamePreviewProgress = gamePreviewDuration > 0
+                ? min(1, gamePreviewPosition
+                      / gamePreviewDuration) : 0
+            let startElapsed = gamePreviewStart.map {
+                Date().timeIntervalSince($0)
+            } ?? 0
+            if gamePreviewPosition
+                >= gamePreviewDuration - 0.05
+                || (!player.isPlaying
+                    && gamePreviewPosition > 0.1)
+                || (!player.isPlaying && startElapsed > 2) {
+                // 末尾自然结束，或播放器始终没起来
+                // （旧版会留假播放态进度不动）
+                stopGamePreview()
+            }
+            return
+        }
         guard let start = gamePreviewStart else { return }
-        let elapsed = Date().timeIntervalSince(start)
+        let elapsed = gamePreviewStartPosition
+            + Date().timeIntervalSince(start)
         // 提前 60ms 排音，Timer 抖动不漏拍
         let horizon = elapsed + 0.06
         while gamePreviewIndex < gamePreviewNotes.count {
             let note = gamePreviewNotes[gamePreviewIndex]
             let at = Double(note.tick) / 20.0
             if at > horizon { break }
-            synth.noteOn(
-                channel: 0, pitch: note.midi,
+            let seq = synth.noteOn(
+                channel: note.channel, pitch: note.midi,
                 velocity: note.velocity,
                 instrument: note.instrument,
                 delaySeconds: max(0, at - elapsed),
                 audition: true)
+            gamePreviewVoices.append((
+                seq: seq, channel: note.channel,
+                pitch: note.midi,
+                releaseAt: Double(note.releaseTick) / 20.0))
             gamePreviewIndex += 1
         }
+        // 到点释放（持续音色不叠嗡鸣）；释放时刻与
+        // SF2 路径同一 releaseTick。
+        gamePreviewVoices.removeAll { voice in
+            guard voice.releaseAt <= horizon else {
+                return false
+            }
+            synth.noteOff(
+                seq: voice.seq, channel: voice.channel,
+                pitch: voice.pitch,
+                delaySeconds: max(0, voice.releaseAt
+                                  - elapsed))
+            return true
+        }
+        gamePreviewPosition = min(gamePreviewDuration,
+                                  elapsed)
         gamePreviewProgress = gamePreviewDuration > 0
             ? min(1, elapsed / gamePreviewDuration) : 0
         if elapsed >= gamePreviewDuration {
@@ -3441,6 +3938,9 @@ final class CorePlayer: ObservableObject {
                     if wasPlaying {
                         self.pause()
                     } else {
+                        // 预览同暂停保留进度，来电/拔耳机
+                        // 不许预览继续外放
+                        self.pauseGamePreview()
                         self.synth.stopEngine()
                         self.auditionPlayer?.stop()
                         self.auditionPlayer = nil
@@ -3465,6 +3965,7 @@ final class CorePlayer: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let wasPlaying = self.wantsPlayback
+                self.stopGamePreview()
                 let now = self.currentPositionNow()
                 self.stopSound(keepPosition: true)
                 self.synth.resetAfterMediaServicesReset()
@@ -3496,6 +3997,9 @@ final class CorePlayer: ObservableObject {
                     if self.wantsPlayback {
                         self.pause()
                     } else {
+                        // 预览同暂停保留进度，来电/拔耳机
+                        // 不许预览继续外放
+                        self.pauseGamePreview()
                         self.synth.stopEngine()
                         self.auditionPlayer?.stop()
                         self.auditionPlayer = nil

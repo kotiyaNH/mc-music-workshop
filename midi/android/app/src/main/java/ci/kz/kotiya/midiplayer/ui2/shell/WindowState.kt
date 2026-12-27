@@ -363,6 +363,14 @@ class Win2Manager(context: Context) {
                     z = z,
                 )
             }
+            // z 归一化到 0..n-1 再定焦点：旧存档累计的
+            // 大 z 不带进新会话，免得涨过 Dock/开始菜单
+            // 的固定 z（1_000_000 起）盖住底栏抢触摸
+            val ordered = windows.entries.sortedBy { it.value.z }
+            ordered.forEachIndexed { index, entry ->
+                windows[entry.key] = entry.value.copy(z = index)
+            }
+            zTop = ordered.size
             focused = windows.entries
                 .filter { it.value.open && !it.value.minimized }
                 .maxByOrNull { it.value.z }?.key

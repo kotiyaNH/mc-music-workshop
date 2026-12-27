@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.10}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-108}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-74}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.11}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-109}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-75}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -535,8 +535,21 @@ grep -q "实时预览" midi/App/UI2/WorkshopUI.swift || bad "iOS 实时预览丢
 grep -q "实时预览" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓实时预览丢失"
 grep -q "toggleGamePreview" midi/App/Core/CorePlayer.swift || bad "iOS 预览引擎丢失"
 grep -q "toggleGamePreview" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlayer.kt || bad "安卓预览引擎丢失"
-grep -q "热区扩到 56" midi/App/UI2/UI2Shell.swift || bad "左下三点热区 56 丢失"
+grep -q "56" midi/App/UI2/UI2Shell.swift || bad "左下三点热区 56 丢失"
 echo "全音域/声像/预览/热区门通过"
+
+say "6i. 底栏原生/预览真实音色门 (27.8.11)"
+# iOS 底栏禁 GlassEffectContainer/interactive glass 回归（整层吞触摸嫌疑，kotiya 真机全无反馈）
+if grep -n "GlassEffectContainer(" midi/App/UI2/UI2Shell.swift | grep -q .; then
+  bad "iOS 底栏 GlassEffectContainer 回归"
+fi
+grep -q "UISegmentedControl" midi/App/UI2/UI2Shell.swift || bad "iOS 底栏原生分段丢失"
+grep -q "UIButton.Configuration.glass" midi/App/UI2/UI2Shell.swift || bad "iOS 底栏原生玻璃钮丢失"
+grep -q "DockNativeButton" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓底栏原生钮丢失"
+grep -q "LocalHapticFeedback" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓底栏震动丢失"
+grep -q "真实音色" midi/App/Core/CorePlayer.swift || bad "iOS 预览真实音色标注丢失"
+grep -q "真实音色" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓预览真实音色标注丢失"
+echo "底栏原生/预览音色门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

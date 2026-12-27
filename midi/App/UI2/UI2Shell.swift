@@ -1,12 +1,20 @@
 import SwiftUI
+import UIKit
 
 // MARK: - UI2 外壳（全重写路3-甲）
 //
 // 规范：双态画布（深纯黑 OLED #000000 / 浅近白 #F2F3F5，
-// DesignTokens.canvas 动态色）、真 Liquid Glass
-// （.glassEffect + GlassEffectContainer）、底栏纯图标
-// 无文字、一屏一层玻璃（Dock 为唯一玻璃层，页面内
-// 勿再叠玻璃）。环境光两态都在：浅色强度降至 45%，
+// DesignTokens.canvas 动态色）、底栏纯图标无文字。
+// 27.8.11 底栏原生化（kotiya 真机反馈整栏无反馈/
+// 点开无功能，要求底下也用原生）：左导入三点与
+// 右封面命中层为原生 UIButton、中四 tab 为原生
+// UISegmentedControl，与顶栏 27.8.6 同口径，玻璃/
+// 命中/按压/选中全系统行为；不再用
+// GlassEffectContainer + interactive glassEffect
+// 包 SwiftUI Button（interactive 玻璃自带触摸
+// 交互层，整栏三件全被它罩住是整栏失效嫌疑，
+// 且功能层不再挂入场变换）。环境光两态都在：
+// 浅色强度降至 45%，
 // Backdrop 遮罩走 ambientVeil（深黑 60% / 浅白 55%）
 // 保 ink 文字 ≥4.5:1；黑白单色模式环境光转灰阶。
 //
@@ -268,12 +276,14 @@ struct UI2Backdrop: View {
 
 // MARK: - 三段悬浮 Dock
 
-/// 三段悬浮 Dock（本屏唯一玻璃层）：
-/// 左 48 圆玻璃「+」Menu（导入 MIDI / .sf2 / 同步包，
-/// 菜单由系统锚定按钮向上弹出，不压 Dock）；
-/// 中 56 高玻璃胶囊（主胶囊档） 4 纯图标，选中半透明液态高光
-/// 滑块 matchedGeometryEffect 滑动（禁死白实心）；
-/// 右 48 圆形封面 + 2pt 进度环，点击开播放页。
+/// 三段悬浮 Dock（27.8.11 全原生，与顶栏
+/// 27.8.6 同口径）：左 48 原生玻璃圆钮三点
+/// （导入 MIDI / .sf2 / 同步包，confirmationDialog
+/// 系统呈现）；中 56 高原生 UISegmentedControl
+/// 纯图标段，选中态/滑动全系统呈现；右 48 圆形
+/// 封面 + 2pt 进度环（视觉不拦触摸）+ 原生
+/// UIButton 命中层，点击开播放页。每钮原生
+/// 按压反馈 + 点按震动（含点已选中 tab）。
 /// 每个按钮均接线：导入走回调、tab 走绑定、
 /// 封面走 onOpenStudio，无死按钮。
 struct UI2Dock: View {
@@ -283,7 +293,6 @@ struct UI2Dock: View {
     let onImportSync: () -> Void
     let onOpenStudio: () -> Void
 
-    @Namespace private var dockNS
     @State private var showImportDialog = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -317,15 +326,27 @@ struct UI2Dock: View {
         }
     }
 
+    /// 底栏点按震动：命中即震（含点已选中 tab，
+    /// 见 DockSegmentedControl.touchesEnded 补震），
+    /// 真机一测分清「没点中」还是「点了没切」。
+    /// 与顶栏 topBarHaptic 同档（.light）。
+    private func dockHaptic() {
+        UIImpactFeedbackGenerator(style: .light)
+            .impactOccurred()
+    }
+
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(alignment: .bottom,
-                   spacing: isLandscape ? 10 : 12) {
-                importMenuButton
-                tabCapsule
-                if !desktop.isHidden(.transport) {
-                    UI2DockCoverButton(size: roundSize,
-                                       action: onOpenStudio)
+        // 无 GlassEffectContainer / interactive
+        // glass 包裹：三件全原生控件，命中与玻璃
+        // 质感由系统控件本体提供（同顶栏）。
+        HStack(alignment: .bottom,
+               spacing: isLandscape ? 10 : 12) {
+            importMenuButton
+            tabCapsule
+            if !desktop.isHidden(.transport) {
+                UI2DockCoverButton(size: roundSize) {
+                    dockHaptic()
+                    onOpenStudio()
                 }
             }
         }
@@ -349,26 +370,25 @@ struct UI2Dock: View {
     // MARK: 左：导入菜单
 
     private var importMenuButton: some View {
-        // 原生 confirmationDialog 替代 Menu：Menu 消失动画
-        // 与 DocumentPicker 呈现竞态，真机菜单项点不动/
-        // 选择器被吞（截图实证）；dialog 关闭后回调呈现。
-        Button { showImportDialog = true } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: roundSize, height: roundSize)
-                .liquidGlassSurface(in: Circle(),
-                                    interactive: true,
-                                    clear: true)
-                .contentShape(Circle())
-                // 热区扩到 56（横屏视觉 41 也保底
-                // 56，真机反馈左下三点有点不动）
-                .expandedTouchTarget(
-                    horizontal: max(0, (56 - roundSize) / 2),
-                    vertical: max(0, (56 - roundSize) / 2))
+        // 原生玻璃 UIButton（同顶栏
+        // NativeGlassCircleButton 口径），热区
+        // point(inside:) 扩到 ≥56×56（横屏视觉
+        // 41 也保底，真机反馈左下三点有点不动），
+        // 视觉圆径 roundSize 不变、布局不让位。
+        // 原生 confirmationDialog 替代 Menu：Menu
+        // 消失动画与 DocumentPicker 呈现竞态，
+        // 真机菜单项点不动/选择器被吞（截图
+        // 实证）；dialog 关闭后回调呈现，三导入
+        // + 取消一项不少。
+        NativeDockGlassButton(
+            systemImage: "ellipsis",
+            label: "导入：MIDI、音色、同步包",
+            iconSize: iconSize,
+            visualSize: roundSize) {
+            dockHaptic()
+            showImportDialog = true
         }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel("导入：MIDI、音色、同步包")
+        .frame(width: roundSize, height: roundSize)
         .confirmationDialog("导入", isPresented: $showImportDialog,
                             titleVisibility: .visible) {
             Button("导入 MIDI") { onImportMidi() }
@@ -378,65 +398,32 @@ struct UI2Dock: View {
         }
     }
 
-    // MARK: 中：四图标胶囊
+    // MARK: 中：四图标原生分段
 
     private var tabCapsule: some View {
-        HStack(spacing: 2) {
-            ForEach(visibleTabs) { item in
-                tabButton(item)
-            }
-        }
-        .padding(4)
+        // 原生 UISegmentedControl 图标段：隐藏
+        // 模块动态增删段（visibleTabs 变化即
+        // 重建段），选中态系统呈现，切换震动
+        // 在回调、点已选中段震动在 onReselect
+        // （valueChanged 不为重选触发）。
+        // 旧 sensoryFeedback(.selection) 撤掉，
+        // 防与回调震动叠成双震；程序化切 tab
+        // （隐藏模块 ensureVisibleTab）不震。
+        NativeDockSegmented(
+            tabs: visibleTabs,
+            selectedIndex: visibleTabs.firstIndex(
+                of: tab) ?? 0,
+            iconSize: iconSize,
+            capsuleHeight: capsuleHeight,
+            onSelect: { index in
+                guard visibleTabs.indices
+                    .contains(index) else { return }
+                dockHaptic()
+                tab = visibleTabs[index]
+            },
+            onReselect: { dockHaptic() })
         .frame(maxWidth: .infinity)
         .frame(height: capsuleHeight)
-        .liquidGlassSurface(in: Capsule(),
-                            interactive: true,
-                            clear: true)
-        .sensoryFeedback(.selection, trigger: tab)
-    }
-
-    private func tabButton(_ item: UI2Tab) -> some View {
-        Button {
-            withAnimation(UI2Motion.resolve(
-                reduceMotion: reduceMotion,
-                .snappy(duration: 0.28))) {
-                tab = item
-            }
-        } label: {
-            Image(systemName: item.icon)
-                .symbolEffect(.bounce, value: tab == item)
-                .scaleEffect(tab == item ? 1.1 : 1)
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(
-                    tab == item
-                        ? Color.white
-                        : DesignTokens.ink)
-                .frame(maxWidth: .infinity)
-                .frame(height: capsuleHeight - 8)
-                .background {
-                    if tab == item {
-                        selectionSlider
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .animation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            UI2Motion.popCurve), value: tab)
-        .accessibilityLabel(item.accessibilityTitle)
-        .accessibilityAddTraits(tab == item ? .isSelected : [])
-    }
-
-    /// 选中滑块（2ONE 图二）：深色实心圆压玻璃胶囊，
-    /// 白图标，随 tab 液态滑动（matchedGeometry）。
-    private var selectionSlider: some View {
-        Circle()
-            .fill(Color.black.opacity(0.72))
-            .frame(width: capsuleHeight - 8,
-                   height: capsuleHeight - 8)
-            .matchedGeometryEffect(id: "ui2DockSelection",
-                                   in: dockNS)
     }
 }
 
@@ -446,6 +433,10 @@ struct UI2Dock: View {
 /// （未播放显首曲，不退音符）；曲库全空才显音符占位。
 /// 外圈 2pt 进度环 = position / duration。
 /// 独立叶子订阅 engine，position 高频发布只重绘本钮。
+/// 27.8.11 原生化：封面/进度环/准备指示只作
+/// 视觉（allowsHitTesting 关死，不拦触摸），
+/// 命中层为原生 UIButton（热区 ≥56×56，
+/// 按压高亮 + 整钮缩放反馈），点开播放页。
 struct UI2DockCoverButton: View {
     /// 总径（竖屏 48 / 横屏 ×0.85，由 Dock 传入）
     var size: CGFloat = DesignTokens.dockRoundSize
@@ -455,6 +446,10 @@ struct UI2DockCoverButton: View {
     @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
+    /// 原生命中层按压态（touchDown/up/cancel
+    /// 回调驱动）：整钮缩放作按压反馈，
+    /// 替代旧 PressScaleButtonStyle。
+    @State private var pressed = false
 
     /// 展示曲：当前曲优先，未播放显曲库首曲
     private var displayTrack: CoreTrack? {
@@ -462,27 +457,45 @@ struct UI2DockCoverButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                coverContent
-                progressRing
-                // 解析/SF2 加载中同步转圈（同 Studio
-                // 播放键/曲库列表口径）：旧版 Dock
-                // 只显封面+进度环，准备中与暂停无
-                // 区别、还报「已暂停」。
-                if engine.currentTrack != nil,
-                   engine.isPreparingPlayback {
-                    PreparingPlaybackIndicator(color: .white)
-                        .padding(5)
-                        .background(Circle()
-                            .fill(.black.opacity(0.38)))
-                }
+        ZStack {
+            coverContent
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            progressRing
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            // 解析/SF2 加载中同步转圈（同 Studio
+            // 播放键/曲库列表口径）：旧版 Dock
+            // 只显封面+进度环，准备中与暂停无
+            // 区别、还报「已暂停」。
+            if engine.currentTrack != nil,
+               engine.isPreparingPlayback {
+                PreparingPlaybackIndicator(color: .white)
+                    .padding(5)
+                    .background(Circle()
+                        .fill(.black.opacity(0.38)))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
+            // 原生命中层盖在视觉之上：无障碍标签
+            // 挂 UIButton 本体（accessibilityText
+            // 口径不变），视觉层不进无障碍树抢焦点
+            // 靠命中层标签朗读。
+            NativeDockCoverHitButton(
+                label: accessibilityText,
+                visualSize: size,
+                action: action,
+                onPressChanged: { isPressed in
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        .easeOut(duration: 0.15))) {
+                        pressed = isPressed
+                    }
+                })
             .frame(width: size, height: size)
-            .contentShape(Circle())
         }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(accessibilityText)
+        .frame(width: size, height: size)
+        .scaleEffect(pressed ? 0.92 : 1)
         .onChange(of: engine.currentTrack?.id) { _, id in
             // 停止播放清回中性底，避免残留上一曲弱光
             if id == nil {
@@ -509,13 +522,19 @@ struct UI2DockCoverButton: View {
                     DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))
         } else {
+            // 占位圆不再挂 interactive glass
+            // （底栏整类撤掉，见文件头）：中性
+            // 填充 + 玻璃描边保圆钮轮廓，命中
+            // 全归原生命中层。
             Image(systemName: "music.note")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .frame(width: size, height: size)
-                .liquidGlassSurface(in: Circle(),
-                                    interactive: true,
-                                    clear: true)
+                .background(Circle()
+                    .fill(DesignTokens.ink.opacity(0.08)))
+                .overlay(Circle().stroke(
+                    DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth))
         }
     }
 
@@ -549,6 +568,330 @@ struct UI2DockCoverButton: View {
                : engine.isPlaying ? "正在播放" : "已暂停")
             : "未播放"
         return "打开播放页，\(state)：\(name)"
+    }
+}
+
+// MARK: - 底栏原生组件桥接（27.8.11）
+
+/// 扩大命中区按钮基类：视觉 bounds 不变，
+/// point(inside:) 把命中扩到至少 56×56
+/// （竖屏视觉 48 扩 4/边、横屏 41 扩 7.5/边）。
+/// 扩张量小于 Dock 间距（竖 12 / 横 10），
+/// 不与相邻分段控件重叠抢触摸；布局尺寸
+/// 不让位（旧 expandedTouchTarget 的原生
+/// 等价，命中判定走 UIKit 本体）。
+private class DockExpandedHitButton: UIButton {
+    var minimumHitSize: CGFloat = 56
+
+    override func point(
+        inside point: CGPoint,
+        with event: UIEvent?) -> Bool {
+        let dx = max(0, (minimumHitSize
+            - bounds.width) / 2)
+        let dy = max(0, (minimumHitSize
+            - bounds.height) / 2)
+        return bounds.insetBy(dx: -dx, dy: -dy)
+            .contains(point)
+    }
+}
+
+/// 左导入三点：原生玻璃 UIButton（与顶栏
+/// NativeGlassCircleButton 同口径：系统玻璃
+/// configuration + capsule 圆角），命中/
+/// 按压全系统行为。sizeThatFits 把提案尺寸
+/// 真交给控件（同顶栏分段撑高教训：不实现
+/// 时控件按固有尺寸居中、frame 只是透明框）。
+private struct NativeDockGlassButton: UIViewRepresentable {
+    let systemImage: String
+    let label: String
+    let iconSize: CGFloat
+    let visualSize: CGFloat
+    let action: () -> Void
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: DockExpandedHitButton,
+        context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? visualSize,
+               height: proposal.height ?? visualSize)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(action: action)
+    }
+
+    func makeUIView(
+        context: Context) -> DockExpandedHitButton {
+        let button = DockExpandedHitButton(type: .system)
+        button.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.tapped),
+            for: .touchUpInside)
+        return button
+    }
+
+    func updateUIView(_ button: DockExpandedHitButton,
+                      context: Context) {
+        context.coordinator.action = action
+        var config = UIButton.Configuration.glass()
+        config.cornerStyle = .capsule
+        let symbol = UIImage.SymbolConfiguration(
+            pointSize: iconSize,
+            weight: .semibold)
+        config.image = UIImage(
+            systemName: systemImage,
+            withConfiguration: symbol)
+        button.configuration = config
+        button.accessibilityLabel = label
+    }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) {
+            self.action = action
+        }
+        @objc func tapped() { action() }
+    }
+}
+
+/// 中四 tab 原生分段控件本体：补两件系统
+/// 不给的事——点已选中段的反馈回调（系统
+/// 不发 valueChanged）、图标段无障碍标签
+/// （段子视图数量与段数对得上才贴，对不上
+/// 宁可不贴，不乱贴装饰子视图）。
+private final class DockSegmentedControl:
+    UISegmentedControl {
+    var segmentLabels: [String] = [] {
+        didSet { setNeedsLayout() }
+    }
+    var onReselect: (() -> Void)?
+    private var selectedAtTouchDown =
+        UISegmentedControl.noSegment
+
+    override func touchesBegan(
+        _ touches: Set<UITouch>,
+        with event: UIEvent?) {
+        selectedAtTouchDown = selectedSegmentIndex
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(
+        _ touches: Set<UITouch>,
+        with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        // 切换成功时 valueChanged 已震动回调；
+        // 选中未变（点已选中段，或按下拖回
+        // 原段松手）在此补震，手指在控件外
+        // 松开不震。两路互斥不双震。
+        guard let touch = touches.first else { return }
+        let point = touch.location(in: self)
+        if bounds.contains(point),
+           selectedSegmentIndex == selectedAtTouchDown {
+            onReselect?()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let segments = subviews
+            .filter { $0 is UIControl }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        guard segments.count == numberOfSegments,
+              segmentLabels.count == numberOfSegments
+        else { return }
+        for (segment, label) in zip(segments,
+                                    segmentLabels) {
+            segment.accessibilityLabel = label
+        }
+    }
+}
+
+/// 中四 tab：原生 UISegmentedControl 图标段
+/// 桥接，玻璃质感/命中/选中动画全系统负责，
+/// SwiftUI 只同步段集与选中下标。隐藏模块
+/// 增删段：tabs 或图标尺寸（横竖屏）变化
+/// 才重建段，平时 update 只同步选中下标，
+/// 不打断系统选中动画。下标外部变化仅同步
+/// 不回调（防状态回写环，同顶栏口径）。
+private struct NativeDockSegmented: UIViewRepresentable {
+    let tabs: [UI2Tab]
+    let selectedIndex: Int
+    let iconSize: CGFloat
+    let capsuleHeight: CGFloat
+    let onSelect: (Int) -> Void
+    let onReselect: () -> Void
+
+    /// 关键：返回提案宽高真撑满胶囊位
+    /// （宽 = Dock 中段剩余宽、高 = 主胶囊
+    /// 档 56/横 48），不实现时控件只按固有
+    /// 高约 32 居中绘制（顶栏 27.8.7 实证）。
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: DockSegmentedControl,
+        context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width
+                ?? uiView.intrinsicContentSize.width,
+            height: proposal.height ?? capsuleHeight)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeUIView(
+        context: Context) -> DockSegmentedControl {
+        let control = DockSegmentedControl(
+            items: tabs.map { segmentImage($0) })
+        control.selectedSegmentIndex = selectedIndex
+        control.apportionsSegmentWidthsByContent = false
+        // 图标恒 ink 口径（.label 双态自适应），
+        // 不吃根 tint 强调色；选中滑块系统呈现。
+        control.tintColor = .label
+        control.segmentLabels = tabs.map(
+            \.accessibilityTitle)
+        control.onReselect = onReselect
+        context.coordinator.tabs = tabs
+        context.coordinator.iconSize = iconSize
+        control.addTarget(
+            context.coordinator,
+            action: #selector(
+                Coordinator.valueChanged(_:)),
+            for: .valueChanged)
+        return control
+    }
+
+    func updateUIView(_ control: DockSegmentedControl,
+                      context: Context) {
+        context.coordinator.onSelect = onSelect
+        control.onReselect = onReselect
+        if context.coordinator.tabs != tabs
+            || context.coordinator.iconSize != iconSize {
+            context.coordinator.tabs = tabs
+            context.coordinator.iconSize = iconSize
+            control.removeAllSegments()
+            for (index, item) in tabs.enumerated() {
+                control.insertSegment(
+                    with: segmentImage(item),
+                    at: index,
+                    animated: false)
+            }
+            control.segmentLabels = tabs.map(
+                \.accessibilityTitle)
+        }
+        if control.selectedSegmentIndex != selectedIndex {
+            control.selectedSegmentIndex = selectedIndex
+        }
+    }
+
+    private func segmentImage(_ item: UI2Tab) -> UIImage {
+        let symbol = UIImage.SymbolConfiguration(
+            pointSize: iconSize,
+            weight: .semibold)
+        return UIImage(systemName: item.icon,
+                       withConfiguration: symbol)
+            ?? UIImage()
+    }
+
+    final class Coordinator: NSObject {
+        var tabs: [UI2Tab] = []
+        var iconSize: CGFloat = 0
+        var onSelect: (Int) -> Void
+        init(onSelect: @escaping (Int) -> Void) {
+            self.onSelect = onSelect
+        }
+        @objc func valueChanged(
+            _ sender: UISegmentedControl) {
+            onSelect(sender.selectedSegmentIndex)
+        }
+    }
+}
+
+/// 右封面原生命中层：透明 UIButton 盖在
+/// 封面+进度环视觉之上（视觉不拦触摸），
+/// 热区 ≥56×56。按压反馈双路：configuration
+/// 高亮底（isHighlighted 系统状态驱动）+
+/// onPressChanged 驱动 SwiftUI 整钮缩放；
+/// 松手/滑出/取消都复位按压态防卡死，
+/// touchUpInside 先复位再执行 action
+/// （开播放页前缩放已回原位）。
+private struct NativeDockCoverHitButton:
+    UIViewRepresentable {
+    let label: String
+    let visualSize: CGFloat
+    let action: () -> Void
+    let onPressChanged: (Bool) -> Void
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: DockExpandedHitButton,
+        context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? visualSize,
+               height: proposal.height ?? visualSize)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(action: action,
+                    onPressChanged: onPressChanged)
+    }
+
+    func makeUIView(
+        context: Context) -> DockExpandedHitButton {
+        let button = DockExpandedHitButton(type: .system)
+        var config = UIButton.Configuration.plain()
+        config.cornerStyle = .capsule
+        config.background.backgroundColor = .clear
+        button.configuration = config
+        button.configurationUpdateHandler = { btn in
+            var updated = btn.configuration
+                ?? UIButton.Configuration.plain()
+            updated.background.backgroundColor =
+                btn.isHighlighted
+                ? UIColor.white.withAlphaComponent(0.18)
+                : .clear
+            btn.configuration = updated
+        }
+        button.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.pressedDown),
+            for: .touchDown)
+        button.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.tapped),
+            for: .touchUpInside)
+        button.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.pressEnded),
+            for: [.touchUpOutside, .touchCancel])
+        return button
+    }
+
+    func updateUIView(_ button: DockExpandedHitButton,
+                      context: Context) {
+        context.coordinator.action = action
+        context.coordinator.onPressChanged =
+            onPressChanged
+        button.accessibilityLabel = label
+    }
+
+    final class Coordinator: NSObject {
+        var action: () -> Void
+        var onPressChanged: (Bool) -> Void
+        init(action: @escaping () -> Void,
+             onPressChanged: @escaping (Bool) -> Void) {
+            self.action = action
+            self.onPressChanged = onPressChanged
+        }
+        @objc func pressedDown() {
+            onPressChanged(true)
+        }
+        @objc func tapped() {
+            onPressChanged(false)
+            action()
+        }
+        @objc func pressEnded() {
+            onPressChanged(false)
+        }
     }
 }
 
@@ -718,7 +1061,11 @@ struct UI2RootView: View {
                     onOpenStudio: { showStudio = true })
         }
         .frame(maxWidth: .infinity, alignment: .bottom)
-        .ui2StaggerAppear(2, key: "shell-dock")
+        // 功能层不挂入场变换（27.8.11 撤
+        // ui2StaggerAppear）：入场 offset/blur/
+        // opacity 与原生控件命中同层叠加是
+        // 整栏无反馈嫌疑之一，Dock 首帧即
+        // 原位可点。
         // 贴物理底边：安全区只避 Home 指示条，
         // 悬浮 Dock 与原生 tab bar 同口径压进
         // 指示条区，底距由 dockBottomInset 定。
