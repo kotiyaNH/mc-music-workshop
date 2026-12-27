@@ -47,6 +47,10 @@ struct UI2RootContainer: View {
     @State private var editorLoadFailed = false
     @State private var editorRetry = 0
     @State private var notice: String?
+    /// 多选批量导入进度（27.8.24）：done/total+当前文件，
+    /// 导入中底部浮卡显示，批末清掉并报成功/失败数。
+    @State private var importProgress:
+        (done: Int, total: Int, name: String)?
     @AppStorage("ui2OnboardingDone")
     private var onboardingDone = false
 
@@ -85,6 +89,28 @@ struct UI2RootContainer: View {
                 studio: {
                     UI2StudioView(onClose: { showStudio = false })
                 })
+            if let prog = importProgress {
+                VStack(spacing: 8) {
+                    Text("正在导入 \(prog.done)/\(prog.total)")
+                        .font(.headline)
+                    ProgressView(
+                        value: Double(prog.done),
+                        total: Double(max(prog.total, 1)))
+                    Text(prog.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(16)
+                .background(.regularMaterial,
+                            in: RoundedRectangle(
+                                cornerRadius: 20))
+                .padding(.horizontal, 24)
+                .frame(maxHeight: .infinity,
+                       alignment: .bottom)
+                .padding(.bottom, 96)
+                .zIndex(9)
+            }
             if !onboardingDone {
                 UI2OnboardingView(onStart: {
                     onboardingDone = true
@@ -342,7 +368,23 @@ struct UI2RootContainer: View {
             guard !plain.isEmpty else { return }
             Task { @MainActor in
                 await Task.yield()
-                let imported = await library.importFilesAsync(at: plain)
+                importProgress = (0, plain.count, "")
+                let imported = await library
+                    .importFilesAsync(at: plain) {
+                        done, total, name in
+                        importProgress = (done, total, name)
+                    }
+                importProgress = nil
+                // 多选回执：成功数明示；失败/重复/同名
+                // 改名由 library.errorMessage 逐项列出
+                // （同名不同曲自动改名、内容重复跳过）。
+                if plain.count > 1, !imported.isEmpty,
+                   library.errorMessage == nil {
+                    notice = "导入完成：成功 "
+                        + "\(imported.count) 首"
+                        + (archives.isEmpty ? ""
+                           : "，另有 \(archives.count) 个压缩包在处理")
+                }
                 if let first = imported.first {
                     // 单 load 带断点（旧入口双解析）
                     engine.playFromLibrary(

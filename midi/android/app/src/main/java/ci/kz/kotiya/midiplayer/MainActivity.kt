@@ -589,6 +589,10 @@ private fun McApp(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var syncStatus by remember { mutableStateOf("") }
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
+    // 多选批量导入进度（27.8.24）：已完成/总数+当前文件
+    var importProgress by remember {
+        mutableStateOf<Triple<Int, Int, String>?>(null)
+    }
     var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
     var workshopSavePick by remember { mutableStateOf<Pair<File, Long>?>(null) }
     var workshopArchivePick by remember {
@@ -666,7 +670,8 @@ private fun McApp(
             val receipts = mutableListOf<String>()
             // 批量：清临时只一次、逐首不全量 reload，批末统一刷
             withContext(Dispatchers.IO) { library.prepareBatchImport() }
-            for (file in files) {
+            for ((index, file) in files.withIndex()) {
+                importProgress = Triple(index, files.size, file.name)
                 try {
                     val result = withContext(Dispatchers.IO) {
                         library.importFromFileWithResult(
@@ -692,7 +697,9 @@ private fun McApp(
                     )
                 }
             }
+            importProgress = Triple(files.size, files.size, "")
             withContext(Dispatchers.IO) { library.reload() }
+            importProgress = null
             if (first != null) playTrack(first)
             val failed = files.size - imported - duplicates
             if (failed == 0 && duplicates == 0) {
@@ -1568,6 +1575,23 @@ private fun McApp(
                 }
             },
         )
+    }
+
+    // 多选导入进度浮卡（27.8.24）
+    importProgress?.let { (done, total, name) ->
+        Box(
+            Modifier.fillMaxSize().padding(bottom = 96.dp),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Text(
+                "正在导入 $done/$total" +
+                    if (name.isEmpty()) " · 正在刷新曲库…"
+                    else " · $name",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+        }
     }
 
     // 错误/回执提示：Mochi 玻璃确认框（旧确认框换芯），
