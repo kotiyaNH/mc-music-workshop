@@ -6,7 +6,7 @@ MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部
 ## 2026-12-28 · 夜审第5轮 回归自查收尾（本地未推送）
 - 对照翻车清单逐项复查前四轮53提交：顶/底栏点不动、触摸遮挡、安全区贴底、模态卡死未复发；功能硬规矩全未改坏（min_engine[1,16,0]/function名=输出名/双写注册/音摊开不删/活动栏两行/曲名同屏默认填对/原时长节拍/pitch直算/导出≠注入文案，WorkshopEngine/Inject前四轮零改动）。
 - 已修：安卓动画总闸漏网统一（窗口几何显隐/按压/入场交错补系统减动效、ModuleEnter补优雅动画）；外层热区读屏无标签双节点三处合并（TitleBarButton/MochiActionChip/TrackRowIconButton）；iOS播放页壁纸保底遮罩配套（Studio有壁纸换wallpaperVeil同底布口径）；DynamicType三元/残留文字转scaledFont共9处（文字类写死字号清零，剩图标/画布）；preflight三处恒真模拟（开屏/卡组/对比常量）改真读源码断言+新增6ad门（总闸/读屏/壁纸遮罩/min_engine/DT不回退，毒样本实测能拦）。
-- 版本不变27.8.28/build126/vc92，held-back workflow+release.yml未碰。本轮4个本地提交（续1–3+HANDOFF），五轮共57个待7:30审批（更正：第4轮条目「共52个」应为53，16+其HANDOFF=17）。preflight quick基线与每批全过（18–28s）。未验：Kotlin全量/iOS签名/真机（动画开关、TalkBack合并、壁纸反亮度播放页、大字体、三元字号旋转响应）。建议下版27.8.29/build127/vc93，升版同步清单与五轮发布要点见夜审日志round5/mc-workshop-approval.md。剩余：弯音统计与真滑音、混音台固定metrics、形态跨阈值状态上提、安卓平板76dp/曲库密度、零调用API与功能状态圆点待定、R8/ABI/压仓件单独定。
+- 版本不变27.8.28/build126/vc92，held-back workflow+release.yml未碰。本轮5个本地提交（续1–5，含HANDOFF与A/C审计跟进：waveform双闸/装饰圆点删/死定义删/AGENT_HANDOVER更新/安卓文案对齐），五轮共58个待7:30审批（更正：第4轮条目「共52个」应为53，16+其HANDOFF=17）。preflight quick基线与每批全过（18–28s）。未验：Kotlin全量/iOS签名/真机（动画开关、TalkBack合并、壁纸反亮度播放页、大字体、三元字号旋转响应）。建议下版27.8.29/build127/vc93，升版同步清单与五轮发布要点见夜审日志round5/mc-workshop-approval.md。剩余：弯音统计与真滑音、混音台固定metrics、形态跨阈值状态上提、安卓平板76dp/曲库密度、零调用API与功能状态圆点待定、R8/ABI/压仓件单独定。
 
 ## 2026-12-28 · 夜审第4轮 多设备空间/性能包体（本地未推送）
 - iOS空间：曲库/工坊/搜索三页顶栏窄分屏320段宽按实测内宽反算（约49/75/67）+段字缩0.75不再溢出挤圆钮；专辑网格按可用宽增列（iPad最大化5列填满、竖屏3×240，手机账不变）；功能页智能/推荐/批量与导出记录adaptive(340)按宽1/2/3列、歌单网格实测宽分档2/3列展开横跨整行、工具页宽≥720双栏、Bento adaptive(160–220)、工坊堆叠卡封顶860居中、Dock/导入浮卡封顶560、背包限宽420/预制封面限宽560、轮播封顶560按高保1.58比例；平板窗环境值ui2InTabletWindow使转盘/批量栏底距去Dock避让只留16；形态滞回进620/退580防拖分屏临界重建；iOS死代码删78行（exportSourceSelector/Row、tabBinding，零引用已查）。

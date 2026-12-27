@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MC音乐工坊推前检查：本地先过，CI 只出包不当试错编译器。
-# 用法: midi/scripts/preflight.sh [quick|full]   quick≈10秒(模式+Swift解析+C++), full≈2分钟(+安卓全量Kotlin编译)
+# 用法: midi/scripts/preflight.sh [quick|full]   quick≈20-30秒(模式+Swift解析+C++), full≈2分钟(+安卓全量Kotlin编译)
 # 入仓版（2026-12-25 v27.5.0 修复批 W6）：以仓外 ~/workspace/mc-takeover-20261223/preflight.sh 为底移植，
 # 增补版本断言、删授权残留 grep、UI2EditorView/RollWindowView 残留 grep。
 # 局限明写：Linux 无 Apple SDK，swiftc -parse 只抓语法，抓不到 SwiftUI API 签名/类型错误，
@@ -776,6 +776,7 @@ grep -q "spacedBy((-8).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplay
 grep -q "手机单窗铺满" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓手机单窗分档丢失"
 grep -q "TabletMinWidthDp = 600f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellTokens.kt || bad "安卓平板断点丢失"
 ! grep -q "不用先填" midi/App/UI2/WorkshopUI.swift || bad "iOS重复文案不用先填残留"
+! grep -q "不用先填" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓重复文案不用先填残留"
 grep -q "duetOrange" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊缺橙线Duet点缀"
 grep -q "DuetTokens.Orange" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺橙线Duet"
 echo "堆叠/去置顶/旧组件/形态分档门通过"
@@ -1180,6 +1181,13 @@ grep -q 'min_engine_version\\": \[1, 16, 0\]' midi/android/app/src/main/java/ci/
 ! grep -q ".font(.system(size: landscape ?" midi/App/DesignSystem/GlassComponents.swift || bad "顶栏标题DT回退"
 ! grep -q ".font(.system(size: compactHeight ?" midi/App/LyricsChordsView.swift || bad "歌词和弦DT回退"
 ! grep -q ".font(.system(size: isLandscape ?" midi/App/UI2/UI2SearchControl.swift || bad "搜索行标题DT回退"
+# waveform律动须双闸（减动效+优雅动画）
+[ "$(grep -c "UI2Motion.elegantEnabled" midi/App/UI2/UI2Explore.swift)" -ge 5 ] || bad "waveform动画闸漏网回归"
+# 装饰圆点不回潮（模块头绿点/模拟器灰点，安卓已删口径）
+! grep -q "Circle().fill(pal.green)" midi/App/Theme.swift || bad "模块头装饰绿点回潮"
+# 本批死定义不回潮
+! grep -rq "serifTitleFont" midi/App --include=*.swift || bad "serifTitleFont死定义回潮"
+! grep -rq "modalCurve" midi/App --include=*.swift || bad "modalCurve死定义回潮"
 echo "夜审第5轮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"

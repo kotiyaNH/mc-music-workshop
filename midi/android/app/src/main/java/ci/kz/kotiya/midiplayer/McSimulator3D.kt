@@ -782,9 +782,6 @@ private fun McSimulator3DContent(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            Modifier.size(6.dp).background(Win.TextDim, CircleShape),
-        )
         Text(
             (if (sim.syntax == CommandSyntax.NETEASE) {
                 "网易旧语法"

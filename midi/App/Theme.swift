@@ -522,8 +522,8 @@ enum AppInfo {
 
 // MARK: - 模块化组件（v2.0.12：每页/窗口统一模块体系）
 
-/// 模块头：绿点 + 编号 + 字距小标签标题（+ 可选尾部计数/操作）。
-/// compact=true 时只留编号+绿点（走带/工具栏等高度受限处，
+/// 模块头：编号 + 字距小标签标题（+ 可选尾部计数/操作）。
+/// compact=true 时只留编号（走带/工具栏等高度受限处，
 /// 标题走 accessibilityLabel，不占宽）。
 struct ModuleHeader<Trailing: View>: View {
     let number: String
@@ -534,7 +534,6 @@ struct ModuleHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(pal.green).frame(width: 6, height: 6)
             Text(number)
                 .scaledFont(size: 10, weight: .semibold,
                             design: .monospaced,

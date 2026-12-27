@@ -25,13 +25,6 @@ enum UI2Motion {
         response: 0.42, dampingFraction: 0.86)
     static let popCurve = Animation.spring(
         response: 0.34, dampingFraction: 0.80)
-    /// 空间景深模态升起/回弹：底部弹簧升起带一点
-    /// 回弹，与页面切换同手感家族、略沉。
-    static let modalCurve = Animation.spring(
-        response: 0.38, dampingFraction: 0.86)
-    /// 景深模态退出：阻尼更高，滑出不回弹过冲。
-    static let modalDismissCurve = Animation.spring(
-        response: 0.38, dampingFraction: 0.92)
     /// 选中滑块液态滑动（27.8.21）：弹簧带过冲
     /// 回弹，旧 snappy 0.28 太利落真机看不出动。
     static let sliderCurve = Animation.spring(
@@ -977,10 +970,11 @@ struct GlassSegmentedBar<T: Hashable>: View {
             Group {
                 if let title = option.title {
                     Text(title)
-                        .font(.system(
+                        .scaledFont(
                             size: fontSize,
                             weight: selected
-                                ? .bold : .semibold))
+                                ? .bold : .semibold,
+                            relativeTo: .body)
                         .lineLimit(1)
                         // 窄窗段宽被压时先缩字不截断
                         .minimumScaleFactor(0.75)

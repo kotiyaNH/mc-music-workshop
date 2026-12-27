@@ -795,8 +795,9 @@ extension UI2ExploreView {
                 .foregroundStyle(DesignTokens.inkSecondary)
             }
             Text(title)
-                .font(DesignTokens.headingFont(
-                    isLandscape ? 17 : 20))
+                .scaledFont(
+                    size: isLandscape ? 17 : 20,
+                    weight: .bold, relativeTo: .title3)
                 .foregroundStyle(DesignTokens.ink)
             Text(message)
                 .scaledFont(size: 13, relativeTo: .subheadline)
@@ -1451,7 +1452,8 @@ extension UI2ExploreView {
                               ? "waveform" : "play.fill")
                             .symbolEffect(
                                 .variableColor.iterative,
-                                isActive: engine.isPlaying && !reduceMotion)
+                                isActive: engine.isPlaying && !reduceMotion
+                                        && UI2Motion.elegantEnabled)
                             .contentTransition(
                                 .symbolEffect(.replace))
                             .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
@@ -1929,7 +1931,8 @@ extension UI2ExploreView {
                               ? "waveform" : "play.fill")
                             .symbolEffect(
                                 .variableColor.iterative,
-                                isActive: engine.isPlaying && !reduceMotion)
+                                isActive: engine.isPlaying && !reduceMotion
+                                        && UI2Motion.elegantEnabled)
                             .contentTransition(
                                 .symbolEffect(.replace))
                             .scaledFont(size: 15, weight: .bold, relativeTo: .body)
@@ -2781,7 +2784,8 @@ extension UI2ExploreView {
                 } else if engine.isPlaying {
                     Image(systemName: "waveform")
                         .symbolEffect(.variableColor.iterative,
-                                      isActive: !reduceMotion)
+                                      isActive: !reduceMotion
+                                          && UI2Motion.elegantEnabled)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(DesignTokens.ink)
                         .accessibilityLabel("正在播放")

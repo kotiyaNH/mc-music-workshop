@@ -5503,7 +5503,7 @@ internal fun Ui2WorkshopPanel(
                 heroIsSong && parseError != null ->
                     "点这里回 01 选曲查看原因"
                 heroIsSong && parsed == null ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
+                    "歌曲名已自动填好，06 可改；" +
                         "解析完成点此选存档注入副本"
                 heroIsSong && estimating ->
                     "按当前设置估算中，估算完再选存档"
@@ -5523,7 +5523,7 @@ internal fun Ui2WorkshopPanel(
                     "只生成 .mcpack 文件，不选存档、" +
                         "不注入；进游戏启用行为包播放"
                 heroIsSong ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
+                    "歌曲名已自动填好，06 可改；" +
                         "点此选存档，确认后注入生成副本" +
                         "（原存档不动）"
                 selectedArchiveEntry == null ->
@@ -5533,7 +5533,7 @@ internal fun Ui2WorkshopPanel(
                 (selectedArchiveScan?.playsoundCount ?: 0) == 0 ->
                     "点这里回 01 换一个存档扫描"
                 else ->
-                    "歌曲名已自动填好不用先填，06 可改；" +
+                    "歌曲名已自动填好，06 可改；" +
                         "点此注入函数并导出存档副本" +
                         "（原存档不动）"
             }

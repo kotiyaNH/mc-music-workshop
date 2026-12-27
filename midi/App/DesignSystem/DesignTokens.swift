@@ -143,11 +143,6 @@ enum DesignTokens {
     static let duetInkSecondary = adaptive(
         dark: UIColor(rgb: 0xBEB2A6),
         light: UIColor(rgb: 0x6E6258))
-    /// 大标题衬线感（系统 serif，中英同族）。
-    static func serifTitleFont(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .semibold,
-                design: .serif)
-    }
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
     static let topBarScrim = adaptive(
