@@ -776,13 +776,13 @@ extension UI2ExploreView {
                     isLandscape ? 17 : 20))
                 .foregroundStyle(DesignTokens.ink)
             Text(message)
-                .font(.system(size: 13))
+                .scaledFont(size: 13, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.inkSecondary)
                 .multilineTextAlignment(.center)
             if let actionTitle {
                 Button(action: action) {
                     Text(actionTitle)
-                        .font(.system(size: 14, weight: .bold))
+                        .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                         .foregroundStyle(DesignTokens.primaryInk)
                         .padding(.horizontal, DesignTokens.gap)
                         .frame(height: 44)
@@ -1073,7 +1073,7 @@ extension UI2ExploreView {
                    spacing: DesignTokens.titleGap) {
                 if !isLandscape {
                     Text("\(track.channelCount) 通道 · \(track.noteCount.formatted()) 音符")
-                        .font(.system(size: 13, weight: .medium))
+                        .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                 }
@@ -1106,14 +1106,14 @@ extension UI2ExploreView {
                                      ? "· 播放中" : "· 已打开")
                     }
                 }
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
                 if !isLandscape,
                    let detail = track.unnamedDetailSubtitle(
                     displayTitle: displayTitle(track)) {
                     Text(detail)
-                        .font(.system(size: 11, weight: .medium))
+                        .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1420,8 +1420,7 @@ extension UI2ExploreView {
                                 isActive: engine.isPlaying && !reduceMotion)
                             .contentTransition(
                                 .symbolEffect(.replace))
-                            .font(.system(size: 13,
-                                          weight: .semibold))
+                            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(
                                 DesignTokens.accent)
                             .accessibilityHidden(true)
@@ -1481,7 +1480,7 @@ extension UI2ExploreView {
         } label: {
             HStack(spacing: 4) {
                 Text("管理这首歌")
-                    .font(.system(size: 12, weight: .semibold))
+                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                 Image(systemName: expandedTrackID == track.id
                       ? "chevron.up" : "chevron.down")
                     .font(.system(size: 11, weight: .bold))
@@ -1528,7 +1527,7 @@ extension UI2ExploreView {
                 }
                 Spacer()
             }
-            .font(.system(size: 13, weight: .semibold))
+            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
             TextField("自定义指令名", text: Binding(
                 get: { draft },
                 set: { value in
@@ -1543,19 +1542,19 @@ extension UI2ExploreView {
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             Text(error ?? "播放 /function \(draft)")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(error == nil
                     ? DesignTokens.inkSecondary
                     : DesignTokens.accent)
             Text("预计拆分约 \(split.fileCount) 个文件"
                  + "（\(split.bucketCount) 桶 · 单文件最多 "
                  + "\(split.maxBucketLines.formatted()) 行）")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             HStack(spacing: 8) {
                 Text("每桶 \(cap) 行")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 92, alignment: .leading)
+                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
+                    .frame(minWidth: 92, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { Double(cap) },
@@ -1569,12 +1568,12 @@ extension UI2ExploreView {
                     workshopSession.bucketLineCap =
                         WCMcFolder.recommendedBucketLineCap
                 }
-                .font(.system(size: 12, weight: .bold))
+                .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .textButtonHitTarget()
             }
             Text(split.warning
                  ?? "推荐最优 4000：文件尽量少，不卡不丢音。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
         .padding(12)
@@ -1639,7 +1638,7 @@ extension UI2ExploreView {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(DesignTokens.accent)
             Text(collectionMode.tickLabel)
-                .font(.system(size: 13, weight: .bold))
+                .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.ink)
                 .lineLimit(1)
                 .fixedSize()
@@ -1683,9 +1682,7 @@ extension UI2ExploreView {
         -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13,
-                              weight: selected
-                                  ? .bold : .medium))
+                .scaledFont(size: 13, weight: selected ? .bold : .medium, relativeTo: .subheadline)
                 .foregroundStyle(selected
                     ? DesignTokens.primaryInk
                     : DesignTokens.inkSecondary)
@@ -1898,8 +1895,7 @@ extension UI2ExploreView {
                                 isActive: engine.isPlaying && !reduceMotion)
                             .contentTransition(
                                 .symbolEffect(.replace))
-                            .font(.system(size: 15,
-                                          weight: .bold))
+                            .scaledFont(size: 15, weight: .bold, relativeTo: .body)
                             .foregroundStyle(.white)
                     }
                 }
@@ -1912,7 +1908,7 @@ extension UI2ExploreView {
                 Text(track.unnamedDetailSubtitle(
                         displayTitle: displayTitle(track))
                      ?? "\(track.channelCount) 通道 · \(formatTime(track.duration))")
-                    .font(.system(size: 11, weight: .semibold))
+                    .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                     .foregroundStyle(.white.opacity(0.88))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -2007,7 +2003,7 @@ extension UI2ExploreView {
                         Text("还没有自己的歌单，点下方"
                              + "「新建歌单」创建；"
                              + "下面是智能列表。")
-                            .font(.system(size: 13))
+                            .scaledFont(size: 13, relativeTo: .subheadline)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                             .multilineTextAlignment(.center)
@@ -2165,7 +2161,7 @@ extension UI2ExploreView {
                     kind: "title",
                     playlistID: matchedPlaylistID)
                 Text(subtitle)
-                    .font(.system(size: 11, weight: .semibold))
+                    .scaledFont(size: 11, weight: .semibold, relativeTo: .caption)
                     .foregroundStyle(track != nil
                                      ? Color.white.opacity(0.92)
                                      : DesignTokens.inkSecondary)
@@ -2394,8 +2390,7 @@ extension UI2ExploreView {
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(subtitle)
-                            .font(.system(size: 12,
-                                          weight: .medium))
+                            .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                     }
@@ -2508,8 +2503,7 @@ extension UI2ExploreView {
                         VStack(alignment: .leading,
                                spacing: DesignTokens.titleGap) {
                             Text("\(tracks.count) 首歌")
-                                .font(.system(size: 13,
-                                              weight: .medium))
+                                .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
                                 .foregroundStyle(
                                     .white.opacity(0.92))
                             playlistShared(
@@ -2706,9 +2700,9 @@ extension UI2ExploreView {
         let isCurrent = engine.isCurrent(track)
         return HStack(spacing: DesignTokens.titleGap) {
             Text("\(number)")
-                .font(.system(size: 14, weight: .medium))
+                .scaledFont(size: 14, weight: .medium, relativeTo: .body)
                 .foregroundStyle(DesignTokens.inkSecondary)
-                .frame(width: 28, alignment: .center)
+                .frame(minWidth: 28, alignment: .center)
             Button {
                 playOrToggle(track, queue: queue)
             } label: {

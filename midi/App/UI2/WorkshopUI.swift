@@ -3387,8 +3387,12 @@ struct UI2WorkshopView: View {
                             Text(block.label)
                                 .font(.system(size: 10,
                                               weight: .semibold))
+                                // 选中底 primaryFill 双态反转
+                                // （浅 2D2520/深白），字须同源
+                                // primaryInk；旧写死 .black 浅色
+                                // 黑压深棕仅 1.4:1（黑配黑）
                                 .foregroundStyle(selected
-                                                 ? .black
+                                                 ? DesignTokens.primaryInk
                                                  : onCard(0.85))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
@@ -4384,7 +4388,12 @@ struct UI2WorkshopView: View {
                             Text("主路")
                                 .font(.system(size: 10,
                                               weight: .bold))
-                                .foregroundStyle(onCard)
+                                // 底 accent 双态：浅 lightHex 深色
+                                // 须白字、深 darkHex 浅色须黑字，
+                                // 即 primaryInk；旧 onCard 双模式
+                                // 全色板仅 1.1-3.0:1（实算）
+                                .foregroundStyle(
+                                    DesignTokens.primaryInk)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(

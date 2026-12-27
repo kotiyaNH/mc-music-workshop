@@ -766,7 +766,7 @@ struct UI2FeaturesView: View {
                                     + "\(UI2PlaylistStore.maxPlaylists) 个"
                         }
                     }
-                    .font(.system(size: 14, weight: .bold))
+                    .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 18)
                     .frame(height: 44)
@@ -776,13 +776,13 @@ struct UI2FeaturesView: View {
                 }
                 if let status {
                     Text(status)
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if store.playlists.isEmpty {
                     Text("还没有歌单。新建一个，把曲库里的曲加进来整单播放。")
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 // 横屏双列/竖屏单列同一网格只改列数：
@@ -823,13 +823,13 @@ struct UI2FeaturesView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(playlist.name)
-                        .font(.system(size: 16, weight: .bold))
+                        .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text("\(resolved.count) 首"
                          + (missing > 0
                             ? " · \(missing) 首已不在曲库" : ""))
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 Spacer()
@@ -895,13 +895,13 @@ struct UI2FeaturesView: View {
                 }
                 if addingToID == playlist.id {
                     Text("点曲目加入歌单（已在单内的不再重复）")
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                     if library.tracks.isEmpty {
                         Text(library.isLoading
                              ? "正在加载曲库…"
                              : "曲库是空的，先导入 MIDI。")
-                            .font(.system(size: 13))
+                            .scaledFont(size: 13, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.inkSecondary)
                     } else {
                         // 全曲库一次建行会卡（网格格内
@@ -944,13 +944,13 @@ struct UI2FeaturesView: View {
                         Text("共 \(addCandidates.count) 首，"
                              + "只显示前 60 首，搜索曲名"
                              + "缩小范围")
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, relativeTo: .footnote)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                     } else if addCandidates.isEmpty
                         && !library.tracks.isEmpty {
                         Text("没有匹配「\(addSearch)」的歌")
-                            .font(.system(size: 12))
+                            .scaledFont(size: 12, relativeTo: .footnote)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                     }
@@ -959,7 +959,7 @@ struct UI2FeaturesView: View {
                     Text(missing > 0
                          ? "歌单里的 \(missing) 首已不在曲库，点「添加曲目」重新选曲。"
                          : "歌单是空的，点「添加曲目」选曲。")
-                        .font(.system(size: 13))
+                        .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
                 ForEach(Array(resolved.enumerated()),
@@ -1056,7 +1056,7 @@ struct UI2FeaturesView: View {
             .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
             if list.isEmpty {
                 Text(smartEmptyText)
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ScrollView(.vertical, showsIndicators: false) {
@@ -1121,18 +1121,18 @@ struct UI2FeaturesView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(library.displayTitle(for: track))
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
                         .truncationMode(.middle)
-                        .font(.system(size: 11))
+                        .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
                 }
                 Spacer()
                 Text(trailing)
-                    .font(.system(size: 12, weight: .bold))
+                    .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             .padding(.horizontal, 12)
@@ -1153,7 +1153,7 @@ struct UI2FeaturesView: View {
     private func featureField(_ text: Binding<String>,
                               hint: String) -> some View {
         TextField(hint, text: text)
-            .font(.system(size: 14))
+            .scaledFont(size: 14, relativeTo: .body)
             .foregroundStyle(DesignTokens.ink)
             .autocorrectionDisabled()
             .submitLabel(.done)
@@ -1170,7 +1170,7 @@ func featureChip(_ title: String, _ selected: Bool,
                  action: @escaping () -> Void) -> some View {
     Button(action: action) {
         Text(title)
-            .font(.system(size: 13, weight: .semibold))
+            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
             .lineLimit(1)
             .foregroundStyle(
                 danger ? DesignTokens.danger
@@ -1359,7 +1359,7 @@ struct UI2BatchExportView: View {
     private var progressView: some View {
         if let progressText {
             Text(progressText)
-                .font(.system(size: 13))
+                .scaledFont(size: 13, relativeTo: .subheadline)
                 .foregroundStyle(mismatch && confirmMismatch
                                  ? DesignTokens.danger
                                  : DesignTokens.inkSecondary)
@@ -1377,7 +1377,7 @@ struct UI2BatchExportView: View {
             ? DesignTokens.ink
             : DesignTokens.danger
         return Text(receiptText(receipt))
-            .font(.system(size: 12))
+            .scaledFont(size: 12, relativeTo: .footnote)
             .foregroundStyle(color)
     }
 
@@ -1406,7 +1406,7 @@ struct UI2BatchExportView: View {
                 }
                 if receipts.count > 8 {
                     Text("…另有 \(receipts.count - 8) 条回执")
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
@@ -1420,7 +1420,7 @@ struct UI2BatchExportView: View {
             Text(library.isLoading
                  ? "正在加载曲库…"
                  : "曲库是空的，先导入 MIDI。")
-                .font(.system(size: 13))
+                .scaledFont(size: 13, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
     }
@@ -1441,18 +1441,18 @@ struct UI2BatchExportView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .lineLimit(1)
                     Text(subtitle)
                         .truncationMode(.middle)
-                        .font(.system(size: 11))
+                        .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .lineLimit(1)
                 }
                 Spacer()
                 Text(checkLabel)
-                    .font(.system(size: 13, weight: .bold))
+                    .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
                     .foregroundStyle(checked
                                      ? DesignTokens.ink
                                      : DesignTokens.inkSecondary)
@@ -1502,7 +1502,7 @@ struct UI2BatchExportView: View {
                     compactActionRow
                 }
                 Text(hintText)
-                    .font(.system(size: 11))
+                    .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
                     .lineLimit(1)
@@ -1512,7 +1512,7 @@ struct UI2BatchExportView: View {
             } else {
                 kindPicker
                 Text(hintText)
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(
                         DesignTokens.inkSecondary)
                     .frame(maxWidth: .infinity,
@@ -2008,12 +2008,15 @@ struct UI2ToolsView: View {
     private var metronomeCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("节拍器")
-                .font(.system(size: 16, weight: .bold))
+                .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
             HStack {
                 Text("\(bpm) BPM")
-                    .font(.system(size: 30, weight: .heavy))
+                    .scaledFont(size: 30, weight: .heavy, relativeTo: .title)
                     .foregroundStyle(DesignTokens.ink)
+                    // 大字体下不挤拍点行：单行收紧
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                 Spacer()
                 HStack(spacing: 6) {
                     ForEach(0..<beatsPerBar, id: \.self) { index in
@@ -2066,11 +2069,11 @@ struct UI2ToolsView: View {
                 featureChip("点按测速", false) { tapTempo() }
             }
             Text("改 BPM/拍数下一拍生效。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             if let audioStatus {
                 Text(audioStatus)
-                    .font(.system(size: 12, weight: .semibold))
+                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.danger)
             }
         }
@@ -2083,7 +2086,7 @@ struct UI2ToolsView: View {
     private var beatsPerBarRow: some View {
         HStack(spacing: 8) {
             Text("每小节")
-                .font(.system(size: 13))
+                .scaledFont(size: 13, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.inkSecondary)
             ForEach(2...6, id: \.self) { count in
                 featureChip("\(count) 拍",
@@ -2152,20 +2155,20 @@ struct UI2ToolsView: View {
     private var tunerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("调音器")
-                .font(.system(size: 16, weight: .bold))
+                .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
             Text("点音名发声，再点停。A4 = 440Hz。")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             Text("吉他标准调弦")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             noteChips([
                 ("E2 ⑥", 40), ("A2 ⑤", 45), ("D3 ④", 50),
                 ("G3 ③", 55), ("B3 ②", 59), ("E4 ①", 64),
             ], showFreq: true)
             Text("半音阶 C4–C5")
-                .font(.system(size: 12))
+                .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             noteChips(
                 ["C4", "C#4", "D4", "D#4", "E4", "F4", "F#4",
@@ -2239,7 +2242,7 @@ struct UI2RecommendView: View {
             }
             if let emptyText {
                 Text(emptyText)
-                    .font(.system(size: 13))
+                    .scaledFont(size: 13, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
                     .frame(maxWidth: .infinity,
                            alignment: .leading)
@@ -2322,25 +2325,23 @@ struct UI2RecommendView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
-                            .font(.system(size: 14,
-                                          weight: .semibold))
+                            .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(item.reason)
-                            .font(.system(size: 12,
-                                          weight: .semibold))
+                            .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                             .foregroundStyle(DesignTokens.inkSecondary)
                             .lineLimit(1)
                         Text(track.subtitle(displayTitle: title))
                             .truncationMode(.middle)
-                            .font(.system(size: 11))
+                            .scaledFont(size: 11, relativeTo: .caption)
                             .foregroundStyle(
                                 DesignTokens.inkSecondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Text("▶")
-                        .font(.system(size: 12, weight: .bold))
+                        .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                         .foregroundStyle(
                             DesignTokens.inkSecondary)
                 }
@@ -2787,15 +2788,15 @@ struct UI2LinkImportView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("粘贴 MIDI 下载链接")
-                    .font(.system(size: 16, weight: .bold))
+                    .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                 Text("下载后存入曲库，单文件上限 64MB。")
-                    .font(.system(size: 12))
+                    .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
                 HStack(spacing: 8) {
                     TextField("https://…/song.mid",
                               text: $urlText)
-                        .font(.system(size: 14))
+                        .scaledFont(size: 14, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -2820,14 +2821,13 @@ struct UI2LinkImportView: View {
                             .tint(DesignTokens.accent)
                     }
                     Text(progressText)
-                        .font(.system(size: 12))
+                        .scaledFont(size: 12, relativeTo: .footnote)
                         .foregroundStyle(
                             DesignTokens.inkSecondary)
                 }
                 if let status = model.status {
                     Text(status)
-                        .font(.system(size: 13,
-                                      weight: .semibold))
+                        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(model.statusIsError
                             ? DesignTokens.danger
                             : DesignTokens.inkSecondary)
@@ -2881,7 +2881,7 @@ struct UI2LinkImportView: View {
         switch model.phase {
         case .downloading:
             Button("取消") { model.cancel() }
-                .font(.system(size: 14, weight: .bold))
+                .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.danger)
                 .padding(.horizontal, 18)
                 .frame(height: 44)
@@ -2893,7 +2893,7 @@ struct UI2LinkImportView: View {
                    ? "导入中"
                    : (model.statusIsError
                       ? "重试下载" : "下载导入")) { start() }
-                .font(.system(size: 14, weight: .bold))
+                .scaledFont(size: 14, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 18)
                 .frame(height: 44)
