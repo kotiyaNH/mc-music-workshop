@@ -1087,6 +1087,21 @@ grep -q "visibleTrackCounts" midi/App/UI2/UI2Features.swift || bad "歌单已入
 grep -q "trackIndex" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlaylists.kt || bad "安卓歌单索引复用丢失"
 echo "夜审第3轮门通过"
 
+say "6ac. 夜审第4轮门 (多设备空间/截断明示/包体)"
+# 文字圆点不许回潮（禁圆点规矩，状态靠徽章色+文字）
+! grep -rq "●" midi/App midi/android/app/src/main/java --include=*.swift --include=*.kt || bad "文字圆点●回潮"
+# 开始菜单搜索截断计数按真实命中 + 截断明示
+grep -q "matchedTracks.size" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "开始菜单搜索真实计数丢失"
+grep -q "只显示最近 8 条" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "导出记录截断明示丢失"
+# Preview 依赖不许进正式包（只 compileOnly+debug）
+! grep -q 'implementation("androidx.compose.ui:ui-tooling-preview")' midi/android/app/build.gradle.kts || bad "ui-tooling-preview回implementation进正式包"
+grep -q 'debugImplementation("androidx.compose.ui:ui-tooling-preview")' midi/android/app/build.gradle.kts || bad "ui-tooling-preview debug配置丢失"
+# iPad 专辑网格按可用宽增列，不回封顶4列空两侧
+grep -q "available + spacing) / (target + spacing" midi/App/UI2/UI2Explore.swift || bad "专辑网格按宽增列丢失"
+# 安卓橙线封顶约30fps与iOS同口径
+grep -q "frameMs - lastMs < 33L" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓橙线30fps封顶丢失"
+echo "夜审第4轮门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
