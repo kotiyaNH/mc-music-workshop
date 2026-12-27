@@ -1,7 +1,7 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- 多线条 Duet 单色版：粗线交织，无光点 -->
+    <!-- 多线条 Duet 单色版：粗线交织穿绕极简音符，无文字无光点 -->
     <path android:strokeColor="#000000" android:strokeWidth="7.5"
         android:strokeLineCap="round" android:strokeLineJoin="round"
         android:pathData="M88.4,9.1L89.4,6.3L90.4,3.9L91.8,2.0L93.9,0.7L96.8,-0.2L100.6,-0.5L104.7,-0.6L108.7,-0.4L111.6,0.0L112.7,0.7L111.2,1.8L106.8,3.8L99.8,7.0L90.7,11.7L80.6,18.2L70.4,26.3L60.7,35.6L51.7,45.3L43.2,54.3L34.7,61.9L26.3,67.6L18.5,71.4L12.4,74.2L8.9,76.9L8.2,80.4L9.0,85.1L9.8,90.6L9.1,96.1L6.8,100.8L4.7,104.0L5.5,105.9L11.5,106.9L23.1,107.6L38.4,108.0L54.4,107.4L68.2,104.9L79.1,99.2L87.3,90.3L94.1,79.0L99.9,66.9L104.1,55.8L105.8,47.1L104.4,40.9L100.8,36.7"/>
@@ -14,4 +14,9 @@
     <path android:strokeColor="#000000" android:strokeWidth="4.8"
         android:strokeLineCap="round" android:strokeLineJoin="round"
         android:pathData="M6.3,104.0L16.0,106.0L27.3,106.5L39.3,105.3L51.4,102.4L63.4,97.4L75.2,90.0L86.2,80.0L95.5,67.7L101.5,54.0L103.0,40.2L99.3,28.0L91.2,18.8L80.5,13.1L69.5,10.9L59.8,11.3L51.3,13.0L42.8,15.3L32.9,18.2L21.7,22.3L11.1,28.5L4.1,37.2L3.6,48.1L10.4,60.0L23.2,71.4L39.3,81.2L56.1,88.7L71.9,94.1L86.0,98.0L98.0,100.6L106.7,101.5L110.4,99.9L107.6,95.0L97.9,86.3L82.9,74.2L65.3,59.7L48.3,44.5L34.4,30.4L24.6,18.7L18.8,10.2L15.7,4.8L14.2,2.3L13.6,2.0L13.7,3.4L14.9,6.1"/>
+    <!-- 极简音符代替文字：椭圆音符头+粗符干+符尾 -->
+    <path android:fillColor="#000000" android:pathData="M61.5,27.7C79.8,30.2 83.8,42.1 73.9,56.0C75.9,44.1 71.9,38.1 61.5,40.1Z"/>
+    <path android:strokeColor="#000000" android:strokeWidth="5.9"
+        android:strokeLineCap="square" android:pathData="M61.5,75.4L61.5,27.7"/>
+    <path android:fillColor="#000000" android:pathData="M62.1,70.6L62.5,73.2L62.1,75.9L60.8,78.6L58.8,81.1L56.2,83.4L53.1,85.3L49.6,86.7L45.9,87.6L42.3,87.9L38.8,87.6L35.7,86.7L33.1,85.3L31.2,83.4L30.0,81.1L29.6,78.5L30.0,75.8L31.3,73.2L33.3,70.6L35.9,68.3L39.0,66.4L42.5,65.0L46.2,64.1L49.8,63.8L53.3,64.1L56.4,65.0L59.0,66.4L60.9,68.4Z"/>
 </vector>

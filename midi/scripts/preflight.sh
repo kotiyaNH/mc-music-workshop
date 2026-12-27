@@ -851,6 +851,11 @@ grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
 grep -q 'strokeWidth="7.5"' midi/android/app/src/main/res/drawable/ic_launcher_foreground.xml || bad "安卓图标线未加粗"
 grep -q "无光点" midi/scripts/make_icon.py || bad "iOS图标脚本未声明无光点"
+# 极简音符代替文字：双端图标无 MC 字标
+grep -q "极简音符代替文字" midi/scripts/make_icon.py || bad "iOS图标非极简音符"
+grep -q "极简音符代替文字" midi/android/app/src/main/res/drawable/ic_launcher_foreground.xml || bad "安卓图标非极简音符"
+grep -q "极简音符代替文字" midi/android/app/src/main/res/drawable/ic_launcher_monochrome.xml || bad "安卓单色图标非极简音符"
+! grep -q "ImageFont\|字标 MC" midi/scripts/make_icon.py || bad "iOS图标仍有文字字标"
 echo "多线条完全动态/口号首位/不规则字/图标门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
