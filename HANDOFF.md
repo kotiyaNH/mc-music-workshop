@@ -3,6 +3,15 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.15 安卓构建 #97 Build 步假成功修复（版本不变）
+
+- #97 Build 步显示成功、Verify 步找不到 APK。根因：Build 步 `./gradlew ... | tee` 无 pipefail，管道退出码取 tee 的，Gradle 失败被掩盖成假成功，Verify 步才暴露无产物。
+- 修：Build 步 run 开头 `set -o pipefail`，重试逻辑保留（解析类失败重试至多 3 次、编译错误不重试）；Verify 步 find 先查 midi/android、找不到扩到整个 $GITHUB_WORKSPACE 兜底，仍找不到时打印 outputs 现状+gradle 日志尾 100 行再失败。
+- 本地模拟验证：无 pipefail 复现假成功；加 pipefail 后失败正确捕获、成功不误杀、解析失败第 2 次重试成功、编译错误第 1 次直接失败。
+- 压仓 Secrets 版 workflow 改动未入提交，仍只在本地工作树。
+- 自查：YAML 解析、bash 语法、preflight quick、git diff 终检无 Secrets 版混入。
+- 未验：GitHub 重跑结果（等推送触发）。
+
 ## 2026-12-27 · v27.8.15 安卓构建 #96 Verify 路径修复（版本不变）
 
 - #96 构建本身成功，Verify 步写死相对路径 app/build/outputs/apk/debug/app-debug.apk 与 cwd 对不上误挂，失败记录已删。

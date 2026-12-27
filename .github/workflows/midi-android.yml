@@ -46,6 +46,9 @@ jobs:
         KEY_ALIAS: midiplayer
         KEY_PASSWORD: midiplayer-debug
       run: |
+        # pipefail 必开：gradlew | tee 时管道退出码默认取 tee 的，
+        # Gradle 失败会被掩盖成 Build 步假成功（#97），Verify 步才找不到 APK。
+        set -o pipefail
         # 签名文件已于 7a755de 安全删除、永不回仓：缺失时不中断，
         # 不注入 KEYSTORE_B64，build.gradle.kts 自动回退默认 debug 签名。
         if [ -f ../signing/fixed.p12.b64 ]; then
@@ -69,11 +72,17 @@ jobs:
     - name: Verify APK contents
       run: |
         # 不写死相对路径（cwd 与产物位置对不上曾致校验步误挂）：
-        # 从仓库根 find 定位 debug APK，校验与上传共用同一绝对路径。
+        # 先在 midi/android 下 find，找不到再扩到整个 $GITHUB_WORKSPACE 兜底，
+        # 校验与上传共用同一绝对路径。
         APK=$(find "$GITHUB_WORKSPACE/midi/android" -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
         if [ -z "$APK" ]; then
+          APK=$(find "$GITHUB_WORKSPACE" -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
+        fi
+        if [ -z "$APK" ]; then
           echo "错误：未找到 debug APK，outputs 目录现状："
-          find "$GITHUB_WORKSPACE/midi/android" -path "*outputs*" -type f | head -n 50
+          find "$GITHUB_WORKSPACE" -path "*outputs*" -type f | head -n 50
+          echo "--- gradle-build.log 尾 100 行 ---"
+          tail -n 100 /tmp/gradle-build.log || echo "（无 gradle 日志）"
           exit 1
         fi
         echo "APK_PATH=$APK" >> "$GITHUB_ENV"
