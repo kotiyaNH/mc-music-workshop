@@ -10,7 +10,7 @@ import UIKit
 // 播放走 CorePlayer 队列，批量导出走 WCExporter 逐首真回执
 // 打包 zip 分享，节拍器/参考音走 AVAudioEngine 真发声。
 // 智能推荐只用本地曲库真实信号打分（收藏/最近/从未播放/
-// 与收藏曲的时长·通道·音符相似度）；在线曲库只做用户
+// 与收藏曲的时长·通道·音符相似度）；链接导入只做用户
 // 粘贴的 MIDI 直链下载导入，不内置任何在线目录与曲目。
 
 struct UI2Playlist: Identifiable, Codable, Equatable {
@@ -515,7 +515,7 @@ private enum UI2FeatureTab: String, CaseIterable, Identifiable {
         case .playlists: return "歌单"
         case .smart: return "智能列表"
         case .recommend: return "智能推荐"
-        case .online: return "在线曲库"
+        case .online: return "链接导入"
         case .batch: return "批量导出"
         case .tools: return "节拍器·调音器"
         }
@@ -556,7 +556,7 @@ struct UI2FeaturesView: View {
                 UI2RecommendView()
                     .transition(.gradientBlurPop)
             case .online:
-                UI2OnlineLibraryView()
+                UI2LinkImportView()
                     .transition(.gradientBlurPop)
             case .batch:
                 UI2BatchExportView()
@@ -2240,7 +2240,7 @@ struct UI2RecommendView: View {
             return library.isLoading
                 ? "正在读取曲库…"
                 : "曲库是空的，先导入 MIDI，"
-                    + "或到「在线曲库」粘贴下载链接。"
+                    + "或到「链接导入」粘贴下载链接。"
         }
         return "暂时没有可推荐的曲目。"
     }
@@ -2330,7 +2330,7 @@ struct UI2RecommendView: View {
     }
 }
 
-// MARK: 在线曲库（粘贴 MIDI 直链下载导入）
+// MARK: 链接导入（粘贴 MIDI 直链下载导入）
 //
 // 只下载用户粘贴的直链，不内置目录、不预置曲目。
 // 校验：http/https、下载中 64MB 上限熔断、HTTP 状态、
@@ -2739,7 +2739,7 @@ private final class UI2MIDIDownloader: NSObject,
     }
 }
 
-struct UI2OnlineLibraryView: View {
+struct UI2LinkImportView: View {
     @EnvironmentObject private var library: CoreLibrary
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion

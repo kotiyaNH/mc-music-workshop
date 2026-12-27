@@ -40,11 +40,11 @@ struct UI2SearchSoundView: View {
     /// 末行滚得到批量栏上方，不被盖住点不着。
     /// 键盘升起批量栏隐藏时不加（结果区不留空带）。
     private var listBottomMargin: CGFloat {
-        // 批量栏底在 Dock 顶上方 10、栏高
-        // 52/46、末行再留 8：相对末行避让
-        // 的增量 = 栏高 + 2（逐项推导，见 batchBar）
-        dockClearance
-            + (selecting && segment == .search
+        // Dock 避让只走根 safeAreaInset，列表底
+        // 只留 16 呼吸；批量栏悬浮时再加栏高
+        // +2（栏底在 Dock 顶上方 10、末行留 8，
+        // 见 batchBar overlay 定位不动）。
+        16 + (selecting && segment == .search
                && !searchFocused
                ? (isLandscape ? 46 : 52) + 2 : 0)
     }
@@ -133,15 +133,14 @@ struct UI2SearchSoundView: View {
                 SoundFontView()
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
-                    // 内嵌滚动区同享原生软边缘 + 末行避 Dock
-                    // 横屏 SoundFontView 内已自带 46 避让，
-                    // 外层再加会双叠 92，故横屏外层归零；
-                    // 竖屏原样
+                    // 内嵌滚动区同享原生软边缘；Dock
+                    // 避让走根 safeAreaInset，外层只留
+                    // 16 呼吸（横屏内层自带，归零）。
                     .scrollEdgeEffectStyle(
                         .soft, for: [.top, .bottom])
                     .contentMargins(
                         .bottom,
-                        isLandscape ? 0 : dockClearance,
+                        isLandscape ? 0 : 16,
                         for: .scrollContent)
                     .transition(.gradientBlurPop)
             }
@@ -923,7 +922,7 @@ struct UI2SearchSoundView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.bottom, dockClearance)
+        .padding(.bottom, 16)
     }
 
     private func emptyMessage(searching: Bool,
@@ -985,10 +984,6 @@ struct UI2ControlView: View {
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    private var dockClearance: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance
-            : DesignTokens.dockClearance
-    }
 
     @State private var appeared = false
     /// 更换封面入口（近期封面长按菜单）
@@ -1033,7 +1028,9 @@ struct UI2ControlView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.topBarInset)
-            .padding(.bottom, dockClearance)
+            // Dock 避让只走根 safeAreaInset，只留
+            // 16 呼吸，不叠 dockClearance。
+            .padding(.bottom, 16)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)

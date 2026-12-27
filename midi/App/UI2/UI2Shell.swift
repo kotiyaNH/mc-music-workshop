@@ -229,12 +229,9 @@ struct UI2Backdrop: View {
             // 否则壁纸被遮罩埋掉）。
             DesignTokens.ambientVeil
                 .opacity(wallpaper.hasImage ? 0.35 : 1)
-            // Duet 多线条底布串联：主题切换 progress
-            // 弹簧跟随可中断，不挡触摸
-            DuetMultiLinesView(
-                seed: 1.3,
-                progress: colorScheme == .dark ? 0.45 : 0,
-                intensity: 0.42)
+            // 内容页背景不铺多线条（只开屏引导保留）：
+            // 全屏游荡线压内容又费电，编号橙点缀在
+            // 各页卡头保留即可。
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

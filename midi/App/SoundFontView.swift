@@ -1127,12 +1127,12 @@ struct SoundFontView: View {
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    /// 底部避让只算一份：竖屏搜索页外层已加
-    /// contentMargins 58、Studio 面板内无 Dock，
-    /// 内层再加 58 会双叠/白占矮高，竖屏只留
-    /// 12 呼吸距；横屏外层归零，内层担 46。
+    /// 底部只留呼吸距：Dock 避让已由根
+    /// safeAreaInset 承载（Studio 面板内无
+    /// Dock 同理），横竖都不再叠 dockClearance
+    /// 双重避让。
     private var dockClearance: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance : 12
+        isLandscape ? 16 : 12
     }
     @ObservedObject private var catalog = CoreSoundFontCatalog.shared
     /// paused = 只清续传进度（未下完），与删已

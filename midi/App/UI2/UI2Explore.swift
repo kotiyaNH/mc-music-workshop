@@ -122,18 +122,23 @@ struct UI2ExploreView: View {
     /// （竖 100 + 刻度行 30 / 横 64）+ 不同组
     /// 间隙 16，逐项推导不再手算。
     private var chromeBottomInset: CGFloat {
+        // 内容侧只算转盘本体高+间隙+16 呼吸：
+        // Dock 那份已由根 safeAreaInset 承载，
+        // 不再把 dialBottomInset（含 Dock 避让）
+        // 整份叠进内容底距双重避让。
         if chromeHidden {
-            return DesignTokens.bottomClearancePadding(
-                landscape: isLandscape)
+            return 16
         }
-        return dialBottomInset
-            + (isLandscape ? 64 : 130) + DesignTokens.gap
+        return 16 + (isLandscape ? 64 : 130)
+            + DesignTokens.gap
     }
     private var gridTopInset: CGFloat { topBarClearance }
-    private var gridBottomInset: CGFloat {
-        DesignTokens.bottomClearancePadding(
-            landscape: isLandscape)
-    }
+    /// 滚动内容底距只留 16 呼吸：Dock 避让已由
+    /// 根 safeAreaInset 承载（视口底边在 Dock
+    /// 上方），再垫 dockClearance 是双重避让。
+    /// 转盘 overlay 定位走 dialBottomInset 不动
+    /// （overlay 贴物理底，属单份避让）。
+    private var gridBottomInset: CGFloat { 16 }
     private var chromeButtonSize: CGFloat {
         DesignTokens.scaled(
             DesignTokens.barHeight,
@@ -2526,7 +2531,9 @@ extension UI2ExploreView {
         emptyActionTitle: String?,
         emptyAction: @escaping () -> Void) -> some View {
         return ScrollView {
-            VStack(spacing: DesignTokens.gap) {
+            // 歌单详情懒加载：hero 下编号曲目长列表
+            // 滚动到哪建哪，不全量建行。
+            LazyVStack(spacing: DesignTokens.gap) {
                 HStack(spacing: DesignTokens.titleGap) {
                     Button {
                         withAnimation(UI2Motion.resolve(
@@ -2822,7 +2829,7 @@ extension UI2ExploreView {
         -> some View {
         let start = queue.firstIndex { $0.id == anchor.id } ?? 0
         let rows = Array(queue.dropFirst(start).prefix(limit))
-        return VStack(spacing: 0) {
+        return LazyVStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) {
                 offset, track in
                 meltRow(track, number: start + offset + 1,

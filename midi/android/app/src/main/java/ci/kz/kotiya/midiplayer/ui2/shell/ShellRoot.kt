@@ -51,7 +51,6 @@ import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 import ci.kz.kotiya.midiplayer.Win
-import ci.kz.kotiya.midiplayer.ui2.DuetMultiLines
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiButton
@@ -199,16 +198,8 @@ fun ShellRoot(
             glowColor = glowColor, ambient = ambient,
             motionEnabled = desktopConfig.elegantMotion,
         )
-        // Duet 多线条串联底布：进度随当前页与深浅切换弹簧
-        // 跟随可中断，不挡触摸（Canvas 无指针输入）
-        DuetMultiLines(
-            modifier = Modifier.fillMaxSize(),
-            seed = 1.3,
-            progress = (manager.focused?.ordinal ?: 0).toFloat() +
-                if (Win.isDark) 0.45f else 0f,
-            intensity = 0.42f,
-        )
-
+        // 内容页不铺多线条背景（只开屏保留）：底布只留
+        // AmbientBackdrop 环境光，线条动画不占内容页帧预算。
         // 桌面层（窗口之下）：图标快捷方式 + 正在播放小部件，
         // 设置开关真控制显隐；隐藏模块的图标不出现
         if (!isPhone && desktopConfig.showIcons) {
@@ -454,11 +445,12 @@ fun ShellRoot(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(
-                    bottom = if (isPhone) {
-                        ShellTokens.BottomSafeInset + ShellTokens.TitleGap
-                    } else {
-                        80.dp
-                    },
+                    // 菜单底边距 Dock 顶（56+16=72）只留
+                    // TitleGap 8：BottomSafeInset 已含 16 呼吸，
+                    // 再 +TitleGap 是双重避让（间隙变 24）。
+                    bottom = ShellTokens.DockHeight +
+                        ShellTokens.DockBottomMargin +
+                        ShellTokens.TitleGap,
                 )
                 .zIndex(1_000_001f),
             contentAlignment = Alignment.BottomCenter,

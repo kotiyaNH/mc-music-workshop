@@ -22,6 +22,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -3226,23 +3229,38 @@ internal fun Ui2WorkshopPanel(
                             Spacer(Modifier.height(8.dp))
                         }
                         val songCols = detailCols
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .heightIn(max = if (wide) 440.dp else 280.dp)
-                                .verticalScroll(rememberScrollState()),
+                        // 懒加载：曲库无上限，旧版限高
+                        // verticalScroll+chunked 全量组合每首
+                        // （含 48dp 勾选热区），几百首展开 01
+                        // 就卡。改 LazyVerticalGrid 只组合
+                        // 可见行；高按行数估（行高 64=48 热区
+                        // +上下 8 内边距）封顶原 280/440，
+                        // 少量歌不留空高。
+                        val songRows =
+                            (filteredSongs.size + songCols - 1) /
+                                songCols.coerceAtLeast(1)
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(
+                                songCols.coerceAtLeast(1),
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(
+                                minOf(
+                                    if (wide) 440.dp else 280.dp,
+                                    (songRows * 72 - 8)
+                                        .coerceAtLeast(0).dp,
+                                ),
+                            ),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
-                            for (row in filteredSongs.chunked(songCols)) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for (item in row) {
+                            gridItems(
+                                filteredSongs, key = { it.id },
+                            ) { item ->
                                         val sel = item.id == song.id
                                         MochiSurface(
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.fillMaxWidth(),
                                             enabled = !exporting,
                                             shape = Ui2InnerShape,
                                             color = if (sel) {
@@ -3313,11 +3331,6 @@ internal fun Ui2WorkshopPanel(
                                             )
                                         }
                                         }
-                                    }
-                                    repeat(songCols - row.size) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
                             }
                         }
                     }
@@ -5747,7 +5760,6 @@ internal fun Ui2WorkshopPanel(
                 val detail = expanded.takeIf {
                     it in Ui2Steps.indices
                 }
-                Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(railW).fillMaxHeight()
@@ -5834,25 +5846,18 @@ internal fun Ui2WorkshopPanel(
                         }
                     }
                 }
-                DuetMultiLines(
-                    modifier = Modifier.fillMaxSize(),
-                    seed = 2.1,
-                    progress = (detail ?: 0).toFloat() +
-                        if (Win.isDark) 0.45f else 0f,
-                    intensity = 0.38f,
-                )
-                }
             } else {
                 // 堆叠卡组：负间距层叠露出边缘/编号/标题，
-                // 点哪张展开哪张、可全部折叠（回归 Wallet）
-                val stackScroll = rememberScrollState()
-                Box(Modifier.fillMaxSize()) {
+                // 点哪张展开哪张、可全部折叠（回归 Wallet）。
+                // 重叠只 8dp（<卡底内边距 10+行内边距 4）：
+                // 折叠卡标题/副标题整行露出，下一张（含 07
+                // 后的状态行）不压字；旧 -22 会盖住文字下半。
                 Column(
                     Modifier.fillMaxSize()
-                        .verticalScroll(stackScroll)
+                        .verticalScroll(rememberScrollState())
                         .padding(bottom = ShellTokens.PageMargin),
                     verticalArrangement =
-                        Arrangement.spacedBy((-22).dp),
+                        Arrangement.spacedBy((-8).dp),
                 ) {
                     Ui2Steps.forEachIndexed { index, step ->
                         val isOpen = expanded == index
@@ -5870,22 +5875,6 @@ internal fun Ui2WorkshopPanel(
                         Ui2StatusLine(it, statusError)
                         Spacer(Modifier.height(10.dp))
                     }
-                }
-                // 多线条串联 01-07：展开/滚动/主题切换
-                // 同一 progress 弹簧跟随可中断，线到哪
-                // 编号亮哪（StepCard 展开态橙字加粗）
-                DuetMultiLines(
-                    modifier = Modifier.fillMaxSize(),
-                    seed = 2.1,
-                    progress = expanded.coerceAtLeast(0).toFloat() +
-                        if (stackScroll.maxValue > 0) {
-                            stackScroll.value.toFloat() /
-                                stackScroll.maxValue.toFloat()
-                        } else {
-                            0f
-                        } + if (Win.isDark) 0.45f else 0f,
-                    intensity = 0.42f,
-                )
                 }
             }
             }
@@ -6007,9 +5996,9 @@ private fun Ui2StepCard(
                 Ui2Expand(expanded) {
                     Spacer(Modifier.height(8.dp))
                     content()
-                    // 堆叠重叠 22dp：展开内容底部多留，
+                    // 堆叠重叠 8dp：展开内容底部多留 8，
                     // 不被下一张卡压住，无直角断崖
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }

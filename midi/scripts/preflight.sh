@@ -696,7 +696,7 @@ grep -q "private var expanded: UI2WorkshopStep?" midi/App/UI2/WorkshopUI.swift |
 grep -q 'stepRaw = expanded == step' midi/App/UI2/WorkshopUI.swift || bad "iOS折叠按钮无效"
 grep -q "expanded = -1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓不可全折叠"
 # 堆叠卡组回归（27.8.28 kotiya要求恢复堆叠）：负间距叠卡必须存在，展开底部多留防压
- grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失"
+ grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失/间距非-8(压副标题回归)"
 if grep -q "scaleX = lift" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt; then bad "安卓卡片缩放跳位回归"; fi
 echo "07批量/多选/全折叠门通过"
 
@@ -762,8 +762,8 @@ echo "开屏引导门通过"
 say "6q. 工坊堆叠/去置顶/旧组件/形态分档门 (27.8.28)"
 # 禁导出/注入置顶巨卡：iOS 无 exportInjectPanel，安卓来源/预览在06步内
 ! grep -q "exportInjectPanel" midi/App/UI2/WorkshopUI.swift || bad "iOS导出/注入仍置顶巨卡"
-grep -q "VStack(spacing: -22)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失"
-grep -q "spacedBy((-22).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡组丢失"
+grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡组丢失/间距非-8(压副标题回归)"
+grep -q "spacedBy((-8).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡组丢失/间距非-8"
 ! grep -rq "androidx.compose.material3.Slider" midi/android/app/src/main/java || bad "安卓旧Material Slider残留"
 ! grep -rq "import androidx.compose.foundation.shape.RoundedCornerShape" midi/android/app/src/main/java || bad "安卓RoundedCornerShape残留(须G2连续圆角)"
 grep -q "手机单窗铺满" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓手机单窗分档丢失"
@@ -789,12 +789,20 @@ CLICKABLE_COUNT=$(grep -r "\.clickable" midi/android/app/src/main/java --include
 # 多线条双端：三线/错峰/呼吸/减动效/不挡触摸
 for f in midi/App/DesignSystem/DuetLines.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt; do
   grep -q "trail" "$f" || bad "$f 缺错峰生长"
-  grep -q "breathe" "$f" || bad "$f 缺粗细呼吸"
 done
-grep -q "DuetMultiLinesView" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊缺多线条串联"
-grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊缺多线条串联"
-grep -q "onScrollGeometryChange" midi/App/UI2/WorkshopUI.swift || bad "iOS多线条缺滚动进度"
-grep -q "stackScroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓多线条缺滚动进度"
+# 双端连续实线单路径恒定粗细/alpha，禁分段呼吸
+! grep -q "breathe" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条分段呼吸回归"
+! grep -q "breathe" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓多线条分段呼吸回归"
+grep -q "drawPath" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓缺单路径实线"
+# iOS 多线条只开屏引导，内容页背景/工坊禁铺
+! grep -q "DuetMultiLinesView" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊内容页多线条回归"
+! grep -q "DuetMultiLinesView" midi/App/UI2/UI2Shell.swift || bad "iOS根背景多线条回归"
+grep -q "DuetMultiLinesView" midi/App/UI2/SettingsUI.swift || bad "iOS开屏引导缺多线条"
+! grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊内容页多线条回归"
+! grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓根背景多线条回归"
+grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓开屏缺多线条"
+! grep -q "onScrollGeometryChange" midi/App/UI2/WorkshopUI.swift || bad "iOS滚动进度高频写State回归"
+# 内容页零常驻线动画，不再要求滚动进度喂线
 # 形态：手机无窗口单页+导航，平板多窗口无导航栏
 grep -q "isPhone" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓缺手机形态判定"
 grep -q "phoneMode = true" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓手机导航未启用"
@@ -829,7 +837,7 @@ say "6t. 多线条完全动态/口号首位/不规则字/图标门 (27.8.28)"
 grep -q "at \* 0.84" midi/App/DesignSystem/DuetLines.swift || bad "iOS线速未×2"
 grep -q "at \* 0.84" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓线速未×2"
 grep -q "baseWidth: 6.4" midi/App/DesignSystem/DuetLines.swift || bad "iOS主线未加粗"
-grep -q "6.4f, 84" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓主线未加粗"
+grep -q "6.4f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓主线未加粗"
 grep -q "\-0.18" midi/App/DesignSystem/DuetLines.swift || bad "iOS线未全屏横穿"
 grep -q "\-0.18" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/DuetLines.kt || bad "安卓线未全屏横穿"
 # 口号第一页 + 不规则排字双端
@@ -857,6 +865,47 @@ grep -q "极简音符代替文字" midi/android/app/src/main/res/drawable/ic_lau
 grep -q "极简音符代替文字" midi/android/app/src/main/res/drawable/ic_launcher_monochrome.xml || bad "安卓单色图标非极简音符"
 ! grep -q "ImageFont\|字标 MC" midi/scripts/make_icon.py || bad "iOS图标仍有文字字标"
 echo "多线条完全动态/口号首位/不规则字/图标门通过"
+
+say "6u. iOS内容页去线/单路径/堆叠-8/底栏单避让/Lazy/链接导入门"
+# Duet 单路径：stroke 调用恰 1 处(循环4线=4次/帧)、每线 trail<=64、scenePhase 静态
+[ "$(grep -c 'context.stroke(' midi/App/DesignSystem/DuetLines.swift)" = "1" ] || bad "iOS多线条非单路径描边"
+python3 - <<'PYEOF' || bad "iOS多线条trail超64"
+import re,sys
+src=open("midi/App/DesignSystem/DuetLines.swift").read()
+trails=[int(x) for x in re.findall(r"trail: (\d+)",src)]
+sys.exit(0 if trails and len(trails)==4 and max(trails)<=64 else 1)
+PYEOF
+grep -q "scenePhase != .active" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条非active未静态"
+! grep -q "ellipseIn\|Circle()" midi/App/DesignSystem/DuetLines.swift || bad "iOS多线条圆点回归"
+# 堆叠展开额外间距+编号橙保留
+grep -q "step == expanded ? 16 : 0" midi/App/UI2/WorkshopUI.swift || bad "iOS展开卡缺额外底距(压下一卡)"
+grep -q "duetOrange.opacity" midi/App/UI2/WorkshopUI.swift || bad "iOS编号橙点缀丢失"
+# 底栏单避让：工坊禁 dockClearance safeAreaInset，根 safeAreaInset 保留
+! grep -q "frame(height: DesignTokens.dockClearance)" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊双重底栏避让回归"
+! grep -q "frame(height: UI2Landscape.dockClearance)" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊横屏双重底栏避让回归"
+grep -q "safeAreaInset(edge: .bottom" midi/App/UI2/UI2Shell.swift || bad "iOS根Dock safeAreaInset丢失"
+# 滚动高频重算清零 + 预览缓存
+! grep -q "duetScrollProgress" midi/App/UI2/WorkshopUI.swift || bad "iOS duetScrollProgress残留"
+grep -q "PreviewRangeCache" midi/App/UI2/WorkshopUI.swift || bad "iOS预览音域缓存丢失"
+# Lazy：设置曲库文件组 + 歌单详情
+grep -q "LazyVStack" midi/App/UI2/SettingsUI.swift || bad "iOS设置曲库文件组非Lazy"
+python3 - <<'PYEOF' || bad "iOS歌单详情非Lazy"
+import sys
+src=open("midi/App/UI2/UI2Explore.swift").read()
+detail=src[src.find("private func collectionDetail"):]
+melt=src[src.find("private func meltTrackList"):]
+sys.exit(0 if "LazyVStack(spacing: DesignTokens.gap)" in detail[:600] and "LazyVStack(spacing: 0)" in melt[:600] else 1)
+PYEOF
+# 链接导入文案 + 开屏无障碍模态
+! grep -q "在线曲库" midi/App/UI2/UI2Features.swift || bad "iOS在线曲库旧文案残留(应链接导入)"
+grep -q "链接导入" midi/App/UI2/UI2Features.swift || bad "iOS缺链接导入文案"
+grep -q "accessibilityAddTraits(.isModal)" midi/App/UI2/SettingsUI.swift || bad "iOS开屏缺isModal"
+grep -q "accessibilityHidden(!onboardingSeen)" midi/App/UI2/UI2RootContainer.swift || bad "iOS开屏底层未accessibilityHidden"
+# README 旧文案
+! grep -q "光点上浮\|漂移网格" README.md || bad "README光点网格旧文案残留"
+grep -q "多线条只在开屏引导点缀" README.md || bad "README缺多线条开屏点缀文案"
+grep -q "平板多窗口、手机单页" README.md || bad "README缺平板多窗口手机单页文案"
+echo "iOS去线/单路径/堆叠/单避让/Lazy/链接导入门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

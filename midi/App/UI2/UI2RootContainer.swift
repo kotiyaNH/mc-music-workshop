@@ -93,6 +93,9 @@ struct UI2RootContainer: View {
                 studio: {
                     UI2StudioView(onClose: { showStudio = false })
                 })
+            // 开屏引导期间底层整页对 VoiceOver 隐藏，
+            // 与引导页 .isModal 双保险不穿透朗读/点按。
+            .accessibilityHidden(!onboardingSeen)
             if let prog = importProgress {
                 VStack(spacing: 8) {
                     Text("正在导入 \(prog.done)/\(prog.total)")

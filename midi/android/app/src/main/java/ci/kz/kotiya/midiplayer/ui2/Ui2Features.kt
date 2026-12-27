@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
@@ -126,7 +128,7 @@ import kotlin.math.sin
 
 /**
  * 新功能面板：歌单 / 智能推荐 / 最近·收藏智能列表 /
- * 在线曲库（粘贴直链下载）/ 批量导出 / 节拍器·调音器。
+ * 链接导入（粘贴直链下载）/ 批量导出 / 节拍器·调音器。
  * 独立文件挂曲库窗入口，不动并行路文件。
  * 全部真接线：歌单落盘 CorePlaylistStore，播放走 CorePlayer
  * 队列，推荐只读本地信号打分，在线下载流式限读 64MB 后
@@ -150,7 +152,7 @@ private enum class FeatureTab(val label: String) {
     PLAYLISTS("歌单"),
     RECOMMEND("推荐"),
     SMART("智能列表"),
-    ONLINE("在线曲库"),
+    LINK_IMPORT("链接导入"),
     BATCH("批量导出"),
     TOOLS("节拍器和调音器"),
 }
@@ -311,7 +313,7 @@ internal fun Ui2FeaturesPanel(
                     titleOf = ::titleOf,
                     onPlay = ::playQueue,
                 )
-                FeatureTab.ONLINE -> OnlineTab(library = library)
+                FeatureTab.LINK_IMPORT -> LinkImportTab(library = library)
                 FeatureTab.BATCH -> BatchTab(
                     cols = cols,
                     tracks = tracks,
@@ -445,26 +447,37 @@ private fun TrackRow(
     }
 }
 
-/** 等宽多列网格（chunked 行）：窄窗 cols=1 即单列不挤。 */
+/**
+ * 等宽多列懒加载网格：旧版 chunked+Column 全量组合，
+ * 歌单内曲目/批量回执无上限时打开就卡。改
+ * LazyVerticalGrid 只组合可见行；高度按行数估算封顶
+ * [maxHeight]（内层滚动），少量条目不留空高。调用方
+ * 必须给稳定 key（曲目 id / 下标）。
+ */
 @Composable
 private fun <T> FeatureGrid(
     items: List<T>,
     cols: Int,
     spacing: Dp = 8.dp,
+    rowHeight: Dp = 64.dp,
+    maxHeight: Dp = 360.dp,
+    key: (T) -> Any,
     content: @Composable (T) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
-        for (row in items.chunked(cols.coerceAtLeast(1))) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing),
-            ) {
-                for (item in row) {
-                    Box(Modifier.weight(1f)) { content(item) }
-                }
-                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
+    val safeCols = cols.coerceAtLeast(1)
+    val rows = (items.size + safeCols - 1) / safeCols
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(safeCols),
+        modifier = Modifier.fillMaxWidth().height(
+            minOf(
+                maxHeight,
+                (rowHeight + spacing) * rows - spacing,
+            ).coerceAtLeast(0.dp),
+        ),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        gridItems(items, key = key) { item -> content(item) }
     }
 }
 
@@ -526,10 +539,14 @@ private fun PlaylistsTab(
         ),
     )
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+    // 懒加载：歌单上限 100 张卡，旧版 verticalScroll
+    // 全量组合（每卡还 resolve 一遍曲目）。改 LazyColumn
+    // 只组合可见卡；展开卡内的曲目网格同样懒加载封顶。
+    LazyColumn(
+        Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -548,12 +565,15 @@ private fun PlaylistsTab(
                 }
             }
         }
-        status?.let { Ui2StatusLine(it) }
+        }
+        status?.let { item { Ui2StatusLine(it) } }
         if (playlists.isEmpty()) {
+            item {
             FeatureEmptyState(
                 "还没有歌单",
                 "在上方输入名称新建。",
             )
+            }
         }
         val playlistCard: @Composable (CorePlaylist) -> Unit = { playlist ->
             val (resolved, missing) = store.resolve(playlist, tracks)
@@ -655,7 +675,7 @@ private fun PlaylistsTab(
                     }
                     Ui2Expand(addingToId == playlist.id) {
                         Spacer(Modifier.height(8.dp))
-                        FeatureGrid(tracks, cols) { track ->
+                        FeatureGrid(tracks, cols, key = { it.id }) { track ->
                                 val inside =
                                     track.id in playlist.trackIds
                                 TrackRow(
@@ -695,6 +715,7 @@ private fun PlaylistsTab(
                     FeatureGrid(
                         resolved.withIndex().toList(),
                         minOf(cols, 2),
+                        key = { it.value.id },
                     ) { (index, track) ->
                             TrackRow(
                                 track, titleOf(track),
@@ -738,13 +759,32 @@ private fun PlaylistsTab(
                 }
             }
         }
-        // 未展开时歌单卡多列铺开；展开一张则整宽详情（内含曲目网格）
+        // 未展开时歌单卡多列铺开（按行懒加载）；展开一张
+        // 则整宽详情（内含曲目网格）
         if (expandedId == null && cols > 1) {
-            FeatureGrid(playlists, cols, spacing = 16.dp) { playlist ->
-                playlistCard(playlist)
+            lazyItems(
+                playlists.chunked(cols),
+                key = { it.first().id },
+            ) { row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(16.dp),
+                ) {
+                    for (playlist in row) {
+                        Box(Modifier.weight(1f)) {
+                            playlistCard(playlist)
+                        }
+                    }
+                    repeat(cols - row.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         } else {
-            playlists.forEach { playlist -> playlistCard(playlist) }
+            lazyItems(playlists, key = { it.id }) { playlist ->
+                playlistCard(playlist)
+            }
         }
     }
 }
@@ -1000,7 +1040,7 @@ private fun RecommendTab(
                 if (isLoading) {
                     null
                 } else {
-                    "先导入 MIDI，或到「在线曲库」粘贴直链下载。"
+                    "先导入 MIDI，或到「链接导入」粘贴直链下载。"
                 },
                 loading = isLoading,
             )
@@ -1168,10 +1208,10 @@ private fun SmartTab(
     }
 }
 
-// MARK: 在线曲库（粘贴 MIDI 直链下载导入）
+// MARK: 链接导入（粘贴 MIDI 直链下载导入）
 //
 // 只下载用户粘贴的直链，不内置目录、不预置曲目（同 iOS
-// UI2OnlineLibraryView 口径）。校验链：只收 https + 主机名、
+// iOS 链接导入口径）。校验链：只收 https + 主机名、
 // 手动跟随重定向并逐跳复验 scheme、HTTP 状态、流式落
 // 临时文件限读 64MB（超限中止删半成品，不整包进内存）、
 // MThd 文件头；入库走 CoreLibrary.importBytesWithResult，
@@ -1194,7 +1234,7 @@ private class OnlineConnectionHolder {
 }
 
 @Composable
-private fun OnlineTab(library: CoreLibrary) {
+private fun LinkImportTab(library: CoreLibrary) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var urlText by remember { mutableStateOf("") }
@@ -1962,7 +2002,14 @@ private fun BatchTab(
         }
         if (receipts.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            FeatureGrid(receipts, if (cols > 1) 2 else 1, spacing = 4.dp) { receipt ->
+            FeatureGrid(
+                receipts.withIndex().toList(),
+                if (cols > 1) 2 else 1,
+                spacing = 4.dp,
+                rowHeight = 20.dp,
+                maxHeight = 160.dp,
+                key = { it.index },
+            ) { (_, receipt) ->
                     Text(
                         (if (receipt.ok) "✓ " else "✗ ") +
                             "${receipt.title}：${receipt.detail}",

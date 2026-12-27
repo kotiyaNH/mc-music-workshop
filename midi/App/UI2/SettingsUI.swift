@@ -1058,55 +1058,60 @@ struct UI2SettingsSheet: View {
                     .font(.system(size: 13))
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ForEach(library.tracks) { track in
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
-                                         style: .continuous)
-                            .fill(DesignTokens.cardStrong)
-                        Image(systemName: "music.note")
-                            .foregroundStyle(DesignTokens.ink.opacity(0.75))
+            // 曲库文件组懒加载：全库数百首不全量建行，
+            // 滚动到哪建哪（间距与组内档一致）。
+            LazyVStack(alignment: .leading,
+                       spacing: isLandscape ? 10 : 14) {
+                ForEach(library.tracks) { track in
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
+                                             style: .continuous)
+                                .fill(DesignTokens.cardStrong)
+                            Image(systemName: "music.note")
+                                .foregroundStyle(DesignTokens.ink.opacity(0.75))
+                        }
+                        .frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(library.displayTitle(for: track))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(DesignTokens.ink)
+                                .lineLimit(1)
+                            Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                                .truncationMode(.middle)
+                                .font(.system(size: 12))
+                                .foregroundStyle(DesignTokens.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        // 重命名图标化：SE 行宽还给曲名，
+                        // 与删除钮同 44×44 命中
+                        Button {
+                            renameText = library.displayTitle(for: track)
+                            presentation = .rename(track)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 16,
+                                              weight: .semibold))
+                                .foregroundStyle(DesignTokens.ink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                        .accessibilityLabel(
+                            "重命名 \(library.displayTitle(for: track))")
+                        Button(role: .destructive) {
+                            presentation = .delete(track)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(DesignTokens.danger)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressScaleButtonStyle())
+                        .accessibilityLabel(
+                            "删除 \(library.displayTitle(for: track))")
                     }
-                    .frame(width: 40, height: 40)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(library.displayTitle(for: track))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(DesignTokens.ink)
-                            .lineLimit(1)
-                        Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
-                            .truncationMode(.middle)
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.inkSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    // 重命名图标化：SE 行宽还给曲名，
-                    // 与删除钮同 44×44 命中
-                    Button {
-                        renameText = library.displayTitle(for: track)
-                        presentation = .rename(track)
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 16,
-                                          weight: .semibold))
-                            .foregroundStyle(DesignTokens.ink)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .accessibilityLabel(
-                        "重命名 \(library.displayTitle(for: track))")
-                    Button(role: .destructive) {
-                        presentation = .delete(track)
-                    } label: {
-                        Image(systemName: "trash")
-                            .foregroundStyle(DesignTokens.danger)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .accessibilityLabel(
-                        "删除 \(library.displayTitle(for: track))")
                 }
             }
             // 回收站与同步锚点（回收站为空时落点为
@@ -1126,29 +1131,32 @@ struct UI2SettingsSheet: View {
                 Text("回收站（\(trashFiles.count) 首）")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(DesignTokens.ink.opacity(0.8))
-                ForEach(trashFiles, id: \.path) { trashed in
-                    HStack(spacing: 10) {
-                        Text(trashDisplayTitle(trashed))
-                            .font(.system(size: 14))
-                            .foregroundStyle(DesignTokens.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button {
-                            let title = trashDisplayTitle(trashed)
-                            statusText = library.restoreTrash(trashed)
-                                ? "已恢复「\(title)」到曲库"
-                                : "恢复失败，文件还在回收站"
-                            trashTick += 1
-                        } label: {
-                            Text("恢复")
-                                .font(.system(size: 13,
-                                              weight: .semibold))
+                LazyVStack(alignment: .leading,
+                           spacing: isLandscape ? 10 : 14) {
+                    ForEach(trashFiles, id: \.path) { trashed in
+                        HStack(spacing: 10) {
+                            Text(trashDisplayTitle(trashed))
+                                .font(.system(size: 14))
                                 .foregroundStyle(DesignTokens.ink)
-                                .expandedTouchTarget(
-                                    horizontal: 8, vertical: 13)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button {
+                                let title = trashDisplayTitle(trashed)
+                                statusText = library.restoreTrash(trashed)
+                                    ? "已恢复「\(title)」到曲库"
+                                    : "恢复失败，文件还在回收站"
+                                trashTick += 1
+                            } label: {
+                                Text("恢复")
+                                    .font(.system(size: 13,
+                                                  weight: .semibold))
+                                    .foregroundStyle(DesignTokens.ink)
+                                    .expandedTouchTarget(
+                                        horizontal: 8, vertical: 13)
+                            }
+                            .buttonStyle(PressScaleButtonStyle())
                         }
-                        .buttonStyle(PressScaleButtonStyle())
                     }
                 }
                 actionRow("清空回收站", icon: "trash",
@@ -1732,5 +1740,8 @@ struct UI2OnboardingView: View {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.bottom, DesignTokens.margin)
         }
+        // 开屏是模态层：VoiceOver 不穿透到底层页面
+        // （根容器另对底层 accessibilityHidden）。
+        .accessibilityAddTraits(.isModal)
     }
 }

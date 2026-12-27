@@ -125,6 +125,27 @@ private struct WCShareItem: Identifiable {
     let receipt: WCReceipt
 }
 
+/// 实时预览音域 memo：previewNoteSummary 曾在
+/// body 渲染热路径全曲 filter+map 求 min/max
+/// （数万音符每帧扫）。按曲 id+音数+移调缓存
+/// 钳制后音域，命中只做字符串拼装；非 @Published
+/// 字段，body 内写入不触发重渲染（主线程独占）。
+private final class PreviewRangeCache: ObservableObject {
+    private var key = ""
+    private var range = (lo: 0, hi: 0)
+    func range(songID: String, noteCount: Int,
+               transpose: Int,
+               compute: () -> (lo: Int, hi: Int))
+        -> (lo: Int, hi: Int) {
+        let next = "\(songID)|\(noteCount)|\(transpose)"
+        if next != key {
+            key = next
+            range = compute()
+        }
+        return range
+    }
+}
+
 /// 导出完成卡（两来源共用一张）：来源/曲名/
 /// 时长/播放与停止指令/文件名/增长大小/分享，
 /// 全部是生成时快照；字段后改只标过期。
@@ -340,21 +361,16 @@ struct UI2WorkshopView: View {
     @FocusState private var focusedField: UI2WorkshopField?
     @State private var lastFocusedField: UI2WorkshopField?
     @State private var focusLostAt: Date?
-    /// Duet 多线条滚动进度（0...1，线随滚动游荡）
-    @State private var duetScrollProgress: Double = 0
+    /// 实时预览音域缓存（引用型 memo，见
+    /// PreviewRangeCache）：body 高频重算不全曲扫。
+    @StateObject private var previewRangeCache =
+        PreviewRangeCache()
 
     /// 展开步可为空：全部折叠合法，点已展开卡
     /// 标题/折叠按钮收起，不再强制展开一个。
     private var expanded: UI2WorkshopStep? {
         stepRaw.isEmpty
             ? nil : UI2WorkshopStep(rawValue: stepRaw)
-    }
-    private var duetProgress: Double {
-        let stepIndex = expanded.map {
-            Double(UI2WorkshopStep.allCases.firstIndex(of: $0) ?? 0)
-        } ?? 0
-        return stepIndex + duetScrollProgress
-            + (colorScheme == .dark ? 0.45 : 0)
     }
     private func toggleStep(_ step: UI2WorkshopStep) {
         withAnimation(UI2Motion.resolve(
@@ -1070,14 +1086,24 @@ struct UI2WorkshopView: View {
             return (0, "先选一首歌", "来源：工坊所选歌")
         }
         // 摘要不全曲重算（渲染热路径）：音数用
-        // 估算口径，音域用原曲±移调钳制。
+        // 估算口径，音域原曲±移调钳制并 memo
+        // 缓存（曲/音数/移调不变不重扫全曲）。
         let song = session.song!
-        let midis = song.notes.filter { $0.sound != .drums }
-            .map(\.midi)
-        let lo = min(127, max(0, (midis.min() ?? 0)
-            + session.transpose))
-        let hi = min(127, max(0, (midis.max() ?? 0)
-            + session.transpose))
+        let cached = previewRangeCache.range(
+            songID: song.id, noteCount: song.notes.count,
+            transpose: session.transpose) {
+            var lo = Int.max
+            var hi = Int.min
+            for note in song.notes where note.sound != .drums {
+                lo = min(lo, note.midi)
+                hi = max(hi, note.midi)
+            }
+            if lo == Int.max { lo = 0; hi = 0 }
+            return (min(127, max(0, lo + session.transpose)),
+                    min(127, max(0, hi + session.transpose)))
+        }
+        let lo = cached.lo
+        let hi = cached.hi
         return (session.estimate?.functionEvents
                     ?? song.notes.count,
                 effectiveExportTitle,
@@ -1669,18 +1695,24 @@ struct UI2WorkshopView: View {
     private var pipeline: some View {
         ScrollView(.vertical, showsIndicators: false) {
             // 进来先看堆叠卡组（Wallet 层叠回归）：
-            // 负间距叠卡露出每张边缘/编号/标题，
-            // 点哪张展开哪张、可全部折叠；注入/导出
-            // 在 06 步内，不置顶、不默认展开成巨卡。
+            // 负间距 -8 叠卡只压卡底圆角边，折叠卡
+            // 头标题/副标题完整露出（旧 -22 压住
+            // 副标题）；点哪张展开哪张、可全部折叠；
+            // 注入/导出在 06 步内，不置顶、不默认
+            // 展开成巨卡。展开卡额外底距 16（净距
+            // +8）不压下一卡，zIndex 展开恒顶层；
+            // 末卡 07 底距呼吸 16 完整可滚可见。
             VStack(spacing: 0) {
-                VStack(spacing: -22) {
+                VStack(spacing: -8) {
                     ForEach(Array(UI2WorkshopStep.allCases
                         .enumerated()), id: \.element.id) {
                         index, step in
                         stepCard(step)
                             .scaleEffect(step == expanded
                                 ? 1 : 0.985, anchor: .top)
-                            .offset(y: step == expanded ? 0 : 4)
+                            .offset(y: step == expanded ? 0 : 2)
+                            .padding(.bottom,
+                                     step == expanded ? 16 : 0)
                             .zIndex(step == expanded
                                 ? 100 : Double(index))
                     }
@@ -1697,42 +1729,24 @@ struct UI2WorkshopView: View {
             .padding(.top, topOverlayClearance)
             .padding(.bottom, 16)
         }
-        // Dock 避让走 safeAreaInset 收缩滚动视口：
-        // 只给内容末尾加 padding 时，滚动中途展开卡
-        // 仍会滑到悬浮 Dock 下被压（真机 NG）；
-        // 视口底边抬到 Dock 上方，内容任何滚动
-        // 位置都不进 Dock 区，末行完整可滚。
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear
-                .frame(height: DesignTokens.dockClearance)
-                .allowsHitTesting(false)
-        }
+        // Dock 避让只走根 UI2RootView 的
+        // safeAreaInset（Dock 本体）：滚动视口底边
+        // 已抬到 Dock 上方，本页不再叠一份
+        // dockClearance safeAreaInset（旧双重避让
+        // 末卡上方白空约 72pt），只留内容底距
+        // 16 呼吸。内容页不铺多线条、不再以滚动
+        // 进度高频写 @State 重算整页。
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         // 滑内容交互式收键盘（导出标题/结构名/
         // 输出名称输入时），配合完成条
         .scrollDismissesKeyboard(.interactively)
-        .onScrollGeometryChange(for: Double.self) { geo in
-            let range = geo.contentSize.height
-                - geo.containerSize.height
-            return range > 1
-                ? min(max(geo.contentOffset.y / range, 0), 1)
-                : 0
-        } action: { _, value in
-            duetScrollProgress = value
-        }
-        // 多线条串联 01-07：展开/滚动/主题切换同一
-        // progress 弹簧跟随可中断，不挡触摸
-        .overlay {
-            DuetMultiLinesView(
-                seed: 2.1, progress: duetProgress,
-                intensity: 0.42)
-        }
     }
 
     /// 横屏流水线左右分栏：左栏 7 步常驻可选
     /// （不再钱包层叠滚找步骤），右栏当前步内容
-    /// 独立滚动。两栏底部都留 Dock 避让，末行可
-    /// 滚出悬浮 Dock 之上；左右安全区由系统避让
+    /// 独立滚动。Dock 避让只走根 safeAreaInset，
+    /// 两栏只留底距 16 呼吸（不叠 dockClearance）；
+    /// 左右安全区由系统避让
     /// （灵动岛侧），只加常规边距。
     private var compactPipeline: some View {
         GeometryReader { geo in
@@ -1749,11 +1763,6 @@ struct UI2WorkshopView: View {
                     .padding(.bottom, 16)
                 }
                 .frame(width: railW)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear
-                        .frame(height: UI2Landscape.dockClearance)
-                        .allowsHitTesting(false)
-                }
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
@@ -1772,22 +1781,12 @@ struct UI2WorkshopView: View {
                     .padding(.bottom, 16)
                 }
                 .frame(maxWidth: .infinity)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear
-                        .frame(height: UI2Landscape.dockClearance)
-                        .allowsHitTesting(false)
-                }
                 .scrollEdgeEffectStyle(.soft,
                                        for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
-            .overlay {
-                DuetMultiLinesView(
-                    seed: 2.1, progress: duetProgress,
-                    intensity: 0.38)
-            }
         }
     }
 
@@ -1890,11 +1889,14 @@ struct UI2WorkshopView: View {
                             Text(step.title)
                                 .font(DesignTokens.serifTitleFont(18))
                                 .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         Text(stepSummary(step))
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.72))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     Spacer()
                     Image(systemName: "chevron.down")
@@ -1936,9 +1938,10 @@ struct UI2WorkshopView: View {
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
-                // 堆叠重叠 22：展开内容底部多留，
-                // 不被下一张卡压住；圆角连续无直角切
-                .padding(.bottom, 38)
+                // 堆叠重叠 -8 + 展开额外底距 16：
+                // 内容底部留 24 呼吸，不被下一张卡
+                // 压住；圆角连续无直角切
+                .padding(.bottom, 24)
                 .transition(.opacity.combined(
                     with: .move(edge: .top)))
             }
@@ -4442,13 +4445,8 @@ struct UI2WorkshopView: View {
             .padding(.top, topOverlayClearance)
             .padding(.bottom, 16)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear
-                .frame(height: isCompactHeight
-                       ? UI2Landscape.dockClearance
-                       : DesignTokens.dockClearance)
-                .allowsHitTesting(false)
-        }
+        // Dock 避让只走根 safeAreaInset，本页只留
+        // 内容底距 16，不叠 dockClearance 双重避让。
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollDismissesKeyboard(.interactively)
     }

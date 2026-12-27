@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -913,12 +915,21 @@ private fun Ui2SettingsDetail(
                         "01", "曲库文件", "${songs.size} 首",
                     )
                     Spacer(Modifier.height(8.dp))
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState()),
+                    // 懒加载：曲库无上限，旧版限高
+                    // verticalScroll 全量组合每首。改
+                    // LazyColumn 只组合可见行，高按行数
+                    // 估（行约 52+间距 8）封顶原 260。
+                    LazyColumn(
+                        Modifier.fillMaxWidth().height(
+                            minOf(
+                                260.dp,
+                                (songs.size * 60 - 8)
+                                    .coerceAtLeast(24).dp,
+                            ),
+                        ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (track in songs) {
+                        lazyItems(songs, key = { it.id }) { track ->
                             Row(
                                 Modifier.fillMaxWidth()
                                     .padding(vertical = 4.dp),
@@ -966,8 +977,10 @@ private fun Ui2SettingsDetail(
                             }
                         }
                         if (songs.isEmpty()) {
+                            item {
                             Text("曲库为空。", color = Win.TextDim,
                                 fontSize = 13.sp)
+                            }
                         }
                     }
                 } }
@@ -976,7 +989,18 @@ private fun Ui2SettingsDetail(
                         "02", "回收站", "${trash.size} 个文件",
                     )
                     Spacer(Modifier.height(8.dp))
-                    for (file in trash) {
+                    // 懒加载：回收站无上限，旧版整卡全量
+                    // 组合。改限高 LazyColumn 只组合可见行。
+                    LazyColumn(
+                        Modifier.fillMaxWidth().height(
+                            minOf(
+                                260.dp,
+                                (trash.size * 52)
+                                    .coerceAtLeast(0).dp,
+                            ),
+                        ),
+                    ) {
+                    lazyItems(trash, key = { it.path }) { file ->
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1002,6 +1026,7 @@ private fun Ui2SettingsDetail(
                                 }
                             }
                         }
+                    }
                     }
                     if (trash.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -1272,18 +1297,31 @@ private fun Ui2SettingsDetail(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState()),
+                    // 懒加载：日志环形缓冲上限 500 条，旧版
+                    // 限高 verticalScroll 全量组合。改
+                    // LazyColumn 只组合可见行，封顶原 300。
+                    LazyColumn(
+                        Modifier.fillMaxWidth().height(
+                            minOf(
+                                300.dp,
+                                (entries.size * 24)
+                                    .coerceAtLeast(24).dp,
+                            ),
+                        ),
                     ) {
-                        for (line in entries) {
+                        lazyItems(
+                            entries.withIndex().toList(),
+                            key = { it.index },
+                        ) { (_, line) ->
                             Text(line, color = Win.TextDim,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(vertical = 4.dp))
                         }
                         if (entries.isEmpty()) {
+                            item {
                             Text("日志为空。", color = Win.TextDim,
                                 fontSize = 12.sp)
+                            }
                         }
                     }
                 } }

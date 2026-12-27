@@ -824,7 +824,9 @@ fun StartMenu(
                     max = minOf(
                         ShellTokens.StartMenuMaxHeight.value,
                         desktopHeightDp * 0.88f,
-                        desktopHeightDp - ShellTokens.BottomSafeInset.value - 24f,
+                        desktopHeightDp - (ShellTokens.DockHeight +
+                            ShellTokens.DockBottomMargin +
+                            ShellTokens.TitleGap).value - 24f,
                     ).coerceAtLeast(180f).dp,
                 )
                 // 阴影白名单：菜单浮层可有、不重于 raised；
