@@ -524,7 +524,7 @@ private fun receiptWarningText(
 ): String {
     val keys = listOf(
         "主簇", "Jaccard", "摊开", "音量归零", "钳到",
-        "时钟", "压扁", "警告",
+        "时钟", "压扁", "警告", "弯音",
     )
     val picked = warnings.filter { warning ->
         keys.any { warning.contains(it) }
@@ -4488,9 +4488,25 @@ internal fun Ui2WorkshopPanel(
                                     value = batchCommand(item),
                                     onValueChange = { value ->
                                         val key = "song:" + item.id
+                                        // 清空=恢复自动名
                                         sourceCommandEdits =
-                                            sourceCommandEdits +
-                                                (key to value)
+                                            if (value.isBlank()) {
+                                                sourceCommandEdits -
+                                                    key
+                                            } else {
+                                                sourceCommandEdits +
+                                                    (key to value)
+                                            }
+                                        if (value.isBlank()) {
+                                            context
+                                                .getSharedPreferences(
+                                                    "workshop",
+                                                    Context.MODE_PRIVATE,
+                                                ).edit().remove(
+                                                    "trackCommand:" +
+                                                        item.id,
+                                                ).apply()
+                                        }
                                         if (McPlaysoundScan
                                                 .customCommandNameError(
                                                     value,
@@ -4591,6 +4607,13 @@ internal fun Ui2WorkshopPanel(
                                 color = WsInk,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text(
+                                "文件已生成；保存/分享成功才算" +
+                                    "落到你手里，取消后可用下方" +
+                                    "再次保存/分享。",
+                                color = wsInk(0.65f),
+                                fontSize = 11.sp,
                             )
                             Text(
                                 done.detail,
@@ -5044,8 +5067,13 @@ internal fun Ui2WorkshopPanel(
             val heroIsSong =
                 sourceKind == Ui2SourceKind.SONG
             val heroBusy = exporting || archiveBusy
+            // 就绪须含估算完成/有音/指令名合法：旧版
+            // 只看 parsed，选完存档确认后才被拦（夜审P2）
             val heroReady = if (heroIsSong) {
-                song != null && parsed != null && !heroBusy
+                song != null && parsed != null && !heroBusy &&
+                    !estimating &&
+                    (estimate?.events ?: 0) > 0 &&
+                    currentCommandError() == null
             } else {
                 selectedArchiveEntry != null &&
                     selectedArchiveScan != null &&
@@ -5061,6 +5089,14 @@ internal fun Ui2WorkshopPanel(
                     "这首歌解析失败，暂不能注入"
                 heroIsSong && parsed == null ->
                     "正在解析「${songExportTitle()}」…"
+                heroIsSong && estimating ->
+                    "正在估算命令数…"
+                heroIsSong &&
+                    (estimate?.events ?: 0) <= 0 ->
+                    "当前设置没有可导出的音"
+                heroIsSong &&
+                    currentCommandError() != null ->
+                    "指令名不合法，先改好再注入"
                 heroIsSong &&
                     method ==
                     Ui2PipelineMethod.FUNCTION_PACK ->
@@ -5090,8 +5126,16 @@ internal fun Ui2WorkshopPanel(
                 heroIsSong && parsed == null ->
                     "歌曲名已自动填好不用先填，06 可改；" +
                         "解析完成点此选存档注入副本"
+                heroIsSong && estimating ->
+                    "按当前设置估算中，估算完再选存档"
+                heroIsSong &&
+                    (estimate?.events ?: 0) <= 0 ->
+                    "检查声部是否全关了，去 03 打开声部"
+                heroIsSong &&
+                    currentCommandError() != null ->
+                    currentCommandError() ?: ""
                 heroIsSong && parseWarning != null ->
-                    "⚠ 部分解析 · 歌曲名已自动填好，06 " +
+                    "⚠ 有解析提示（见 01）· 歌曲名已自动填好，06 " +
                         "可改；点此选存档，确认后注入生成" +
                         "副本（原存档不动）"
                 heroIsSong &&
@@ -5322,8 +5366,10 @@ internal fun Ui2WorkshopPanel(
                         value = currentCommandName(),
                         onValueChange = { value ->
                             val key = currentSourceKey()
+                            // 清空=恢复自动名，不留空串拦截
                             sourceCommandEdits =
-                                if (value ==
+                                if (value.isBlank() ||
+                                    value ==
                                     currentCommandDefault()
                                 ) {
                                     sourceCommandEdits - key
@@ -5331,6 +5377,20 @@ internal fun Ui2WorkshopPanel(
                                     sourceCommandEdits +
                                         (key to value)
                                 }
+                            if (value.isBlank() &&
+                                key.startsWith("song:")
+                            ) {
+                                context
+                                    .getSharedPreferences(
+                                        "workshop",
+                                        Context.MODE_PRIVATE,
+                                    ).edit().remove(
+                                        "trackCommand:" +
+                                            key.removePrefix(
+                                                "song:",
+                                            ),
+                                    ).apply()
+                            }
                             if (key.startsWith("song:") &&
                                 McPlaysoundScan
                                     .customCommandNameError(
@@ -5661,6 +5721,14 @@ internal fun Ui2WorkshopPanel(
                                     color = Color(0xFF2D2520),
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    "文件已生成；保存/分享成功" +
+                                        "才算落到你手里，取消后" +
+                                        "可用下方再次保存/分享。",
+                                    color = Color(0xFF2D2520)
+                                        .copy(alpha = 0.65f),
+                                    fontSize = 11.sp,
                                 )
                                 Text(
                                     "方式：${done.method}",
@@ -6071,8 +6139,13 @@ internal fun Ui2WorkshopPanel(
                                 }
                             }
                         }
-                    } else if (!functionMode &&
-                        archiveEntry != null) {
+                    } else if (archiveEntry != null &&
+                        (!functionMode ||
+                            method ==
+                            Ui2PipelineMethod.ARCHIVE_MUSIC)) {
+                        // 存档方式步组只有01/02/06，旧条件
+                        // !functionMode 使本区永不渲染，
+                        // 导出行为包/打包/加解密无入口
                         Spacer(Modifier.height(16.dp))
                         Text(
                             "这个存档的其他操作",
@@ -6086,6 +6159,32 @@ internal fun Ui2WorkshopPanel(
                             color = wsInk(0.75f),
                             fontSize = 11.sp,
                         )
+                        if (method ==
+                            Ui2PipelineMethod.ARCHIVE_MUSIC &&
+                            (archiveScan?.playsoundCount
+                                ?: 0) > 0
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                            Ui2GhostButton(
+                                "导出行为包 .mcpack（不注入）",
+                                Modifier.fillMaxWidth(),
+                                enabled = !archiveBusy,
+                            ) {
+                                generateArchiveFunction(
+                                    archiveEntry, false,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Ui2GhostButton(
+                                "导出行为包+节拍表 zip",
+                                Modifier.fillMaxWidth(),
+                                enabled = !archiveBusy,
+                            ) {
+                                generateArchiveFunction(
+                                    archiveEntry, true,
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         Ui2GhostButton(
                             "导出存档副本（不注入）",

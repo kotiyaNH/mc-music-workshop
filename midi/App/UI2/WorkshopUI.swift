@@ -4806,9 +4806,12 @@ struct UI2WorkshopView: View {
                     ? "未操作，跟随原状态"
                     : (outgoing == .encrypted
                         ? "已实际加密" : "已实际解密")
+                // 手动标记成功回调已消费，组卡时恒
+                // false；进出不同即手动选择（跟随
+                // 时 applyProbed 保持进来状态）
                 cryptoText = "进来\(incoming.label) → 出去"
                     + "\(outgoing.label)；\(op)"
-                    + (session.saveEncryptionUserEdited
+                    + (incoming != outgoing
                         ? "（手动选择）" : "（跟随进来状态）")
             } else {
                 cryptoText = "新生成存档，出去"

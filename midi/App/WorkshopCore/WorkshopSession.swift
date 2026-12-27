@@ -135,11 +135,26 @@ final class WCWorkshopSession: ObservableObject {
             : nil
     }
     func setCommandName(_ value: String) {
+        confirmedWarningKey = nil
+        // 清空=恢复自动名（旧版 edited 恒 true，
+        // 清空只得到「不能为空」拦截无恢复入口）
+        if value.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty {
+            commandNameEdited = false
+            commandName = WCMcFolder.functionName(
+                outputName: title.isEmpty
+                    ? (song?.title ?? "") : title)
+            if let song {
+                TrackCommandStore.set("", for: song.id)
+            }
+            return
+        }
         commandName = value
         commandNameEdited = true
-        confirmedWarningKey = nil
-        // 每首歌指令名持久化（曲库折叠区共用同一份）
-        if let song {
+        // 只落盘合法值：非法名落盘下次选歌自动
+        // 带回继续拦截（安卓同口径）
+        if let song,
+           WCMcFolder.customCommandNameError(value) == nil {
             TrackCommandStore.set(value, for: song.id)
         }
     }
