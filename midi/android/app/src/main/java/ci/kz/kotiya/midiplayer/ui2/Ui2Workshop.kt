@@ -7771,7 +7771,7 @@ private fun Ui2WsSyntaxGrid(
                     Text(label, color = WsInk, fontSize = 15.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(sample, color = wsInk(0.85f),
-                        fontSize = 10.sp, maxLines = 3,
+                        fontSize = 11.sp, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -7796,7 +7796,7 @@ private fun Ui2WsSyntaxGrid(
                                 fontWeight = FontWeight.Bold, maxLines = 1)
                             Text(sample,
                                 color = wsInk(0.85f),
-                                fontSize = 10.sp, maxLines = 2,
+                                fontSize = 11.sp, maxLines = 2,
                                 overflow = TextOverflow.Ellipsis)
                         }
                     }
