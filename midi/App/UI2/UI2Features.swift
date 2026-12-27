@@ -265,9 +265,23 @@ final class UI2PlaylistStore: ObservableObject {
     /// 保序解析，缺失曲目计数明示不静默改单。
     func resolve(_ playlist: UI2Playlist,
                  tracks: [CoreTrack]) -> ([CoreTrack], Int) {
-        let byID = Dictionary(
+        resolve(playlist, byID: Self.trackIndex(tracks))
+    }
+
+    /// 曲库索引只建一次下传：歌单卡每张 body 都
+    /// 重建全曲库 Dictionary 是 O(卡数×曲库)。
+    static func trackIndex(
+        _ tracks: [CoreTrack]
+    ) -> [String: CoreTrack] {
+        Dictionary(
             tracks.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first })
+    }
+
+    func resolve(
+        _ playlist: UI2Playlist,
+        byID: [String: CoreTrack]
+    ) -> ([CoreTrack], Int) {
         let resolved = playlist.trackIDs.compactMap { byID[$0] }
         return (resolved, playlist.trackIDs.count - resolved.count)
     }
@@ -748,6 +762,9 @@ struct UI2FeaturesView: View {
     @State private var renameText = ""
     @State private var status: String?
     @State private var pendingDelete: UI2Playlist?
+    /// 已入单显示行数（按歌单存）：网格格内
+    /// Lazy 不生效，大歌单全量建行展开即卡。
+    @State private var visibleTrackCounts: [String: Int] = [:]
 
     private var playlistsTab: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -788,13 +805,15 @@ struct UI2FeaturesView: View {
                 // 横屏双列/竖屏单列同一网格只改列数：
                 // 旧版横网格竖 ForEach 两棵树，旋转
                 // 歌单卡重建、重命名框焦点与键盘丢失。
+                let trackIndex = UI2PlaylistStore
+                    .trackIndex(library.tracks)
                 LazyVGrid(columns: Array(
                     repeating: GridItem(.flexible(),
                                         spacing: 12),
                     count: isCompactHeight ? 2 : 1),
                     spacing: 12) {
                     ForEach(store.playlists) { playlist in
-                        playlistCard(playlist)
+                        playlistCard(playlist, trackIndex: trackIndex)
                             .frame(maxHeight: .infinity,
                                    alignment: .top)
                             // 横屏展开的歌单横跨双列，
@@ -815,9 +834,12 @@ struct UI2FeaturesView: View {
     }
 
     @ViewBuilder
-    private func playlistCard(_ playlist: UI2Playlist) -> some View {
+    private func playlistCard(
+        _ playlist: UI2Playlist,
+        trackIndex: [String: CoreTrack]
+    ) -> some View {
         let (resolved, missing) = store.resolve(
-            playlist, tracks: library.tracks)
+            playlist, byID: trackIndex)
         let expanded = expandedID == playlist.id
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -845,6 +867,9 @@ struct UI2FeaturesView: View {
                         reduceMotion: reduceMotion,
                         .snappy(duration: 0.32))) {
                         expandedID = expanded ? nil : playlist.id
+                        if !expanded {
+                            visibleTrackCounts[playlist.id] = 60
+                        }
                     }
                 }
             }
@@ -962,7 +987,11 @@ struct UI2FeaturesView: View {
                         .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
-                ForEach(Array(resolved.enumerated()),
+                let visibleCount = min(
+                    visibleTrackCounts[playlist.id] ?? 60,
+                    resolved.count)
+                ForEach(Array(resolved.prefix(visibleCount)
+                            .enumerated()),
                         id: \.element.id) { index, track in
                     HStack(spacing: 6) {
                         trackRow(track, trailing: "▶",
@@ -994,6 +1023,15 @@ struct UI2FeaturesView: View {
                                     : "移除失败，未移除。"
                             }
                         }
+                    }
+                }
+                if visibleCount < resolved.count {
+                    featureChip(
+                        "显示更多（已显示 \(visibleCount)"
+                            + "/共 \(resolved.count)）",
+                        false) {
+                        visibleTrackCounts[playlist.id] =
+                            visibleCount + 60
                     }
                 }
                 }

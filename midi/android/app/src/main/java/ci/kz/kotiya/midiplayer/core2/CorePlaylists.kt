@@ -382,8 +382,19 @@ class CorePlaylistStore(context: Context) {
     fun resolve(
         playlist: CorePlaylist,
         tracks: List<CoreTrack>,
+    ): Pair<List<CoreTrack>, Int> =
+        resolve(playlist, trackIndex(tracks))
+
+    /** 曲库索引只建一次下传，防每张歌单卡重建。 */
+    fun trackIndex(
+        tracks: List<CoreTrack>,
+    ): Map<String, CoreTrack> =
+        tracks.associateBy { normalizeTrackId(it.id) }
+
+    fun resolve(
+        playlist: CorePlaylist,
+        byId: Map<String, CoreTrack>,
     ): Pair<List<CoreTrack>, Int> {
-        val byId = tracks.associateBy { normalizeTrackId(it.id) }
         val resolved = playlist.trackIds.mapNotNull {
             byId[normalizeTrackId(it)]
         }

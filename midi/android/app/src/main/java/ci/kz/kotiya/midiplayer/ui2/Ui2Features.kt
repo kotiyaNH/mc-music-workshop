@@ -543,6 +543,9 @@ private fun PlaylistsTab(
         ),
     )
 
+    val trackIndex = remember(tracks) {
+        store.trackIndex(tracks)
+    }
     // 懒加载：歌单上限 100 张卡，旧版 verticalScroll
     // 全量组合（每卡还 resolve 一遍曲目）。改 LazyColumn
     // 只组合可见卡；展开卡内的曲目网格同样懒加载封顶。
@@ -580,7 +583,7 @@ private fun PlaylistsTab(
             }
         }
         val playlistCard: @Composable (CorePlaylist) -> Unit = { playlist ->
-            val (resolved, missing) = store.resolve(playlist, tracks)
+            val (resolved, missing) = store.resolve(playlist, trackIndex)
             val expanded = expandedId == playlist.id
             Ui2Card(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
