@@ -202,7 +202,7 @@ internal fun SimTower3D(
     }
     Canvas(
         Modifier.fillMaxWidth().height(heightDp.dp)
-            .clip(MochiRoundedRectangle(14.dp))
+            .clip(MochiRoundedRectangle(16.dp))
             .background(if (dark) SIM_BG_DARK else SIM_BG_LIGHT)
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->

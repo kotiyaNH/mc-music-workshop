@@ -441,11 +441,11 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
             "04", "桌面壁纸",
             if (state.hasImage) "自定义" else "默认",
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         // 预览框：MochiSurface 换芯（原自绘 clip+background）
         MochiSurface(
             modifier = Modifier.fillMaxWidth().height(110.dp),
-            shape = MochiRoundedRectangle(14.dp),
+            shape = MochiRoundedRectangle(16.dp),
             color = Win.ButtonBg,
             contentColor = Win.TextDim,
         ) {
@@ -484,7 +484,7 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
             }
         }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

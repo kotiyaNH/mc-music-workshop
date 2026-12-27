@@ -724,9 +724,9 @@ private fun SimActiveCommand(
     }
     Column(
         Modifier.fillMaxWidth()
-            .clip(MochiRoundedRectangle(14.dp))
+            .clip(MochiRoundedRectangle(16.dp))
             .background(Win.ButtonBg)
-            .padding(10.dp),
+            .padding(12.dp),
     ) {
         Text(
             if (active == null) {

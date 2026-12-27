@@ -1023,7 +1023,7 @@ private fun DawFrame(
     val density = LocalDensity.current
     val barTextPx = with(density) { 11.sp.toPx() }
     val timeTextPx = with(density) { 9.sp.toPx() }
-    val frameShape = MochiRoundedRectangle(14.dp)
+    val frameShape = MochiRoundedRectangle(16.dp)
 
     // DAW 框架外框：MochiSurface 换芯（原自绘 clip+
     // background+border）；内层 BoxWithConstraints 尺寸
