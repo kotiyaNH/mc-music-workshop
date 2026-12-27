@@ -1113,7 +1113,7 @@ struct UI2ControlView: View {
     private var recentEmptyStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("最近播放")
-                .font(DesignTokens.headingFont(17))
+                .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 20, weight: .light))
@@ -1148,7 +1148,7 @@ struct UI2ControlView: View {
     private var recentStrip: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("最近播放")
-                .font(DesignTokens.headingFont(17))
+                .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
                     ForEach(recentTracks, id: \.track.id) { row in

@@ -1907,7 +1907,7 @@ extension UI2ExploreView {
                     }
                 }
                 Text(displayTitle(track))
-                    .font(DesignTokens.headingFont(20))
+                    .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -2158,7 +2158,7 @@ extension UI2ExploreView {
             VStack(spacing: DesignTokens.titleGap) {
                 playlistShared(
                     Text(title)
-                        .font(DesignTokens.headingFont(20))
+                        .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
                         .foregroundStyle(track != nil
                                          ? Color.white
                                          : DesignTokens.ink)
@@ -2281,7 +2281,7 @@ extension UI2ExploreView {
                 Image(systemName: "plus")
                     .font(.system(size: 30, weight: .semibold))
                 Text("新建歌单")
-                    .font(DesignTokens.headingFont(20))
+                    .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
             }
             .foregroundStyle(DesignTokens.ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2393,7 +2393,7 @@ extension UI2ExploreView {
                     VStack(alignment: .leading,
                            spacing: DesignTokens.titleGap) {
                         Text(name)
-                            .font(DesignTokens.headingFont(20))
+                            .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(subtitle)

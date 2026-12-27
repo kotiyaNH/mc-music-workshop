@@ -697,7 +697,7 @@ struct UI2StudioView: View {
                 Text(track.map {
                     library.displayTitle(for: $0)
                 } ?? "未在播放")
-                    .font(DesignTokens.titleFont(20))
+                    .scaledFont(size: 20, weight: .heavy, design: .rounded, relativeTo: .title3)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7))
             Spacer(minLength: 8)
@@ -1819,7 +1819,7 @@ extension UI2StudioView {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(panelTitle)
-                    .font(DesignTokens.headingFont(17))
+                    .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
                     .lineLimit(1)
                     .fixedSize(horizontal: true,
                                vertical: false)

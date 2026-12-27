@@ -805,9 +805,10 @@ struct UI2RootView: View {
                     focusedWindow = item
                 }
                 Text(item.accessibilityTitle)
-                    .font(DesignTokens.serifTitleFont(15))
+                    .scaledFont(size: 15, weight: .semibold, design: .serif, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)

@@ -600,7 +600,7 @@ struct BentoGlassTile: View {
                     .foregroundStyle(DesignTokens.ink)
                 Spacer(minLength: 12)
                 Text(title)
-                    .font(DesignTokens.headingFont(17))
+                    .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
                     .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)

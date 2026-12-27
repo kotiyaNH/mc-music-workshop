@@ -1953,7 +1953,7 @@ struct UI2WorkshopView: View {
         ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             Text("选择什么方式？")
-                .font(DesignTokens.serifTitleFont(24))
+                .scaledFont(size: 24, weight: .semibold, design: .serif, relativeTo: .title2)
                 .foregroundStyle(DesignTokens.ink)
             Text("选后流水线只显示该方式的卡片，"
                  + "其它方式不出现。")
@@ -2170,10 +2170,11 @@ struct UI2WorkshopView: View {
                                 ? onCard(0.85)
                                 : DesignTokens.inkSecondary)
                         Text(step.title)
-                            .font(DesignTokens.serifTitleFont(15))
+                            .scaledFont(size: 15, weight: .semibold, design: .serif, relativeTo: .body)
                             .foregroundStyle(isOpen ? onCard
                                              : DesignTokens.ink)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     Text(stepSummary(step))
                         .font(.system(size: 11))
@@ -2243,7 +2244,7 @@ struct UI2WorkshopView: View {
                                 .background(DesignTokens.duetOrange,
                                             in: Capsule())
                             Text(step.title)
-                                .font(DesignTokens.serifTitleFont(18))
+                                .scaledFont(size: 18, weight: .semibold, design: .serif, relativeTo: .title3)
                                 .foregroundStyle(onCard)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
@@ -4929,7 +4930,7 @@ struct UI2WorkshopView: View {
                             .font(.system(size: 30))
                             .foregroundStyle(DesignTokens.inkTertiary)
                         Text("还没有导出记录")
-                            .font(DesignTokens.headingFont(16))
+                            .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                             .foregroundStyle(DesignTokens.ink)
                         Button {
                             tab = 0
@@ -5073,7 +5074,7 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("\(step.number) · \(step.title)")
-                    .font(DesignTokens.titleFont(22))
+                    .scaledFont(size: 22, weight: .heavy, design: .rounded, relativeTo: .title2)
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 WhiteCircleButton(systemImage: "checkmark", size: 44) {

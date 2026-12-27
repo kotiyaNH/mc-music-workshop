@@ -1580,7 +1580,7 @@ struct UI2SettingsSheet: View {
     private func helpLine(_ title: String, _ body: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(DesignTokens.headingFont(16))
+                .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
             Text(body)
                 .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
