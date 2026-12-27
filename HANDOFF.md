@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · 夜审第2轮 功能逻辑/命中/无障碍（本地未推送）
+- 逻辑：安卓顶栏快速导出钮无视当前方式恒导网易世界zip（iOS上轮分享P1配套漏项）→只世界包方式真导出展开07，其它方式明说指路展开主按钮步；弯音轮导出丢失从静默改双端明示（解析计数偏离中位弯音，iOS 01警告行/安卓parseWarning，滑音不保留音高按原音符；真滑音支持仍专项）。
+- iOS命中系统修：横屏分段/Dock段命中40→44、次级分段扩3算错42→扩4、文字钮裸Button命中≈字高统一textButtonHitTarget撑44（20处）、搜索框横屏40→44、搜索顶栏行高与胶囊同源（旧40/44靠溢出重叠）、平板红绿灯宽28→44中心距44、McFolder扩命中43→45、Editors钮38→44、管理这首歌32→44；进度条命中28→44+VoiceOver value/hint/adjustable±10s（旧VO听不到位置不能调）、seekGroup52→64；循环list/off视觉全同→list accent+hint；clear玻璃文字容器3处改regular保对比；曲库尾菜单overlay压状态图标→行预留尾44；歌单添加曲目全库建行→搜索+前60行；设置页Dynamic Type第一批58处scaledFont。
+- 残留：死代码UI2DepthModalContainer+参数枚举548行零引用删；preflight新增6aa门。preflight quick多轮全过。版本不变27.8.28/build126/vc92，held-back workflow+release.yml未碰。未验：双端编译/真机手感与大字体布局，待7:30批准推送构建后验；建议下版27.8.29/build127/vc93。剩余：Dynamic Type其余页、真滑音支持、圆角10dp小控件档。
+
 ## 2026-12-28 · 夜审第1轮 热区名实相符+选方式横屏可滚+残留清理（本地未推送）
 - 安卓「外层撑48不可点」点不动同类根治：Ui2Chip/MochiActionChip/DuetCheckToggle/TrackRowIconButton/TitleBarButton 外层本身 clickable/toggleable（indication=null+Role，视觉仍Mochi内芯，守卫/子级消费防双触发），TitleBarButton与文件框标题栏44、列头/开关行40→44；SimPill/FpPill/EditorChip 32→44。双端开局选方式卡横屏7行装不下：iOS ScrollView、安卓限高420可滚。iOS搜索框高44/内距16注释对齐；安卓工坊9sp信息字→11sp；封面嵌套点击补读屏语义。
 - 残留：重复import2+未用import103全仓清零、ShellTokens.TextDisabled死token删、WinRadius对齐ShellTokens（Inner20→16，死档删）、README发布状态对齐。preflight新增6z门（热区外层可点/胶囊不回32/import清零），6r裸clickable改白名单。
