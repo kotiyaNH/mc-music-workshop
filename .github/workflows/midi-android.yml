@@ -68,11 +68,19 @@ jobs:
         done
     - name: Verify APK contents
       run: |
-        APK=app/build/outputs/apk/debug/app-debug.apk
+        # 不写死相对路径（cwd 与产物位置对不上曾致校验步误挂）：
+        # 从仓库根 find 定位 debug APK，校验与上传共用同一绝对路径。
+        APK=$(find "$GITHUB_WORKSPACE/midi/android" -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
+        if [ -z "$APK" ]; then
+          echo "错误：未找到 debug APK，outputs 目录现状："
+          find "$GITHUB_WORKSPACE/midi/android" -path "*outputs*" -type f | head -n 50
+          exit 1
+        fi
+        echo "APK_PATH=$APK" >> "$GITHUB_ENV"
         ls -lh "$APK"
         unzip -l "$APK" | grep -E "assets/TimGM6mb.sf2|lib/arm64-v8a/libmidisynth.so|lib/armeabi-v7a/libmidisynth.so|lib/x86_64/libmidisynth.so"
-          ! unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2"
+        ! unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2"
     - uses: actions/upload-artifact@v4
       with:
         name: midi-player-android
-        path: midi/android/app/build/outputs/apk/debug/app-debug.apk
+        path: ${{ env.APK_PATH }}

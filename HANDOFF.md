@@ -3,6 +3,14 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-27 · v27.8.15 安卓构建 #96 Verify 路径修复（版本不变）
+
+- #96 构建本身成功，Verify 步写死相对路径 app/build/outputs/apk/debug/app-debug.apk 与 cwd 对不上误挂，失败记录已删。
+- 修：Verify 步从 $GITHUB_WORKSPACE/midi/android 用 find 定位 */outputs/apk/debug/*.apk，找不到时打印 outputs 现状再失败；定位到的绝对路径写 GITHUB_ENV 的 APK_PATH，upload-artifact 改用 ${{ env.APK_PATH }}，校验与上传共用同一路径防再错位。
+- 压仓 Secrets 版 workflow 改动未入提交，仍只在本地工作树。
+- 自查：YAML 解析、bash 语法、preflight quick、git diff 终检无 Secrets 版混入。
+- 未验：GitHub 重跑结果（等推送触发）。
+
 ## 2026-12-27 · v27.8.15 安卓 GitHub 破例构建 #95 失败修复（版本不变）
 
 - 失败：cat ../signing/fixed.p12.b64 No such file；Gradle plugin org.jetbrains.kotlin.plugin.compose 2.3.21 not found。记录已删。
