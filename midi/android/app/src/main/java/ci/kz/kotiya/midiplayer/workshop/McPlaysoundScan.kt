@@ -2398,16 +2398,41 @@ object McPlaysoundScan {
      * 越轻但文件越多、首次加载越慢；自动建议在
      * 全部档位里按两者总成本取最优，不再固定 4000
      * （小歌 4000 一桶到底，每 tick 白扫整曲）。
-     * 可调 100..8000，8000 硬上限留
-     * functionCommandLimit 10000 调度余量。 */
+     * 可调 10..9000（27.8.33 极限档）：极细
+     * 10 行/桶播放每 tick 最轻、文件最多；极粗
+     * 9000 行/桶文件最少，仍留 functionCommandLimit
+     * 10000 调度余量，不再往上顶满。 */
     const val RECOMMENDED_BUCKET_LINE_CAP = 4000
 
-    /** 可选档位（多给选项）：小歌可细拆到 100，
-     * 大曲可粗拆到 8000，滑杆另可 100 步进微调。 */
+    /** 可选档位（极限档，27.8.33）：极细
+     * 10/25/50、常规档、极粗 9000，
+     * 共 16 档；滑杆另可 10 步进微调。极限档
+     * 是给用户自己选的，不藏不拦，只在警告里
+     * 把代价说清（极细文件多加载慢、极粗每
+     * tick 整桶求值重）。 */
     val BUCKET_LINE_CAP_OPTIONS = listOf(
-        100, 200, 300, 500, 750, 1000, 1500,
-        2000, 3000, 4000, 6000, 8000,
+        10, 25, 50, 100, 200, 300, 500, 750,
+        1000, 1500, 2000, 3000, 4000, 6000,
+        8000, 9000,
     )
+
+    /** 档位 chip 文案：两端极限档带标记，
+     * 自动建议档带「荐」，每档标该档约多少
+     * 文件、播放每 tick 约翻多少行（单桶
+     * 最多行 + 调度桶数），选之前账算清。 */
+    fun bucketLineCapLabel(
+        option: Int,
+        recommendedCap: Int,
+        fileCount: Int,
+        evalPerTick: Int,
+    ): String = buildString {
+        append(option)
+        if (option == 10) append(" 极细")
+        if (option == 9000) append(" 极粗")
+        if (option == recommendedCap) append(" 荐")
+        append(" · ${fileCount}文件")
+        append(" · 每刻${evalPerTick}行")
+    }
 
     data class SplitRecommendation(
         val cap: Int,
@@ -2510,7 +2535,7 @@ object McPlaysoundScan {
         tickCounts: List<Int> = emptyList(),
         bucketLineCap: Int,
     ): SplitEstimate {
-        val cap = bucketLineCap.coerceIn(100, 8000).toLong()
+        val cap = bucketLineCap.coerceIn(10, 9000).toLong()
         val duration = durationTicks.coerceAtLeast(0).toLong()
         val notes = noteCount.coerceAtLeast(0).toLong()
         var buckets = 0L
@@ -2670,9 +2695,15 @@ object McPlaysoundScan {
         }
         val warning = when {
             cap >= 6000L ->
-                "每桶 $cap 行偏大：文件更少，但每 tick " +
+                (if (cap >= 9000L) "极粗档" else "") +
+                    "每桶 $cap 行偏大：文件更少，但每 tick " +
                     "要逐行求值整桶，网易可能卡；" +
                     "可点自动建议按这首歌的复杂度取档。"
+            cap <= 50L ->
+                "极细档每桶 $cap 行：约 ${buckets + 6L} " +
+                    "个文件，播放每 tick 最轻，但第一次" +
+                    "进游戏加载明显变慢；可点自动建议" +
+                    "按这首歌的复杂度取档。"
             buckets + 6L > 200L ->
                 "约 ${buckets + 6L} 个文件偏多：" +
                     "第一次进游戏加载会变慢；" +
@@ -2772,7 +2803,7 @@ object McPlaysoundScan {
         customCommandName: String? = null,
         bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): Pair<List<ExportFile>, GenerationReceipt> {
-        val bucketCap = bucketLineCap.coerceIn(100, 8000)
+        val bucketCap = bucketLineCap.coerceIn(10, 9000)
         customCommandName?.let {
             require(customCommandNameError(it) == null) {
                 customCommandNameError(it)!!
@@ -3301,8 +3332,8 @@ object McPlaysoundScan {
             val bucket = text("functions/${base}_b$b.mcfunction")
             require(bucket.lines().count {
                 it.isNotBlank() && !it.startsWith("#")
-            } <= 8000) {
-                "行为包自检失败：桶 $b 超过 8000 硬上限"
+            } <= 9000) {
+                "行为包自检失败：桶 $b 超过 9000 硬上限"
             }
             require(!bucket.contains(",p=1]")) {
                 "行为包自检失败：活动栏目标名写死 p 字面量"
@@ -4628,7 +4659,7 @@ object McPlaysoundScanSelfCheck {
             val recSmall = McPlaysoundScan
                 .recommendedSplit(1061, 3600)
             expect(
-                recSmall.cap == 100 &&
+                recSmall.cap == 50 &&
                     recSmall.evalPerTick < 200,
             ) { "小歌自动建议不对：$recSmall" }
             val recBig = McPlaysoundScan
@@ -4645,6 +4676,28 @@ object McPlaysoundScanSelfCheck {
                         .BUCKET_LINE_CAP_OPTIONS,
             ) { "密集曲自动建议不在档位表：$recDense" }
             passed.add("拆分自动建议")
+            // 极限档（27.8.33）：极细 10 文件多带
+            // 极细警告，极粗 9000 文件最少带极粗
+            // 警告，两端都真可选不被钳制吃掉
+            val extremeFine = McPlaysoundScan
+                .splitEstimate(
+                    1061, 3600, bucketLineCap = 10,
+                )
+            expect(
+                extremeFine.bucketCount > 100 &&
+                    extremeFine.warning
+                        ?.contains("极细") == true,
+            ) { "极细档不对：$extremeFine" }
+            val extremeCoarse = McPlaysoundScan
+                .splitEstimate(
+                    47567, 2940, bucketLineCap = 9000,
+                )
+            expect(
+                extremeCoarse.bucketCount <= 6 &&
+                    extremeCoarse.warning
+                        ?.contains("极粗") == true,
+            ) { "极粗档不对：$extremeCoarse" }
+            passed.add("拆分极限档")
 
             return "McPlaysoundScanSelfCheck 通过：" +
                 passed.joinToString("、")

@@ -112,7 +112,7 @@ data class ExportOptions(
      * 结构 .mcstructure 无 db，不受此项影响。
      */
     val saveEncryption: SaveEncryption = SaveEncryption.DECRYPTED,
-    /** 每桶行数（27.8.25）：无曲目默认 4000，有曲目自动建议，100..8000。 */
+    /** 每桶行数（27.8.25）：无曲目默认 4000，有曲目自动建议，10..9000（含极限档）。 */
     val bucketLineCap: Int = McPlaysoundScan.RECOMMENDED_BUCKET_LINE_CAP,
     /** 塔生成坐标（27.8.27）：false 默认出生点附近，
      * true 用 towerX/Y/Z 作占地最小角。 */
@@ -157,7 +157,7 @@ data class ExportOptions(
         require(towerY in -64..319) {
             "塔生成坐标 Y 超出 -64..319"
         }
-        require(bucketLineCap in 100..8000) {
+        require(bucketLineCap in 10..9000) {
             "每桶行数异常（$bucketLineCap）"
         }
         require(channelVolumes.all { (ch, v) ->

@@ -827,8 +827,10 @@ internal fun Ui2WorkshopPanel(
     var sourceCommandEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
-    // 每首歌折叠管理 + 每桶行数（无曲目默认 4000，
-    // 有曲目按复杂度自动建议，滑杆 100..8000）
+    // 每首歌折叠管理 + 每桶行数（27.8.33 默认
+    // 自动建议：未手动改过跟随当前歌曲/批量
+    // 建议档，拖滑杆/点档位转手动，点「自动
+    // 建议」回自动；滑杆 10..9000 含极限档）
     var songManageExpanded by rememberSaveable(key = "ws_song_manage") {
         mutableStateOf(true)
     }
@@ -840,15 +842,37 @@ internal fun Ui2WorkshopPanel(
                 "bucketLineCap",
                 McPlaysoundScan
                     .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(100, 8000),
+            ).coerceIn(10, 9000),
         )
     }
-    fun setBucketLineCap(value: Int) {
-        bucketLineCap = value.coerceIn(100, 8000)
+    var bucketLineCapManual by remember {
+        mutableStateOf(
+            context.getSharedPreferences(
+                "workshop", Context.MODE_PRIVATE,
+            ).getBoolean("bucketLineCapManual", false),
+        )
+    }
+    fun setBucketLineCap(
+        value: Int,
+        manual: Boolean = true,
+    ) {
+        bucketLineCap = value.coerceIn(10, 9000)
+        bucketLineCapManual = manual
         context.getSharedPreferences(
             "workshop", Context.MODE_PRIVATE,
-        ).edit().putInt("bucketLineCap", bucketLineCap)
-            .apply()
+        ).edit()
+            .putInt("bucketLineCap", bucketLineCap)
+            .putBoolean(
+                "bucketLineCapManual", manual,
+            ).apply()
+    }
+    // 自动模式跟随建议档，手动固定不动
+    fun applyRecommendedBucketLineCap(cap: Int) {
+        if (!bucketLineCapManual &&
+            bucketLineCap != cap
+        ) {
+            setBucketLineCap(cap, manual = false)
+        }
     }
     // 01 多选勾选（供 06 函数注入自动识别单/多）：
     // 分开，勾选不切歌；持久化换行分隔 id。
@@ -1320,7 +1344,7 @@ internal fun Ui2WorkshopPanel(
         val result = McPlaysoundScan.splitEstimate(
             item.noteCount,
             (item.duration * 20).toInt(),
-            bucketLineCap = bucketLineCap.coerceIn(100, 8000),
+            bucketLineCap = bucketLineCap.coerceIn(10, 9000),
         )
         batchSplitCache[key] = result
         return result
@@ -2051,7 +2075,7 @@ internal fun Ui2WorkshopPanel(
             layerEnabled = layerEnabled,
             layerSound = layerSound,
             saveEncryption = effectiveSaveEncryption,
-            bucketLineCap = bucketLineCap.coerceIn(100, 8000),
+            bucketLineCap = bucketLineCap.coerceIn(10, 9000),
             towerOriginCustom = towerOriginCustom,
             towerX = towerXText.toIntOrNull()
                 ?.coerceIn(-30_000_000, 30_000_000) ?: 0,
@@ -4947,20 +4971,34 @@ internal fun Ui2WorkshopPanel(
                         }
                         Spacer(Modifier.height(8.dp))
                         // 按勾选总复杂度自动建议
+                        val batchNotes = batchSongs()
+                            .sumOf { it.noteCount }
+                        val batchTicks = batchSongs()
+                            .maxOfOrNull {
+                                (it.duration * 20).toInt()
+                            } ?: 0
                         val batchRecommendation =
                             McPlaysoundScan.recommendedSplit(
-                                batchSongs()
-                                    .sumOf { it.noteCount },
-                                batchSongs().maxOfOrNull {
-                                    (it.duration * 20).toInt()
-                                } ?: 0,
+                                batchNotes, batchTicks,
                             )
+                        LaunchedEffect(
+                            batchRecommendation.cap,
+                        ) {
+                            applyRecommendedBucketLineCap(
+                                batchRecommendation.cap,
+                            )
+                        }
                         Row(
                             verticalAlignment =
                                 Alignment.CenterVertically,
                         ) {
                             Text(
-                                "每桶 $bucketLineCap 行",
+                                "每桶 $bucketLineCap 行" +
+                                    if (bucketLineCapManual) {
+                                        ""
+                                    } else {
+                                        " 自动"
+                                    },
                                 color = WsInk,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -4969,14 +5007,10 @@ internal fun Ui2WorkshopPanel(
                                 value = bucketLineCap.toFloat(),
                                 onValueChange = {
                                     setBucketLineCap(
-                                        maxOf(
-                                            100,
-                                            (it / 100)
-                                                .roundToInt() * 100,
-                                        ),
+                                        maxOf(10, (it / 10).roundToInt() * 10),
                                     )
                                 },
-                                valueRange = 100f..8000f,
+                                valueRange = 10f..9000f,
                                 modifier = Modifier.weight(1f)
                                     .semantics {
                                         contentDescription =
@@ -4987,9 +5021,7 @@ internal fun Ui2WorkshopPanel(
                                 text = "自动建议",
                                 color = WsInk,
                             ) {
-                                setBucketLineCap(
-                                    batchRecommendation.cap,
-                                )
+                                setBucketLineCap(batchRecommendation.cap, manual = false)
                             }
                         }
                         Row(
@@ -5002,14 +5034,26 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             for (option in McPlaysoundScan
                                 .BUCKET_LINE_CAP_OPTIONS) {
+                                val optionSplit =
+                                    McPlaysoundScan
+                                        .splitEstimate(
+                                            batchNotes,
+                                            batchTicks,
+                                            bucketLineCap =
+                                                option,
+                                        )
                                 Ui2Chip(
-                                    if (option ==
-                                        batchRecommendation.cap
-                                    ) {
-                                        "$option 荐"
-                                    } else {
-                                        "$option"
-                                    },
+                                    McPlaysoundScan
+                                        .bucketLineCapLabel(
+                                            option,
+                                            batchRecommendation
+                                                .cap,
+                                            optionSplit.fileCount,
+                                            optionSplit
+                                                .maxBucketLines +
+                                                optionSplit
+                                                    .bucketCount,
+                                        ),
                                     bucketLineCap == option,
                                 ) { setBucketLineCap(option) }
                             }
@@ -6131,6 +6175,11 @@ internal fun Ui2WorkshopPanel(
                                 splitNotes, splitTicks,
                             )
                         }
+                        LaunchedEffect(recommendation.cap) {
+                            applyRecommendedBucketLineCap(
+                                recommendation.cap,
+                            )
+                        }
                         Column(
                             Modifier.fillMaxWidth()
                                 .background(
@@ -6175,7 +6224,12 @@ internal fun Ui2WorkshopPanel(
                                         .CenterVertically,
                             ) {
                                 Text(
-                                    "每桶 $bucketLineCap 行",
+                                    "每桶 $bucketLineCap 行" +
+                                    if (bucketLineCapManual) {
+                                        ""
+                                    } else {
+                                        " 自动"
+                                    },
                                     color = WsInk,
                                     fontSize = 12.sp,
                                     fontWeight =
@@ -6194,7 +6248,7 @@ internal fun Ui2WorkshopPanel(
                                             ),
                                         )
                                     },
-                                    valueRange = 100f..8000f,
+                                    valueRange = 10f..9000f,
                                     modifier = Modifier
                                         .weight(1f)
                                         .semantics {
@@ -6206,9 +6260,7 @@ internal fun Ui2WorkshopPanel(
                                     text = "自动建议",
                                     color = WsInk,
                                 ) {
-                                    setBucketLineCap(
-                                        recommendation.cap,
-                                    )
+                                    setBucketLineCap(recommendation.cap, manual = false)
                                 }
                             }
                             Row(
@@ -6221,14 +6273,26 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 for (option in McPlaysoundScan
                                     .BUCKET_LINE_CAP_OPTIONS) {
+                                    val optionSplit =
+                                        McPlaysoundScan
+                                            .splitEstimate(
+                                                splitNotes,
+                                                splitTicks,
+                                                bucketLineCap =
+                                                    option,
+                                            )
                                     Ui2Chip(
-                                        if (option ==
-                                            recommendation.cap
-                                        ) {
-                                            "$option 荐"
-                                        } else {
-                                            "$option"
-                                        },
+                                        McPlaysoundScan
+                                            .bucketLineCapLabel(
+                                                option,
+                                                recommendation.cap,
+                                                optionSplit
+                                                    .fileCount,
+                                                optionSplit
+                                                    .maxBucketLines +
+                                                    optionSplit
+                                                        .bucketCount,
+                                            ),
                                         bucketLineCap == option,
                                     ) {
                                         setBucketLineCap(option)

@@ -3038,16 +3038,42 @@ enum WCMcFolder {
     /// 越轻但文件越多、首次加载越慢；自动建议在
     /// 全部档位里按两者总成本取最优，不再固定 4000
     /// （小歌 4000 一桶到底，每 tick 白扫整曲）。
-    /// 可调 100...8000，8000 硬上限留
-    /// functionCommandLimit 10000 调度余量。
+    /// 可调 10...9000（27.8.33 极限档）：极细
+    /// 10 行/桶播放每 tick 最轻、文件最多；极粗
+    /// 9000 行/桶文件最少，仍留 functionCommandLimit
+    /// 10000 调度余量，不再往上顶满。
     static let recommendedBucketLineCap = 4000
-    static let bucketLineCapRange = 100...8000
-    /// 可选档位（多给选项）：小歌可细拆到 100，
-    /// 大曲可粗拆到 8000，滑杆另可 100 步进微调。
+    static let bucketLineCapRange = 10...9000
+    /// 可选档位（极限档，27.8.33）：极细
+    /// 10/25/50、常规档、极粗 9000，
+    /// 共 16 档；滑杆另可 10 步进微调。极限档
+    /// 是给用户自己选的，不藏不拦，只在警告里
+    /// 把代价说清（极细文件多加载慢、极粗每
+    /// tick 整桶求值重）。
     static let bucketLineCapOptions = [
-        100, 200, 300, 500, 750, 1000, 1500,
-        2000, 3000, 4000, 6000, 8000,
+        10, 25, 50, 100, 200, 300, 500, 750,
+        1000, 1500, 2000, 3000, 4000, 6000,
+        8000, 9000,
     ]
+
+    /// 档位 chip 文案：两端极限档带标记，
+    /// 自动建议档带「荐」，每档标该档约多少
+    /// 文件、播放每 tick 约翻多少行（单桶
+    /// 最多行 + 调度桶数），选之前账算清。
+    static func bucketLineCapLabel(
+        _ option: Int, recommendedCap: Int,
+        fileCount: Int, evalPerTick: Int
+    ) -> String {
+        var label = "\(option)"
+        if option == 10 { label += " 极细" }
+        if option == 9000 { label += " 极粗" }
+        if option == recommendedCap {
+            label += " 荐"
+        }
+        label += " · \(fileCount)文件"
+            + " · 每刻\(evalPerTick)行"
+        return label
+    }
 
     struct SplitRecommendation: Equatable {
         var cap: Int
@@ -3135,7 +3161,7 @@ enum WCMcFolder {
         noteCount: Int, durationTicks: Int,
         tickCounts: [Int] = [], bucketLineCap: Int
     ) -> SplitEstimate {
-        let cap = min(max(bucketLineCap, 100), 8000)
+        let cap = min(max(bucketLineCap, 10), 9000)
         let duration = max(durationTicks, 0)
         var perTick: [Int: Int] = [:]
         if tickCounts.isEmpty {
@@ -3190,9 +3216,15 @@ enum WCMcFolder {
         let files = buckets + 6
         let warning: String?
         if cap >= 6000 {
-            warning = "每桶 \(cap) 行偏大：文件更少，但每 tick "
+            warning = (cap >= 9000 ? "极粗档" : "")
+                + "每桶 \(cap) 行偏大：文件更少，但每 tick "
                 + "要逐行求值整桶，网易可能卡；"
                 + "可点自动建议按这首歌的复杂度取档。"
+        } else if cap <= 50 {
+            warning = "极细档每桶 \(cap) 行：约 \(files) "
+                + "个文件，播放每 tick 最轻，但第一次"
+                + "进游戏加载明显变慢；可点自动建议"
+                + "按这首歌的复杂度取档。"
         } else if files > 200 {
             warning = "约 \(files) 个文件偏多："
                 + "第一次进游戏加载会变慢；"
@@ -3216,7 +3248,7 @@ enum WCMcFolder {
         syntax: WCCommandSyntax,
         bucketLineCap: Int = recommendedBucketLineCap
     ) throws -> [(name: String, text: String)] {
-        let bucketLineCap = min(max(bucketLineCap, 100), 8000)
+        let bucketLineCap = min(max(bucketLineCap, 10), 9000)
         let clock = objective
         let playing = objective + "p"
         let seen = objective + "s"
@@ -4002,9 +4034,9 @@ enum WCMcFolder {
             }
             let lo = bucketRanges[bucket].lo
             let hi = bucketRanges[bucket].hi
-            if bucketLines.count > 8000 {
+            if bucketLines.count > 9000 {
                 add("桶 \(bucket) \(bucketLines.count) 行"
-                    + "超过 8000 硬上限")
+                    + "超过 9000 硬上限")
             }
             let bodyLines = bucketLines
             if lo <= duration && duration <= hi {

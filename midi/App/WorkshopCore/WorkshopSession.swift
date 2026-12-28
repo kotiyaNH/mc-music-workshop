@@ -158,20 +158,50 @@ final class WCWorkshopSession: ObservableObject {
             TrackCommandStore.set(value, for: song.id)
         }
     }
-    /// 每桶行数（27.8.25）：无曲目默认 4000，
-    /// 有曲目自动建议取档；滑杆 100...8000，持久化
-    /// （预估按 tick 分布实时模拟）。
+    /// 每桶行数（27.8.25/27.8.33）：默认自动
+    /// 建议——未手动改过时跟随当前歌曲/批量/
+    /// 曲库按复杂度算出的建议档，换歌自动换
+    /// 档；拖滑杆/点档位转手动固定，点「自动
+    /// 建议」回到自动。手动标记持久化；无曲目
+    /// 时占位 4000。滑杆 10...9000（含极限档）。
     @Published var bucketLineCap: Int = {
         let saved = UserDefaults.standard
             .integer(forKey: "bucketLineCap")
         return saved == 0
             ? WCMcFolder.recommendedBucketLineCap
-            : min(max(saved, 100), 8000)
+            : min(max(saved, 10), 9000)
     }() {
         didSet {
             UserDefaults.standard.set(
                 bucketLineCap, forKey: "bucketLineCap")
             confirmedWarningKey = nil
+        }
+    }
+    @Published var bucketLineCapManual: Bool =
+        UserDefaults.standard.bool(
+            forKey: "bucketLineCapManual") {
+        didSet {
+            UserDefaults.standard.set(
+                bucketLineCapManual,
+                forKey: "bucketLineCapManual")
+        }
+    }
+    /// 手动选档（滑杆/chips）：转手动固定。
+    func setBucketLineCapManual(_ value: Int) {
+        bucketLineCapManual = true
+        bucketLineCap = min(max(value, 10), 9000)
+    }
+    /// 回到自动建议并立即取建议档。
+    func useRecommendedBucketLineCap(_ cap: Int) {
+        bucketLineCapManual = false
+        bucketLineCap = cap
+    }
+    /// 自动模式下跟随建议档（换歌/换勾选时）；
+    /// 手动固定时不动。
+    func applyRecommendedBucketLineCap(_ cap: Int) {
+        if !bucketLineCapManual,
+           bucketLineCap != cap {
+            bucketLineCap = cap
         }
     }
     /// 塔生成坐标（27.8.27）：默认出生点附近，

@@ -1591,21 +1591,27 @@ extension UI2ExploreView {
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             HStack(spacing: 8) {
-                Text("每桶 \(cap) 行")
+                Text("每桶 \(cap) 行"
+                    + (workshopSession
+                        .bucketLineCapManual
+                        ? "" : " 自动"))
                     .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .frame(minWidth: 92, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { Double(cap) },
                         set: {
-                            workshopSession.bucketLineCap =
-                                max(100, Int($0 / 100) * 100)
+                            workshopSession
+                                .setBucketLineCapManual(
+                                    max(10,
+                                        Int($0 / 10) * 10))
                         }),
-                    in: 100...8000, step: 100)
+                    in: 10...9000, step: 10)
                 .accessibilityLabel("每桶行数")
                 Button("自动建议") {
-                    workshopSession.bucketLineCap =
-                        recommendation.cap
+                    workshopSession
+                        .useRecommendedBucketLineCap(
+                            recommendation.cap)
                 }
                 .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .textButtonHitTarget()
@@ -1616,14 +1622,29 @@ extension UI2ExploreView {
                         WCMcFolder.bucketLineCapOptions,
                         id: \.self
                     ) { option in
+                        let optionSplit = WCMcFolder
+                            .splitEstimate(
+                                noteCount: track.noteCount,
+                                durationTicks:
+                                    Int(track.duration * 20),
+                                bucketLineCap: option)
                         Button {
-                            workshopSession.bucketLineCap =
-                                option
+                            workshopSession
+                                .setBucketLineCapManual(
+                                    option)
                         } label: {
-                            Text(option
-                                == recommendation.cap
-                                ? "\(option) 荐"
-                                : "\(option)")
+                            Text(WCMcFolder
+                                .bucketLineCapLabel(
+                                    option,
+                                    recommendedCap:
+                                        recommendation.cap,
+                                    fileCount:
+                                        optionSplit.fileCount,
+                                    evalPerTick:
+                                        optionSplit
+                                            .maxBucketLines
+                                        + optionSplit
+                                            .bucketCount))
                                 .scaledFont(
                                     size: 12,
                                     weight: .semibold,
@@ -1661,6 +1682,11 @@ extension UI2ExploreView {
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
+        .onChange(of: recommendation.cap,
+                  initial: true) { _, cap in
+            workshopSession
+                .applyRecommendedBucketLineCap(cap)
+        }
     }
 }
 

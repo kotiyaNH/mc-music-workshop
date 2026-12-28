@@ -526,7 +526,8 @@ struct WCOptions: Equatable, Sendable {
     /// 结构文件不含数据库，此项不适用。
     var saveEncryption: WCSaveEncryption
     /// 每桶行数上限（27.8.25）：无曲目默认 4000、有曲目自动建议，
-    /// 100...8000 可调；越大文件越少、每 tick 求值越重。
+    /// 10...9000 可调（含极细/极粗极限档）；
+    /// 越大文件越少、每 tick 求值越重。
     var bucketLineCap: Int
     /// 塔生成坐标（27.8.27）：custom=false 默认出生点
     /// 附近（注入时按存档 Spawn 解析，世界导出用
@@ -578,7 +579,7 @@ struct WCOptions: Equatable, Sendable {
         self.layerEnabled = layerEnabled
         self.layerSound = layerSound
         self.saveEncryption = saveEncryption
-        self.bucketLineCap = min(max(bucketLineCap, 100), 8000)
+        self.bucketLineCap = min(max(bucketLineCap, 10), 9000)
         self.towerOriginCustom = towerOriginCustom
         self.towerX = min(max(towerX, -30_000_000), 30_000_000)
         self.towerY = min(max(towerY, -64), 319)

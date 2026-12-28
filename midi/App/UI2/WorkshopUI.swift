@@ -1545,10 +1545,13 @@ struct UI2WorkshopView: View {
         }
     }
 
-    /// 拆分档位 chips：12 档全可选，自动建议档
-    /// 带「荐」标记，当前档高亮；横滑不压缩。
+    /// 拆分档位 chips：16 档（含极细/极粗极限档）全可选，自动建议档
+    /// 带「荐」标记，每档标文件数+每刻翻行，
+    /// 当前档高亮；横滑不压缩。点档转手动。
     private func splitOptionChips(
-        recommendedCap: Int
+        recommendedCap: Int, noteCount: Int,
+        durationTicks: Int,
+        tickCounts: [Int] = []
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -1556,12 +1559,26 @@ struct UI2WorkshopView: View {
                     WCMcFolder.bucketLineCapOptions,
                     id: \.self
                 ) { option in
+                    let optionSplit = WCMcFolder
+                        .splitEstimate(
+                            noteCount: noteCount,
+                            durationTicks: durationTicks,
+                            tickCounts: tickCounts,
+                            bucketLineCap: option)
                     Button {
-                        session.bucketLineCap = option
+                        session
+                            .setBucketLineCapManual(option)
                     } label: {
-                        Text(option == recommendedCap
-                            ? "\(option) 荐"
-                            : "\(option)")
+                        Text(WCMcFolder
+                            .bucketLineCapLabel(
+                                option,
+                                recommendedCap:
+                                    recommendedCap,
+                                fileCount:
+                                    optionSplit.fileCount,
+                                evalPerTick:
+                                    optionSplit.maxBucketLines
+                                    + optionSplit.bucketCount))
                             .scaledFont(
                                 size: 12, weight: .semibold,
                                 relativeTo: .footnote)
@@ -1594,8 +1611,8 @@ struct UI2WorkshopView: View {
     }
 
     /// 文件拆分管理：按播放复杂度（总执行行数/
-    /// 平均与峰值密度）自动建议每桶行数，12 档
-    /// chips + 滑杆 100 步进多给选项；预估实时
+    /// 平均与峰值密度）自动建议每桶行数，16 档（含极细/极粗极限档）
+    /// chips + 滑杆 10 步进多给选项；预估实时
     /// 更新且与实际生成同模拟。
     private func splitManager(
         _ estimate: WCEstimate
@@ -1624,30 +1641,36 @@ struct UI2WorkshopView: View {
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.8))
             HStack(spacing: 8) {
-                Text("每桶 \(session.bucketLineCap) 行")
+                Text("每桶 \(session.bucketLineCap) 行"
+                    + (session.bucketLineCapManual
+                        ? "" : " 自动"))
                     .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(onCard)
-                    .frame(width: 92, alignment: .leading)
+                    .frame(minWidth: 92, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { Double(session.bucketLineCap) },
                         set: {
-                            session.bucketLineCap =
-                                max(100, Int($0 / 100) * 100)
+                            session.setBucketLineCapManual(
+                                max(10, Int($0 / 10) * 10))
                         }),
-                    in: 100...8000, step: 100)
+                    in: 10...9000, step: 10)
                 .tint(onCard)
                 .accessibilityLabel("每桶行数")
                 Button("自动建议") {
-                    session.bucketLineCap =
-                        recommendation.cap
+                    session.useRecommendedBucketLineCap(
+                        recommendation.cap)
                 }
                 .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .foregroundStyle(onCard)
                 .textButtonHitTarget()
             }
             splitOptionChips(
-                recommendedCap: recommendation.cap)
+                recommendedCap: recommendation.cap,
+                noteCount: estimate.functionEvents,
+                durationTicks:
+                    estimate.functionDurationTicks,
+                tickCounts: estimate.functionTickCounts)
             Text(split.warning ?? recommendation.reason)
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(split.warning == nil
@@ -1659,6 +1682,10 @@ struct UI2WorkshopView: View {
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
+        .onChange(of: recommendation.cap,
+                  initial: true) { _, cap in
+            session.applyRecommendedBucketLineCap(cap)
+        }
     }
 
     private var selectedSongPanelBody: some View {
@@ -3919,33 +3946,47 @@ struct UI2WorkshopView: View {
                             .map { Int($0.duration * 20) }
                             .max() ?? 0)
                 HStack(spacing: 8) {
-                    Text("每桶 \(session.bucketLineCap) 行")
+                    Text("每桶 \(session.bucketLineCap) 行"
+                        + (session.bucketLineCapManual
+                            ? "" : " 自动"))
                         .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                         .foregroundStyle(onCard)
-                        .frame(width: 92, alignment: .leading)
+                        .frame(minWidth: 92, alignment: .leading)
                     Slider(
                         value: Binding(
                             get: {
                                 Double(session.bucketLineCap)
                             },
                             set: {
-                                session.bucketLineCap =
-                                    max(100,
-                                        Int($0 / 100) * 100)
+                                session
+                                    .setBucketLineCapManual(
+                                        max(10,
+                                            Int($0 / 10) * 10))
                             }),
-                        in: 100...8000, step: 100)
+                        in: 10...9000, step: 10)
                     .tint(onCard)
                     .accessibilityLabel("每桶行数")
                     Button("自动建议") {
-                        session.bucketLineCap =
-                            batchRecommendation.cap
+                        session
+                            .useRecommendedBucketLineCap(
+                                batchRecommendation.cap)
                     }
                     .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                     .foregroundStyle(onCard)
                     .textButtonHitTarget()
                 }
+                .onChange(of: batchRecommendation.cap,
+                          initial: true) { _, cap in
+                    session
+                        .applyRecommendedBucketLineCap(cap)
+                }
                 splitOptionChips(
-                    recommendedCap: batchRecommendation.cap)
+                    recommendedCap: batchRecommendation.cap,
+                    noteCount: batchSelectedTracks
+                        .reduce(0) { $0 + $1.noteCount },
+                    durationTicks: batchSelectedTracks
+                        .map { Int($0.duration * 20) }
+                        .max() ?? 0)
                 Text(batchRecommendation.reason)
                     .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(onCard(0.75))

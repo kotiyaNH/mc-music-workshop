@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.32}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-130}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-96}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.33}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-131}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-97}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -871,7 +871,7 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.32.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+head -1 docs/release-27.8.33.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -1273,8 +1273,8 @@ grep -q "static func recommendedSplit" midi/App/WorkshopCore/WorkshopMcFolder.sw
 grep -q "fun recommendedSplit" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分自动建议丢失"
 grep -q "bucketLineCapOptions" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS拆分档位表丢失"
 grep -q "BUCKET_LINE_CAP_OPTIONS" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分档位表丢失"
-grep -q "100, 200, 300, 500, 750, 1000, 1500" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS拆分档位不全"
-grep -q "100, 200, 300, 500, 750, 1000, 1500" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分档位不全"
+grep -q "10, 25, 50, 100, 200, 300, 500, 750" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS拆分档位不全"
+grep -q "10, 25, 50, 100, 200, 300, 500, 750" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分档位不全"
 [ "$(grep -c "自动建议" midi/App/UI2/WorkshopUI.swift)" -ge 3 ] || bad "iOS工坊自动建议入口丢失"
 grep -q "自动建议" midi/App/UI2/UI2Explore.swift || bad "iOS曲库自动建议入口丢失"
 [ "$(grep -c "自动建议" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt)" -ge 3 ] || bad "安卓工坊自动建议入口丢失"
@@ -1282,6 +1282,25 @@ grep -q "自动建议" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui
 ! grep -rn "推荐最优" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "固定推荐4000旧口径残留"
 ! grep -rn "500\.\.\.8000\|500f\.\.8000f\|coerceIn(500, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分下限仍卡500小歌不能细拆"
 echo "拆分自动建议门通过"
+
+say "6ak. 拆分极限档+默认自动门 (27.8.33)"
+# kotiya:选择要极限一点,默认自动建议,每档标
+# 文件数+每刻翻行。极细10/25/50、极粗9000
+# (留functionCommandLimit余量)双端真可选;
+# 未手动改过默认跟随建议,手动后固定。
+grep -q "8000, 9000" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS极粗档丢失"
+grep -q "8000, 9000" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓极粗档丢失"
+grep -q "极细" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS极细标记丢失"
+grep -q "极细" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓极细标记丢失"
+grep -q "每刻" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS每档每刻翻行标注丢失"
+grep -q "每刻" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓每档每刻翻行标注丢失"
+grep -q "bucketLineCapManual" midi/App/WorkshopCore/WorkshopSession.swift || bad "iOS默认自动手动标记丢失"
+grep -q "applyRecommendedBucketLineCap" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊默认自动跟随丢失"
+grep -q "applyRecommendedBucketLineCap" midi/App/UI2/UI2Explore.swift || bad "iOS曲库默认自动跟随丢失"
+grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓默认自动手动标记丢失"
+grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库默认自动丢失"
+! grep -rn "100\.\.\.8000\|100f\.\.8000f\|coerceIn(100, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分旧范围100-8000残留极限档被钳"
+echo "拆分极限档+默认自动门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

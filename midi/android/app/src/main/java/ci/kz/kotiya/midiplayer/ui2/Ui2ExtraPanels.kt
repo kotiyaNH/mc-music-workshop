@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import android.content.Context
 import ci.kz.kotiya.midiplayer.workshop.McPlaysoundScan
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -504,7 +505,7 @@ private fun TrackRow(
                 "bucketLineCap",
                 McPlaysoundScan
                     .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(100, 8000),
+            ).coerceIn(10, 9000),
         )
     }
     var commandDraft by remember(track.id) {
@@ -709,16 +710,45 @@ private fun TrackRow(
                     track.noteCount,
                     (track.duration * 20).toInt(),
                 )
-            fun persistBucketCap(value: Int) {
-                bucketLineCap = value.coerceIn(100, 8000)
+            var bucketLineCapManual by remember {
+                mutableStateOf(
+                    manageContext
+                        .getSharedPreferences(
+                            "workshop",
+                            Context.MODE_PRIVATE,
+                        ).getBoolean(
+                            "bucketLineCapManual", false,
+                        ),
+                )
+            }
+            fun persistBucketCap(
+                value: Int,
+                manual: Boolean = true,
+            ) {
+                bucketLineCap = value.coerceIn(10, 9000)
+                bucketLineCapManual = manual
                 manageContext
                     .getSharedPreferences(
                         "workshop",
                         Context.MODE_PRIVATE,
-                    ).edit().putInt(
+                    ).edit()
+                    .putInt(
                         "bucketLineCap",
                         bucketLineCap,
+                    ).putBoolean(
+                        "bucketLineCapManual", manual,
                     ).apply()
+            }
+            // 默认自动建议：未手动改过跟随建议档
+            LaunchedEffect(recommendation.cap) {
+                if (!bucketLineCapManual &&
+                    bucketLineCap != recommendation.cap
+                ) {
+                    persistBucketCap(
+                        recommendation.cap,
+                        manual = false,
+                    )
+                }
             }
             val commandError = McPlaysoundScan
                 .customCommandNameError(commandDraft)
@@ -779,7 +809,12 @@ private fun TrackRow(
                         Alignment.CenterVertically,
                 ) {
                     Text(
-                        "每桶 $bucketLineCap 行",
+                        "每桶 $bucketLineCap 行" +
+                            if (bucketLineCapManual) {
+                                ""
+                            } else {
+                                " 自动"
+                            },
                         color = Win.TextMain,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -787,10 +822,8 @@ private fun TrackRow(
                     Ui2Slider(
                         value = bucketLineCap.toFloat(),
                         onValueChange = {
-                            bucketLineCap = maxOf(
-                                100,
-                                (it / 100).roundToInt() * 100,
-                            )
+                            bucketLineCap = maxOf(10, (it / 10).roundToInt() * 10)
+                            bucketLineCapManual = true
                         },
                         onValueChangeFinished = {
                             // 落盘只在松手，不逐帧写 prefs
@@ -801,9 +834,12 @@ private fun TrackRow(
                                 ).edit().putInt(
                                     "bucketLineCap",
                                     bucketLineCap,
+                                ).putBoolean(
+                                    "bucketLineCapManual",
+                                    true,
                                 ).apply()
                         },
-                        valueRange = 100f..8000f,
+                        valueRange = 10f..9000f,
                         modifier = Modifier.weight(1f)
                             .semantics {
                                 contentDescription =
@@ -816,7 +852,10 @@ private fun TrackRow(
                     DuetTextButton(
                         text = "自动建议",
                         color = Win.AccentBright,
-                    ) { persistBucketCap(recommendation.cap) }
+                    ) { persistBucketCap(
+                            recommendation.cap,
+                            manual = false,
+                        ) }
                 }
                 Row(
                     Modifier.fillMaxWidth()
@@ -828,12 +867,22 @@ private fun TrackRow(
                 ) {
                     for (option in McPlaysoundScan
                         .BUCKET_LINE_CAP_OPTIONS) {
+                        val optionSplit =
+                            McPlaysoundScan.splitEstimate(
+                                track.noteCount,
+                                (track.duration * 20)
+                                    .toInt(),
+                                bucketLineCap = option,
+                            )
                         Ui2Chip(
-                            if (option == recommendation.cap) {
-                                "$option 荐"
-                            } else {
-                                "$option"
-                            },
+                            McPlaysoundScan
+                                .bucketLineCapLabel(
+                                    option,
+                                    recommendation.cap,
+                                    optionSplit.fileCount,
+                                    optionSplit.maxBucketLines +
+                                        optionSplit.bucketCount,
+                                ),
                             bucketLineCap == option,
                         ) { persistBucketCap(option) }
                     }
