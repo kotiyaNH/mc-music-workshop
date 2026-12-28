@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.39}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-137}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-103}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.40}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-138}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-104}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -619,7 +619,7 @@ SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' 
 [ "$SHADOW_N" -le 4 ] || bad ".shadow $SHADOW_N 处超浮层白名单上限4"
 grep -q "mochiEnableEdgeToEdge()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 mochiEnableEdgeToEdge 丢失"
 grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 ProvideMochiOverscroll 丢失"
-grep -rq "selectedBg = Color.Black" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中纯黑同源丢失(27.8.21)"
+grep -rq "selectedBg = Win.SelectedBg" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中纯黑同源丢失(27.8.21)"
 grep -rq "sliderCurve" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块液态弹簧丢失(27.8.21)"
 grep -rq "LiquidPressButtonStyle" midi/App/DesignSystem/GlassComponents.swift || bad "液态按压形变丢失(27.8.21)"
 grep -rq "customCommandNameError" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS自定义指令校验丢失(27.8.22)"
@@ -1005,7 +1005,7 @@ say "6y. 对比度AA门 (27.8.28 黑配黑白配白回归)"
 grep -q 'max(alpha, 0.72)' midi/App/UI2/WorkshopUI.swift || bad "iOS onCard AA地板丢失"
 grep -q 'min(alpha, 0.22)' midi/App/UI2/WorkshopUI.swift || bad "iOS onCardFill AA上限丢失(灰底白字回归)"
 grep -q 'min(alpha, 0.22)' midi/App/UI2/McFolderUI.swift || bad "iOS McFolder onCardFill AA上限丢失"
-grep -q 'Color(hex: 0xF5F0E9)' midi/App/UI2/WorkshopUI.swift || bad "iOS深棕块音符未恒暖白(黑配黑回归)"
+grep -q 'monoHex: 0xF2F2F2' midi/App/UI2/WorkshopUI.swift || bad "iOS深棕块音符未恒暖白(黑配黑回归)"
 ! grep -q 'isOpen ? .white' midi/App/UI2/WorkshopUI.swift || bad "iOS横屏展开标题白字压浅卡残留"
 # 安卓: 橙字双态/OnAccent双态/封面罩0.62/Dock深墨音符/hero白副文
 grep -q 'WsOrangeText' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓橙字双态token丢失"
@@ -1013,7 +1013,7 @@ grep -q 'WsOrangeText' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui
 # OnAccent 现按生效强调色亮度自动黑/白（套装/自定义，恒≥4.58:1），锁自动口径不回写死双态
 grep -q 'Ui2AccentStore.onAccent(isDark)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓OnAccent未走亮度自动黑/白"
 grep -q 'alpha = 0.62f' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓封面罩未保AA"
-grep -q 'tint = Color(0xFF2D2520)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓Dock音符未深墨(白压亮accent)"
+grep -q 'tint = Ui2AccentStore.monoOr(' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓Dock音符未深墨(白压亮accent)"
 python3 - <<'PYEOF' || bad "对比度数值模拟失败"
 # 模拟输入须先与源码 token 对上（旧版只算脚本内
 # 常量，源码改色也恒过，夜审第5轮根治）
@@ -1475,6 +1475,23 @@ grep -q "frame(width: geo.size.width" midi/App/UI2/UI2Shell.swift || bad "根容
 ! grep -q "UIScreen.main.bounds.width" midi/App/UI2/UI2Shell.swift || bad "Dock雾旧屏宽回归"
 grep -q "isLandscape ? 165 : 210" midi/App/UI2/UI2Explore.swift || bad "横屏网格目标宽丢失"
 echo "27.8.39 横屏全宽门通过"
+
+say "6au. 黑白灰真中性+性能常驻门 (27.8.40)"
+grep -q "monoOr" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓mono中性派生丢失"
+grep -q "neutralized" midi/App/DesignSystem/DesignTokens.swift || bad "iOS mono中性派生丢失"
+grep -q "isMonoAppearance" midi/App/DesignSystem/DesignTokens.swift || bad "iOS mono判定口径丢失"
+# mono画布:安卓121212/iOS纯黑;卡片中性
+grep -q "0x121212" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓mono深灰画布丢失"
+python3 - <<'PYEOF' || bad "mono对比度<4.5"
+def lum(h):
+ c=[int(h[i:i+2],16)/255 for i in (0,2,4)];c=[x/12.92 if x<=0.04045 else ((x+.055)/1.055)**2.4 for x in c];return .2126*c[0]+.7152*c[1]+.0722*c[2]
+def cr(a,b):
+ x,y=sorted([lum(a),lum(b)],reverse=True);return (x+.05)/(y+.05)
+pairs=[('F2F2F2','121212'),('C7C7CC','121212'),('AEAEB2','121212'),('1C1C1E','F7F7F7'),('48484A','F7F7F7'),('636366','F7F7F7'),('E8E8E8','121212'),('2B2B2B','F7F7F7'),('F2F2F2','000000'),('1C1C1E','F7F7F7')]
+for a,b in pairs:
+ r=cr(a,b);print(f"mono对比 {a}/{b}={r:.4f}:1");assert r>=4.5,(a,b,r)
+PYEOF
+echo "27.8.40 黑白灰中性/mono对比门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

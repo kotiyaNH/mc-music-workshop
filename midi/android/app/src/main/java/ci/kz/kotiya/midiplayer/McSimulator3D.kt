@@ -730,6 +730,12 @@ private fun McSimulator3DContent(
         var lastMs = -1L
         while (true) {
             withFrameMillis { frameMs ->
+                // 封顶约 30fps（同 iOS 3D 模拟器 1/30）：
+                // 旧版全刷新率逐帧步进+整幅 3D 重绘；
+                // dt 按墙钟算，移动速度/点亮进度不变。
+                if (lastMs >= 0 && frameMs - lastMs < 33L) {
+                    return@withFrameMillis
+                }
                 if (lastMs >= 0) {
                     val dt = ((frameMs - lastMs) / 1000f)
                         .coerceIn(0f, 0.05f)
@@ -1071,7 +1077,12 @@ private fun FpJoystick(state: McFp3DState, modifier: Modifier) {
             Box(
                 Modifier.size(6.dp)
                     .clip(CircleShape)
-                    .background(Win.TextMain),
+                    // mono 摇杆头为浅强调底，中心点换配字色
+                    .background(
+                    Ui2AccentStore.monoOr(
+                        Win.TextMain, Win.OnAccent,
+                    ),
+                ),
             )
         }
     }

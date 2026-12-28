@@ -77,10 +77,14 @@ final class UI2WallpaperStore: ObservableObject {
 
     var hasImage: Bool { image != nil }
 
-    func setBlurPercent(_ v: Double) {
+    func setBlurPercent(_ v: Double, persist: Bool = true) {
         guard v.isFinite else { return }
         blurPercent = min(100, max(0, v))
-        UserDefaults.standard.set(blurPercent, forKey: Key.blur)
+        // 拖动中不逐帧写盘，松手由滑杆补 persist
+        if persist {
+            UserDefaults.standard.set(
+                blurPercent, forKey: Key.blur)
+        }
         // 拖滑杆防抖重渲染预模糊图，不逐帧算
         scheduleRender(debounce: true)
     }
@@ -140,10 +144,13 @@ final class UI2WallpaperStore: ObservableObject {
         return UIImage(cgImage: result)
     }
 
-    func setDimPercent(_ v: Double) {
+    func setDimPercent(_ v: Double, persist: Bool = true) {
         guard v.isFinite else { return }
         dimPercent = min(100, max(0, v))
-        UserDefaults.standard.set(dimPercent, forKey: Key.dim)
+        if persist {
+            UserDefaults.standard.set(
+                dimPercent, forKey: Key.dim)
+        }
     }
 
     /// 导入相册图：ImageIO 直接生成 ≤2048 缩略图（不整图解码，
@@ -312,12 +319,24 @@ struct UI2WallpaperSettingsSection: View {
                 .opacity(store.hasImage ? 1 : 0.55)
             }
             .buttonStyle(PressScaleButtonStyle())
-            sliderRow("壁纸模糊", value: store.blurPercent) {
-                store.setBlurPercent($0)
-            }
-            sliderRow("壁纸压暗", value: store.dimPercent) {
-                store.setDimPercent($0)
-            }
+            sliderRow("壁纸模糊", value: store.blurPercent,
+                      set: {
+                          store.setBlurPercent(
+                              $0, persist: false)
+                      },
+                      commit: {
+                          store.setBlurPercent(
+                              store.blurPercent)
+                      })
+            sliderRow("壁纸压暗", value: store.dimPercent,
+                      set: {
+                          store.setDimPercent(
+                              $0, persist: false)
+                      },
+                      commit: {
+                          store.setDimPercent(
+                              store.dimPercent)
+                      })
             if let status {
                 Text(status)
                     .scaledFont(size: 12, relativeTo: .footnote)
@@ -380,7 +399,8 @@ struct UI2WallpaperSettingsSection: View {
 
     private func sliderRow(
         _ title: String, value: Double,
-        set: @escaping (Double) -> Void
+        set: @escaping (Double) -> Void,
+        commit: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -393,7 +413,10 @@ struct UI2WallpaperSettingsSection: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             Slider(value: Binding(get: { value }, set: set),
-                   in: 0...100, step: 1)
+                   in: 0...100, step: 1,
+                   onEditingChanged: { editing in
+                       if !editing { commit() }
+                   })
                 .tint(DesignTokens.accent)
                 .accessibilityLabel(title)
                 .disabled(!store.hasImage)

@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import androidx.compose.runtime.State
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -142,7 +143,9 @@ fun Win2Kind.iconName(): String = when (this) {
     Win2Kind.HELP -> "circle-help"
 }
 
-private fun Win2Kind.tileColor(): Color = when (this) {
+private fun Win2Kind.tileColor(): Color =
+    // mono 磁贴去色保明度差，白图标仍可辨；非 mono 原色
+    Ui2AccentStore.monoGrayscale(when (this) {
     Win2Kind.LIBRARY -> Color(0xFF8A4B2A)
     Win2Kind.WORKSHOP -> Color(0xFFB44A24)
     Win2Kind.SEARCH -> Color(0xFF7A5A2E)
@@ -159,7 +162,7 @@ private fun Win2Kind.tileColor(): Color = when (this) {
     Win2Kind.ABOUT -> Color(0xFF6B5B4A)
     Win2Kind.LICENSE -> Color(0xFF5E5A4E)
     Win2Kind.HELP -> Color(0xFF2F7A6B)
-}
+    })
 
 /**
  * 壳层 Mochi 按钮配色：按钮都坐在已模糊的玻璃胶囊/面板里，
@@ -322,8 +325,10 @@ fun ShellDock(
         .filter { it !in hiddenKinds }
     // 选中同源（Mochi 规范）：选中底块/前景全走库默认，
     // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
-    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
-    val selectedFg = Color.White
+    // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
+    // mono 强调底+配字）
+    val selectedBg = Win.SelectedBg
+    val selectedFg = Win.SelectedFg
     Row(
         modifier
             // 胶囊 inset：底距取设计边距与系统导航栏
@@ -478,11 +483,21 @@ fun ShellDock(
                     if (cover.isPreparing) {
                         DuetSpinner(
                             // accent 色盘全亮色，白图标 1.5-2.4:1，改深墨
-                            color = Color(0xFF2D2520),
+                            color = Ui2AccentStore.monoOr(
+                                Color(0xFF2D2520),
+                                Color(0xFF1C1C1E),
+                            ),
                             modifier = Modifier.size(19.dp),
                         )
                     } else {
-                        MochiLucideIcon("music", tint = Color(0xFF2D2520), size = 19.dp)
+                        MochiLucideIcon(
+                            "music",
+                            tint = Ui2AccentStore.monoOr(
+                                Color(0xFF2D2520),
+                                Color(0xFF1C1C1E),
+                            ),
+                            size = 19.dp,
+                        )
                     }
                 }
             }
@@ -632,8 +647,10 @@ private fun DockIcon(
     // windowContextMenuItems 动作/可见条件；长按保留，
     // 反馈由库统一；点按语义不变，横滚不误触）。
     val haptic = LocalHapticFeedback.current
-    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
-    val selectedFg = Color.White
+    // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
+    // mono 强调底+配字）
+    val selectedBg = Win.SelectedBg
+    val selectedFg = Win.SelectedFg
     fun menuAction(action: () -> Unit) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onMenuAction(action)
@@ -810,28 +827,35 @@ private fun DuetProgressRing(
 @Composable
 private fun DuetSpinner(color: Color, modifier: Modifier = Modifier) {
     val reduceMotion = ci.kz.kotiya.midiplayer.rememberReduceMotion()
-    val angle: Float = if (reduceMotion) {
-        40f
-    } else {
-        val transition = androidx.compose.animation.core
-            .rememberInfiniteTransition(label = "duetSpinner")
-        val a by transition.animateFloat(
-            initialValue = 0f, targetValue = 360f,
-            animationSpec = androidx.compose.animation.core
-                .infiniteRepeatable(
-                    animation = androidx.compose.animation.core.tween(
-                        900,
-                        easing = androidx.compose.animation.core
-                            .LinearEasing,
+    // 动画值只在 Canvas 绘制阶段读：旧版 by 委托在
+    // 组合期读，准备中转圈全刷新率逐帧重组整个
+    // DuetSpinner；改 State 本体传入 draw 只失效绘制。
+    val angleState: androidx.compose.runtime.State<Float> =
+        if (reduceMotion) {
+            androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableFloatStateOf(40f)
+            }
+        } else {
+            val transition = androidx.compose.animation.core
+                .rememberInfiniteTransition(label = "duetSpinner")
+            transition.animateFloat(
+                initialValue = 0f, targetValue = 360f,
+                animationSpec = androidx.compose.animation.core
+                    .infiniteRepeatable(
+                        animation = androidx.compose.animation.core
+                            .tween(
+                                900,
+                                easing = androidx.compose.animation
+                                    .core.LinearEasing,
+                            ),
+                        repeatMode = androidx.compose.animation.core
+                            .RepeatMode.Restart,
                     ),
-                    repeatMode = androidx.compose.animation.core
-                        .RepeatMode.Restart,
-                ),
-            label = "duetSpinnerAngle",
-        )
-        a
-    }
+                label = "duetSpinnerAngle",
+            )
+        }
     Canvas(modifier) {
+        val angle = angleState.value
         val stroke = 2.dp.toPx()
         val inset = stroke / 2f
         drawArc(
@@ -904,8 +928,10 @@ fun StartMenu(
     }
     val recentTracks = remember(tracks, lastPlayed) { library.recentTracks(3) }
     // 选中同源：电源展开态与 Dock 选中同一套库默认色
-    val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
-    val selectedFg = Color.White
+    // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
+    // mono 强调底+配字）
+    val selectedBg = Win.SelectedBg
+    val selectedFg = Win.SelectedFg
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
@@ -1314,9 +1340,15 @@ fun StartMenu(
                         MochiAvatar(
                             initials = "K",
                             size = 36.dp,
-                            // 头像实色陶土橙，不做棕青渐变
+                            // 头像实色陶土橙，不做棕青渐变；
+                            // mono 换深灰（白字 K 仍可辨）
                             background = androidx.compose.ui.graphics
-                                .SolidColor(Color(0xFFD97757)),
+                                .SolidColor(
+                                    Ui2AccentStore.monoOr(
+                                        Color(0xFFD97757),
+                                        Color(0xFF3A3A3A),
+                                    ),
+                                ),
                         )
                         Text(
                             "kotiya",
@@ -1580,7 +1612,8 @@ private fun RecommendRow(
             MochiSurface(
                 modifier = Modifier.size(32.dp),
                 shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
-                color = accent,
+                // mono 推荐图标砖去色保明度，非 mono 原色
+                color = Ui2AccentStore.monoGrayscale(accent),
                 contentColor = Color.White,
             ) {
                 Box(

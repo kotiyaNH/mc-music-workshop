@@ -239,18 +239,14 @@ final class CoreChannelSelection: ObservableObject {
     }
 }
 
-/// 实际静音集：solo 非空时非 solo 通道全静音（与
-/// CorePlayer 内部 effectiveMuted 同口径，UI 显示用）。
+/// 实际静音集：solo 非空时非 solo 通道全静音。
+/// 直接读引擎缓存（muted/solo/parsed 变化时重算，
+/// 口径与旧版逐次重建一致）：电平表每帧取用，
+/// 旧版每次新建 Set+扫通道，Master 循环内逐通道
+/// 重建达 480 次/秒；缓存集 COW 只读零分配。
 @MainActor
 func coreEffectiveMuted(_ engine: CorePlayer) -> Set<Int> {
-    var muted = engine.mutedChannels
-    if !engine.soloChannels.isEmpty, let parsed = engine.parsed {
-        for info in parsed.channels
-        where !engine.soloChannels.contains(info.channel) {
-            muted.insert(info.channel)
-        }
-    }
-    return muted
+    engine.effectiveMuted
 }
 
 /// 某通道在某时刻的电平 0...1（活跃音符力度峰值）。
@@ -414,9 +410,16 @@ struct TrackLevelMeterH: View {
             ? (engine.parsed.map { coreLevel($0, channel: channel, at: clock.position) } ?? 0)
                 * Double(engine.channelVolume(channel))
             : 0
-        // 电平表封顶 30fps：120Hz 屏不逐帧重绘
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-            SegmentMeter(level: level, pal: pal)
+        // 暂停时电平恒 0：不挂 TimelineView 静态一帧，
+        // 旧版暂停也 30fps 重绘零电平（17 表=510 次/秒）。
+        // 播放时封顶 15fps：位置时钟只 15Hz 发布，
+        // 电平值两次发布间不变，30fps 一半同值重绘。
+        if engine.isPlaying {
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { _ in
+                SegmentMeter(level: level, pal: pal)
+            }
+        } else {
+            SegmentMeter(level: 0, pal: pal)
         }
     }
 }
@@ -429,8 +432,14 @@ struct TrackLevelMeterV: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-            SegmentMeter(level: level, pal: pal, vertical: true, segments: 18)
+        // 同横向电平：暂停静态零电平不跑 Timeline；
+        // 播放封顶 15fps 对齐时钟发布，不丢变化。
+        if engine.isPlaying {
+            TimelineView(.animation(minimumInterval: 1.0 / 15.0)) { _ in
+                SegmentMeter(level: level, pal: pal, vertical: true, segments: 18)
+            }
+        } else {
+            SegmentMeter(level: 0, pal: pal, vertical: true, segments: 18)
         }
     }
     private var level: Double {
@@ -441,8 +450,9 @@ struct TrackLevelMeterV: View {
                 * Double(engine.channelVolume(channel))
         }
         var peak = 0.0
+        let muted = coreEffectiveMuted(engine)
         for info in parsed.channels
-        where !coreEffectiveMuted(engine).contains(info.channel) {
+        where !muted.contains(info.channel) {
             peak = max(peak, coreLevel(parsed, channel: info.channel,
                                           at: clock.position)
                        * Double(engine.channelVolume(info.channel)))
@@ -477,12 +487,12 @@ struct CompactSwitch: View {
                     .fixedSize(horizontal: true, vertical: false)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? tint
-                                   : Color(hex: 0x8A7A68)
+                                   : DesignTokens.controlOffTrack
                                        .opacity(0.55))
                         .frame(width: 44, height: 26)
                     Circle().fill(Color.white)
                         .overlay(Circle().stroke(
-                            Color(hex: 0x2D2520)
+                            DesignTokens.knobStroke
                                 .opacity(0.18),
                             lineWidth: 0.5))
                         .frame(width: 20, height: 20)
@@ -537,14 +547,14 @@ struct CompactSlider: View {
                 (safeValue - range.lowerBound)
                 / max(0.0001, range.upperBound - range.lowerBound))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color(hex: 0x8A7A68)
+                Capsule().fill(DesignTokens.controlOffTrack
                     .opacity(0.55))
                     .frame(height: 4)
                 Capsule().fill(tint)
                     .frame(width: 8 + width * fraction, height: 4)
                 Circle().fill(Color.white)
                     .overlay(Circle().stroke(
-                        Color(hex: 0x2D2520).opacity(0.18),
+                        DesignTokens.knobStroke.opacity(0.18),
                         lineWidth: 0.5))
                     .frame(width: 16, height: 16)
                     .shadow(color: .black.opacity(0.3),

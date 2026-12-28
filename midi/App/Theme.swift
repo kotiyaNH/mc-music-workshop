@@ -186,6 +186,19 @@ struct TimbreTag: View {
 struct Palette {
     let isDark: Bool
 
+    /// 黑白灰（单色风格/黑白灰套装）零暖色：
+    /// 下列暖白/暖墨/暖卡双态换中性灰阶，
+    /// 非 mono 原值逐字不变；绿/红状态色保留。
+    private var mono: Bool {
+        UI2ThemeStore.shared.isMonoAppearance
+    }
+    private func pick(_ dark: Int, _ light: Int,
+                      monoDark: Int,
+                      monoLight: Int) -> Color {
+        hex(mono ? (isDark ? monoDark : monoLight)
+                 : (isDark ? dark : light))
+    }
+
     // 桌面 / 外壳（黑白灰：深色近黑层级 / 浅色反转近白层级，
     // 聚焦靠明暗差，不用彩色光晕）
     /// 壁纸基底（26.4.5 莫奈）：深色睡莲夜塘靛蓝、浅色
@@ -198,10 +211,14 @@ struct Palette {
     /// 58%→40% 进入桌面与窗口 backdrop；根层半透叠在
     /// 系统窗底（深黑/浅白）上同色相，不露底色差。
     var desktopTop: Color {
-        (isDark ? hex(0x26304A) : hex(0xF7F0E1)).opacity(0.42)
+        pick(0x26304A, 0xF7F0E1,
+             monoDark: 0x262626, monoLight: 0xF2F2F2)
+            .opacity(0.42)
     }
     var desktopBottom: Color {
-        (isDark ? hex(0x0B101E) : hex(0xF3EDE3)).opacity(0.60)
+        pick(0x0B101E, 0xF3EDE3,
+             monoDark: 0x0A0A0A, monoLight: 0xEDEDED)
+            .opacity(0.60)
     }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
@@ -212,8 +229,11 @@ struct Palette {
     /// 窗口毛玻璃 tint（叠在 material 之上的一层）：静态值
     /// = 默认 12% 档 0.54，供无设置上下文处（标题栏等叠在
     /// 窗底之上的层）使用；带设置处走 windowGlass(blurPercent:)。
-    var windowGlass: Color { isDark ? hex(0x0B0B0D).opacity(0.54)
-                                    : Color.white.opacity(0.54) }
+    var windowGlass: Color {
+        pick(0x0B0B0D, 0xFFFFFF,
+             monoDark: 0x0A0A0A, monoLight: 0xFFFFFF)
+            .opacity(0.54)
+    }
     /// 模糊设置（0~30%，与安卓 percent 语义对齐）：material
     /// 五档 + tint 不透明度连续插值，滑杆每 1% 都有可见变化
     /// （旧版三档+三档底色，12→19% 拖动零变化=假连续）。
@@ -251,57 +271,104 @@ struct Palette {
     }
     func windowGlass(blurPercent: Double) -> Color {
         let opacity = windowGlassOpacity(blurPercent: blurPercent)
-        return isDark ? hex(0x0B0B0D).opacity(opacity)
-                      : Color.white.opacity(opacity)
+        return pick(0x0B0B0D, 0xFFFFFF,
+                    monoDark: 0x0A0A0A,
+                    monoLight: 0xFFFFFF)
+            .opacity(opacity)
     }
     /// 模块卡填充：55% 不透明，叠在 ≈87% 等效窗底上卡区
     /// 等效 ≈94%，卡内文字对比足；桌面图标底同此值，浮在
     /// 莫奈壁纸上靠此 + 描边与窗内卡片同层级语言。
-    var cardFill: Color { isDark ? hex(0xF5F0E9).opacity(0.12)
-                                 : hex(0xEFE6D8).opacity(0.55) }
+    var cardFill: Color {
+        pick(0xF5F0E9, 0xEFE6D8,
+             monoDark: 0xFFFFFF, monoLight: 0xEDEDED)
+            .opacity(isDark ? 0.12 : 0.55)
+    }
     /// 悬浮条玻璃（任务栏/胶囊浮层）：76% 不透明，叠在
     /// liquidGlass 的 material 之上等效 ≈83%，浮在壁纸/
     /// 窗口之上文字不被下层色块抢读；旧 glassFill 0.07
     /// 透底不可读。
-    var barGlass: Color { isDark ? hex(0x17171B).opacity(0.76)
-                                 : Color.white.opacity(0.76) }
+    var barGlass: Color {
+        pick(0x17171B, 0xFFFFFF,
+             monoDark: 0x1A1A1A, monoLight: 0xFFFFFF)
+            .opacity(0.76)
+    }
     // 外壳面不透明：菜单栏/任务栏外框/0% 模糊档实底，
     // 不盖窗口玻璃（在窗外）。
-    var chrome: Color { isDark ? hex(0x0A0A0A) : hex(0xFAF9F5) }
-    var windowBG: Color { isDark ? hex(0x101010) : hex(0xFAF9F5) }
+    var chrome: Color {
+        pick(0x0A0A0A, 0xFAF9F5,
+             monoDark: 0x000000, monoLight: 0xF7F7F7)
+    }
+    var windowBG: Color {
+        pick(0x101010, 0xFAF9F5,
+             monoDark: 0x0A0A0A, monoLight: 0xF7F7F7)
+    }
     // 窗内面半透明（26.4.6）：旧版全不透明铺满内容区，把窗口
     // material 玻璃盖死。panel/header/lane 降到 0.5–0.65，
     // 模糊与壁纸透得出来，文字对比仍由窗底+面双层保证。
     // 27.8.30 与 DesignTokens 卡面同源抬一档：
     // 深暖白提亮、浅 EFE6D8/E7D9C4，禁冷白卡。
-    var panel: Color { isDark ? hex(0xF5F0E9).opacity(0.10)
-                              : hex(0xEFE6D8).opacity(0.72) }
-    var panelAlt: Color { isDark ? hex(0xF5F0E9).opacity(0.16)
-                                 : hex(0xE7D9C4).opacity(0.80) }
-    var titleFocused: Color { isDark ? hex(0x2A221C).opacity(0.65)
-                                     : hex(0xE7D9C4).opacity(0.65) }
-    var titleUnfocused: Color { isDark ? hex(0x1A1613).opacity(0.50)
-                                       : hex(0xEFE6D8).opacity(0.50) }
-    var headerBG: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
-                                 : hex(0xFAF9F5).opacity(0.50) }
+    var panel: Color {
+        pick(0xF5F0E9, 0xEFE6D8,
+             monoDark: 0xFFFFFF, monoLight: 0xEDEDED)
+            .opacity(isDark ? 0.10 : 0.72)
+    }
+    var panelAlt: Color {
+        pick(0xF5F0E9, 0xE7D9C4,
+             monoDark: 0xFFFFFF, monoLight: 0xE0E0E0)
+            .opacity(isDark ? 0.16 : 0.80)
+    }
+    var titleFocused: Color {
+        pick(0x2A221C, 0xE7D9C4,
+             monoDark: 0x1C1C1C, monoLight: 0xE0E0E0)
+            .opacity(0.65)
+    }
+    var titleUnfocused: Color {
+        pick(0x1A1613, 0xEFE6D8,
+             monoDark: 0x111111, monoLight: 0xEDEDED)
+            .opacity(0.50)
+    }
+    var headerBG: Color {
+        pick(0x0A0A0A, 0xFAF9F5,
+             monoDark: 0x000000, monoLight: 0xF7F7F7)
+            .opacity(0.50)
+    }
 
     // 文字
-    var text: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
+    var text: Color {
+        pick(0xF5F0E9, 0x2D2520,
+             monoDark: 0xF2F2F2, monoLight: 0x1C1C1C)
+    }
     // 与 DesignTokens inkSecondary/inkTertiary
     // 同值（27.8.30）：旧浅 faint 65584C 比
     // secondary 6E6258 深、层级倒挂，已修正；
     // 双态暖灰，恒 secondary 深于 faint。
-    var secondary: Color { isDark ? hex(0xC4B5A5) : hex(0x5C4F43) }
-    var faint: Color { isDark ? hex(0xAEA08F) : hex(0x6E6053) }
-    var border: Color { isDark ? hex(0xF5F0E9).opacity(0.18)
-                               : hex(0x2D2520).opacity(0.18) }
-    var borderStrong: Color { isDark ? hex(0xF5F0E9).opacity(0.30)
-                                     : hex(0x2D2520).opacity(0.32) }
+    var secondary: Color {
+        pick(0xC4B5A5, 0x5C4F43,
+             monoDark: 0xC7C7C7, monoLight: 0x484848)
+    }
+    var faint: Color {
+        pick(0xAEA08F, 0x6E6053,
+             monoDark: 0xAEAEAE, monoLight: 0x636363)
+    }
+    var border: Color {
+        pick(0xF5F0E9, 0x2D2520,
+             monoDark: 0xFFFFFF, monoLight: 0x000000)
+            .opacity(0.18)
+    }
+    var borderStrong: Color {
+        pick(0xF5F0E9, 0x2D2520,
+             monoDark: 0xFFFFFF, monoLight: 0x000000)
+            .opacity(isDark ? 0.30 : 0.32)
+    }
 
     // 强调 / 状态：accent 中性化（深色近白 / 浅色近黑），
     // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
     // 独奏/循环/AB 激活态同为白底黑字（浅色反转）。
-    var accent: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
+    var accent: Color {
+        pick(0xF5F0E9, 0x2D2520,
+             monoDark: 0xF2F2F2, monoLight: 0x1C1C1C)
+    }
     /// 唯一彩色点缀：只给状态点/已覆盖标记/成功与进度，
     /// 绝不做绿框/光晕/大面积填充（26.4.0 选中底改浅灰）。
     var green: Color { isDark ? hex(0x3DDC84) : hex(0x177A44) } // 浅色旧 1E9E57 白底 3.45:1 小字不达标
@@ -334,10 +401,16 @@ struct Palette {
     var focusGlow: Color { borderStrong }
 
     // 编辑区
-    var laneBG: Color { isDark ? hex(0x0A0A0A).opacity(0.55)
-                               : hex(0xFAF9F5).opacity(0.55) }
-    var laneAlt: Color { isDark ? hex(0x2A221C).opacity(0.50)
-                                : hex(0xEFE6D8).opacity(0.50) }
+    var laneBG: Color {
+        pick(0x0A0A0A, 0xFAF9F5,
+             monoDark: 0x000000, monoLight: 0xF7F7F7)
+            .opacity(0.55)
+    }
+    var laneAlt: Color {
+        pick(0x2A221C, 0xEFE6D8,
+             monoDark: 0x1C1C1C, monoLight: 0xEDEDED)
+            .opacity(0.50)
+    }
     var grid: Color { isDark ? Color.white.opacity(0.10)
                              : Color.black.opacity(0.12) }
     var gridBar: Color { isDark ? Color.white.opacity(0.30)
@@ -350,22 +423,44 @@ struct Palette {
                                     : Color.black.opacity(0.055) }
     var keyWhite: Color { isDark ? hex(0xEDEDED) : hex(0xFFFFFF) }
     var keyBlack: Color { isDark ? hex(0x000000) : hex(0x1A1A1A) }
-    var keyLabel: Color { isDark ? hex(0x9A8D80) : hex(0x666666) }
+    var keyLabel: Color {
+        pick(0x9A8D80, 0x666666,
+             monoDark: 0x9A9A9A, monoLight: 0x666666)
+    }
 
     // LCD 走带屏（黑白灰：深色纯黑底近白字 / 浅色灰底近黑字）
-    var displayBG: Color { isDark ? hex(0x000000) : hex(0xF3EDE3) }
-    var displayText: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
+    var displayBG: Color {
+        pick(0x000000, 0xF3EDE3,
+             monoDark: 0x000000, monoLight: 0xE8E8E8)
+    }
+    var displayText: Color {
+        pick(0xF5F0E9, 0x2D2520,
+             monoDark: 0xF2F2F2, monoLight: 0x1C1C1C)
+    }
     var displayDim: Color { isDark ? hex(0x8E8E8E) : hex(0x666666) }
 
     // 电平表（灰阶，顶部过载红保留）
-    var meterBG: Color { isDark ? hex(0x1E1E1E) : hex(0xF3EDE3) }
+    var meterBG: Color {
+        pick(0x1E1E1E, 0xF3EDE3,
+             monoDark: 0x1E1E1E, monoLight: 0xE8E8E8)
+    }
     var meterGreen: Color { isDark ? hex(0xB8B8B8) : hex(0x4D4D4D) }
     var meterYellow: Color { isDark ? hex(0xF2F2F2) : hex(0x111111) }
     var meterRed: Color { isDark ? hex(0xE08A8A) : hex(0xC04545) }
-    var faderTrack: Color { isDark ? hex(0x262626) : hex(0xD8CBBB) }
-    var faderThumb: Color { isDark ? hex(0xF2F2F2) : hex(0x2D2520) }
+    var faderTrack: Color {
+        pick(0x262626, 0xD8CBBB,
+             monoDark: 0x262626, monoLight: 0xD8D8D8)
+    }
+    var faderThumb: Color {
+        pick(0xF2F2F2, 0x2D2520,
+             monoDark: 0xF2F2F2, monoLight: 0x1C1C1C)
+    }
 
-    var staffBG: Color { isDark ? hex(0x141414).opacity(0.65) : hex(0xFAF9F5).opacity(0.65) }
+    var staffBG: Color {
+        pick(0x141414, 0xFAF9F5,
+             monoDark: 0x141414, monoLight: 0xF7F7F7)
+            .opacity(0.65)
+    }
 
     private func hex(_ value: Int) -> Color {
         Color(red: Double((value >> 16) & 0xFF) / 255,

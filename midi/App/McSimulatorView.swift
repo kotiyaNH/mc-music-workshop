@@ -415,7 +415,7 @@ struct McSimulatorModule: View {
                         : selected ? pal.panelAlt : pal.panelAlt.opacity(0.6),
                     in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
     }
 
     private func commandBox(_ sim: WCPreview) -> some View {

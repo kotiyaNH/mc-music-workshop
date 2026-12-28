@@ -374,8 +374,9 @@ struct UI2StudioView: View {
                 center: UnitPoint(x: 0.88, y: 0.72),
                 startRadius: 20, endRadius: 460)
                 }
-                .blur(radius: desktop.config.blurPercent * 0.35)
-                .drawingGroup()
+                // 同 UI2Backdrop：渐变已柔，不挂全屏
+                // blur+drawingGroup 离屏栅格（发热大头），
+                // 滑杆仍控制柔光透明度。
                 .opacity(0.25
                          + desktop.config.blurPercent / 100 * 0.75)
             }

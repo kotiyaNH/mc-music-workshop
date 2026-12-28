@@ -1448,9 +1448,12 @@ private fun Ui2SetPickCard(
                 text = "✓",
                 modifier = Modifier.align(Alignment.TopEnd)
                     .padding(4.dp),
-                // 橙底白勾双态可读（Ui2.Accent 深色为白，白勾会糊）
+                // 强调底配勾：非 mono 白勾同旧，mono
+                // 深强调 E8E8E8 上白勾会糊、换配字色
                 color = Win.Accent,
-                contentColor = Color.White,
+                contentColor = Ui2AccentStore.monoOr(
+                    Color.White, Win.OnAccent,
+                ),
             )
         }
     }
@@ -1717,8 +1720,28 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
         val h = size.height
         val radius = CornerRadius(14f, 14f)
         fun window(x0: Float, x1: Float, dark: Boolean) {
-            val bg = if (dark) Color(0xFF241D18) else Color(0xFFFAF9F5)
-            val bar = if (dark) Color(0xFFF5F0E9) else Color(0xFF2D2520)
+            // 预览跟随当前套装：mono 深 121212/浅
+            // F7F7F7 中性窗，红绿灯保留彩色
+            val bg = Ui2AccentStore.monoOr(
+                if (dark) {
+                    Color(0xFF241D18)
+                } else {
+                    Color(0xFFFAF9F5)
+                },
+                Ui2AccentStore.canvas(dark),
+            )
+            val bar = Ui2AccentStore.monoOr(
+                if (dark) {
+                    Color(0xFFF5F0E9)
+                } else {
+                    Color(0xFF2D2520)
+                },
+                if (dark) {
+                    Color(0xFFF2F2F2)
+                } else {
+                    Color(0xFF1C1C1E)
+                },
+            )
             drawRect(bg, Offset(x0, 0f), Size(x1 - x0, h))
             // 标题栏圆点
             listOf(
@@ -1735,7 +1758,12 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
             drawRoundRect(bar.copy(alpha = 0.4f),
                 Offset(x0 + 14f, h * 0.60f), Size(lineW * 0.55f, 8f),
                 CornerRadius(4f, 4f))
-            drawRoundRect(Color(0xFFD97757),
+            drawRoundRect(
+                // 强调胶囊：mono 深 E8E8E8/浅 2B2B2B
+                Ui2AccentStore.monoOr(
+                    Color(0xFFD97757),
+                    Ui2AccentStore.accent(dark),
+                ),
                 Offset(x0 + 14f, h * 0.78f),
                 Size((lineW * 0.42f).coerceAtLeast(16f), 12f),
                 CornerRadius(6f, 6f))
@@ -1746,7 +1774,10 @@ private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
             ThemeMode.SYSTEM -> {
                 window(0f, w / 2, dark = false)
                 window(w / 2, w, dark = true)
-                drawLine(Color(0xFF8A7A6A).copy(alpha = 0.7f),
+                drawLine(
+                    Ui2AccentStore.monoOr(
+                        Color(0xFF8A7A6A), Color(0xFF8A8A8A),
+                    ).copy(alpha = 0.7f),
                     Offset(w / 2, 0f), Offset(w / 2, h), 2f)
             }
         }
@@ -1797,7 +1828,9 @@ private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
         val h = size.height
         // 纯色实底模拟下层内容（彩色渐变已撤）：
         // 磨砂罩厚薄仍靠下方 frost alpha 表达
-        drawRect(Color(0xFF5B8DB8))
+        drawRect(
+            Ui2AccentStore.monoGrayscale(Color(0xFF5B8DB8)),
+        )
         // 下层锐利线条（模拟桌面文字）
         val lineAlpha = 0.85f * (1f - t * 0.85f)
         for (i in 0 until 3) {
@@ -1809,7 +1842,14 @@ private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
             )
         }
         // 磨砂罩
-        val frost = if (Win.isDark) Color(0xFF1A1613) else Color(0xFFFAF9F5)
+        val frost = Ui2AccentStore.monoOr(
+            if (Win.isDark) {
+                Color(0xFF1A1613)
+            } else {
+                Color(0xFFFAF9F5)
+            },
+            Ui2AccentStore.canvas(Win.isDark),
+        )
         drawRect(frost.copy(alpha = 0.06f + t * 0.62f))
         drawRoundRect(Color.Black.copy(alpha = 0.15f), Offset.Zero, size,
             CornerRadius(14f, 14f), style = Stroke(2f))
@@ -1830,7 +1870,9 @@ private fun Ui2SetBlurPreview(percent: Float) {
             val barH = 8f
             val top = (size.height - barH) / 2
             drawRoundRect(
-                Color(0xFF5B8DB8).copy(alpha = 0.45f),
+                Ui2AccentStore
+                    .monoGrayscale(Color(0xFF5B8DB8))
+                    .copy(alpha = 0.45f),
                 Offset(0f, top), Size(w, barH), CornerRadius(4f, 4f),
             )
             val t = (percent / 100f).coerceIn(0f, 1f)

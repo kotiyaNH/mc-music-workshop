@@ -36,8 +36,12 @@ extension DesktopConfig {
 final class DesktopStore: ObservableObject {
     static let shared = DesktopStore()
     @Published private(set) var config: DesktopConfig {
-        didSet { save() }
+        didSet { if !suppressSave { save() } }
     }
+    /// 滑杆拖动中只更新内存、松手再落盘（同安卓
+    /// setBlurPercent(persist:)）：旧版每步都 JSON
+    /// 编码+写 UserDefaults，拖一趟写几十次。
+    private var suppressSave = false
     private let key = "desktopConfigV1"
 
     init() {
@@ -89,10 +93,13 @@ final class DesktopStore: ObservableObject {
         }
     }
 
-    func setBlurPercent(_ v: Double) {
+    func setBlurPercent(_ v: Double, persist: Bool = true) {
         // NaN 入 config 会毒化整份持久化
         guard v.isFinite else { return }
+        suppressSave = !persist
         config.blurPercent = min(100, max(0, v))
+        suppressSave = false
+        if persist { save() }
     }
     func setElegantMotion(_ v: Bool) { config.elegantMotion = v }
 }

@@ -223,31 +223,45 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .export: return "square.and.arrow.up"
         }
     }
-    /// Wallet 彩色卡：每步一色（低饱和唱片色，非随机）；
-    /// themed() 使黑白单色模式同明度转灰阶
+    /// Wallet 卡：每步一色（低饱和唱片色，非随机）；
+    /// 黑白灰同明度转中灰阶（零暖卡），非 mono 原样
     var colors: [Color] {
         switch self {
         case .song:
-            return [DesignTokens.themed(hex: 0x4A3226),
-                        DesignTokens.themed(hex: 0x241812)]
+            return [DesignTokens.neutralized(
+                        hex: 0x4A3226, monoHex: 0x4A4A4A),
+                    DesignTokens.neutralized(
+                        hex: 0x241812, monoHex: 0x242424)]
         case .syntax:
-            return [DesignTokens.themed(hex: 0x54402A),
-                        DesignTokens.themed(hex: 0x2A1E12)]
+            return [DesignTokens.neutralized(
+                        hex: 0x54402A, monoHex: 0x545454),
+                    DesignTokens.neutralized(
+                        hex: 0x2A1E12, monoHex: 0x2A2A2A)]
         case .voices:
-            return [DesignTokens.themed(hex: 0x3E3428),
-                        DesignTokens.themed(hex: 0x201913)]
+            return [DesignTokens.neutralized(
+                        hex: 0x3E3428, monoHex: 0x3E3E3E),
+                    DesignTokens.neutralized(
+                        hex: 0x201913, monoHex: 0x202020)]
         case .layout:
-            return [DesignTokens.themed(hex: 0x46362B),
-                        DesignTokens.themed(hex: 0x221A14)]
+            return [DesignTokens.neutralized(
+                        hex: 0x46362B, monoHex: 0x464646),
+                    DesignTokens.neutralized(
+                        hex: 0x221A14, monoHex: 0x222222)]
         case .simulator:
-            return [DesignTokens.themed(hex: 0x503A2C),
-                        DesignTokens.themed(hex: 0x281C14)]
+            return [DesignTokens.neutralized(
+                        hex: 0x503A2C, monoHex: 0x505050),
+                    DesignTokens.neutralized(
+                        hex: 0x281C14, monoHex: 0x282828)]
         case .functionInject:
-            return [DesignTokens.themed(hex: 0x5A3A28),
-                        DesignTokens.themed(hex: 0x2C1D13)]
+            return [DesignTokens.neutralized(
+                        hex: 0x5A3A28, monoHex: 0x5A5A5A),
+                    DesignTokens.neutralized(
+                        hex: 0x2C1D13, monoHex: 0x2C2C2C)]
         case .export:
-            return [DesignTokens.themed(hex: 0x46362B),
-                        DesignTokens.themed(hex: 0x221A14)]
+            return [DesignTokens.neutralized(
+                        hex: 0x46362B, monoHex: 0x464646),
+                    DesignTokens.neutralized(
+                        hex: 0x221A14, monoHex: 0x222222)]
         }
     }
     var help: String {
@@ -2158,7 +2172,7 @@ struct UI2WorkshopView: View {
                         cornerRadius:
                             DesignTokens.smallCardRadius,
                         style: .continuous)
-                        .stroke(Color(hex: 0xD97757),
+                        .stroke(DesignTokens.methodSelectionRing,
                                 lineWidth: 2)
                         .opacity(item == method ? 1 : 0))
                     .contentShape(Rectangle())
@@ -2405,7 +2419,7 @@ struct UI2WorkshopView: View {
                         HStack(spacing: 7) {
                             Text(step.number)
                                 .scaledFont(size: 11, weight: .bold, design: .monospaced, relativeTo: .caption)
-                                .foregroundStyle(Color(hex: 0x2D2520))
+                                .foregroundStyle(DesignTokens.stepNumberInk)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(DesignTokens.duetOrange,
@@ -2523,9 +2537,12 @@ struct UI2WorkshopView: View {
     /// 对比不低于原渐变最亮端。
     private func cardColor(_ step: UI2WorkshopStep) -> Color {
         guard colorScheme == .light else {
+            // 深色 step.colors 已 mono 中灰阶派生
             return step.colors.last ?? DesignTokens.card
         }
-        return DesignTokens.themed(hex: 0xF7F1E8)
+        // 浅暖卡 mono 换近白中性卡 EDEDED
+        return DesignTokens.neutralized(
+            hex: 0xF7F1E8, monoHex: 0xEDEDED)
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
@@ -2599,13 +2616,20 @@ struct UI2WorkshopView: View {
 
     /// 曲目色块（按 id 确定性取色，不冒充封面图）
     private func trackBadge(_ track: CoreTrack) -> some View {
+        // 深棕色块 mono 同明度转中灰，非 mono 原样
         let palette: [Color] = [
-            DesignTokens.themed(hex: 0x4A3226),
-            DesignTokens.themed(hex: 0x54402A),
-            DesignTokens.themed(hex: 0x3E3428),
-            DesignTokens.themed(hex: 0x46362B),
-            DesignTokens.themed(hex: 0x503A2C),
-            DesignTokens.themed(hex: 0x5A3A28),
+            DesignTokens.neutralized(hex: 0x4A3226,
+                                     monoHex: 0x4A4A4A),
+            DesignTokens.neutralized(hex: 0x54402A,
+                                     monoHex: 0x545454),
+            DesignTokens.neutralized(hex: 0x3E3428,
+                                     monoHex: 0x3E3E3E),
+            DesignTokens.neutralized(hex: 0x46362B,
+                                     monoHex: 0x464646),
+            DesignTokens.neutralized(hex: 0x503A2C,
+                                     monoHex: 0x505050),
+            DesignTokens.neutralized(hex: 0x5A3A28,
+                                     monoHex: 0x5A5A5A),
         ]
         let seed = track.id.unicodeScalars
             .reduce(0) { $0 + Int($1.value) }
@@ -2616,7 +2640,8 @@ struct UI2WorkshopView: View {
                     .font(.system(size: 17, weight: .semibold))
                     // 色块恒深棕：图标恒暖白（浅色 onCard
                     // 是深墨，黑音符压深棕仅 1.3:1 黑配黑）
-                    .foregroundStyle(Color(hex: 0xF5F0E9)))
+                    .foregroundStyle(DesignTokens.neutralized(
+                        hex: 0xF5F0E9, monoHex: 0xF2F2F2)))
             .frame(width: 44, height: 44)
     }
 
@@ -2624,8 +2649,12 @@ struct UI2WorkshopView: View {
     /// 已选曲恒在列，其余取前 80（跟随当前播放
     /// 不受限，曲库页选播后再回来跟随即可）。
     private var batchSelectedIDs: Set<String> {
-        Set(batchIDsRaw.split(separator: "\n").map(String.init))
-            .intersection(Set(library.tracks.map(\.id)))
+        // 只验已选 id 是否还在库（track(id:) 走字典
+        // O(1)/个）：旧版每次取用都新建全库 id 集
+        // O(N) 求交，本属性在列表每行/计数多处取用，
+        // N=500、可见 20 行即每帧 40 次全集重建。
+        Set(batchIDsRaw.split(separator: "\n").map(String.init)
+            .filter { library.track(id: $0) != nil })
     }
     private func setBatchSelected(_ ids: Set<String>) {
         batchIDsRaw = library.tracks.map(\.id)
@@ -2633,9 +2662,11 @@ struct UI2WorkshopView: View {
             .joined(separator: "\n")
     }
     private var batchSelectedTracks: [CoreTrack] {
-        library.tracks.filter {
-            batchSelectedIDs.contains($0.id)
-        }
+        // 先落本地集再过滤：旧版闭包内逐元素取
+        // batchSelectedIDs，每首歌重建一遍已选集，
+        // 一次取用 O(N×已选)；本属性 body 内多处取用。
+        let ids = batchSelectedIDs
+        return library.tracks.filter { ids.contains($0.id) }
     }
     private func batchTitle(_ track: CoreTrack) -> String {
         let edited = batchTitleEdits[track.id]?
@@ -2836,7 +2867,13 @@ struct UI2WorkshopView: View {
                 // LazyVStack：80 行只建可见行，
                 // 不再展开选曲整表建行卡顿
                 LazyVStack(alignment: .leading, spacing: 10) {
+                // 已选集整表只算一次：旧版每行取两次
+                // batchSelectedIDs（逐行 split+建集）
+                let batchIDs = batchSelectedIDs
                 ForEach(songListTracks) { track in
+                    // 标题每行只格式化一次（旧版无障碍/
+                    // 标题/副标题各算一遍，共 3 遍/行）
+                    let rowTitle = library.displayTitle(for: track)
                     HStack(spacing: 10) {
                     if showCheckControls {
                     Button {
@@ -2849,7 +2886,7 @@ struct UI2WorkshopView: View {
                         setBatchSelected(ids)
                     } label: {
                         Image(systemName:
-                            batchSelectedIDs.contains(track.id)
+                            batchIDs.contains(track.id)
                             ? "checkmark.square.fill" : "square")
                             .font(.system(size: 22,
                                           weight: .semibold))
@@ -2859,10 +2896,10 @@ struct UI2WorkshopView: View {
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityLabel(
-                        "勾选\(library.displayTitle(for: track))"
+                        "勾选\(rowTitle)"
                         + "用于批量注入或批量结构导出")
                     .accessibilityAddTraits(
-                        batchSelectedIDs.contains(track.id)
+                        batchIDs.contains(track.id)
                         ? .isSelected : [])
                     // 导出中改勾选/选曲会静默取消导出
                     // 或触发方式切换（夜审P1）
@@ -2875,11 +2912,11 @@ struct UI2WorkshopView: View {
                         HStack(spacing: 10) {
                             trackBadge(track)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(library.displayTitle(for: track))
+                                Text(rowTitle)
                                     .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                                     .foregroundStyle(onCard)
                                     .lineLimit(1)
-                                Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
+                                Text(track.subtitle(displayTitle: rowTitle))
                                     .truncationMode(.middle)
                                     .scaledFont(size: 11, relativeTo: .caption)
                                     .foregroundStyle(
@@ -3476,7 +3513,9 @@ struct UI2WorkshopView: View {
             Text(label)
                 .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.8))
-            TextField(placeholder, text: text)
+            TextField(placeholder, text: text,
+                      prompt: Text(placeholder)
+                        .foregroundStyle(onCard(0.75)))
                 .scaledFont(size: 15, relativeTo: .body)
                 .foregroundStyle(onCard)
                 .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)

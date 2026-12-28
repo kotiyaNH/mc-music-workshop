@@ -375,6 +375,13 @@ internal fun McSimulatorModule(
             .let { if (it < 0) sim.blocks.size else it }
         while (playing) {
             withFrameMillis { frameMs ->
+                // 封顶约 30fps（同 iOS 模拟器 1/30 定时器）：
+                // 旧版全刷新率逐帧推进+整模块重组重绘；
+                // dt 按墙钟算、跨过的块在同一帧内补齐，
+                // 20 tick/秒点亮与发声不丢（最迟晚 33ms）。
+                if (lastMs >= 0 && frameMs - lastMs < 33L) {
+                    return@withFrameMillis
+                }
                 if (lastMs >= 0) {
                     // dt 钳制：切后台/卡顿回来不突发补播全部块
                     val dtSec = ((frameMs - lastMs) / 1000f)

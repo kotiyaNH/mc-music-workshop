@@ -277,15 +277,19 @@ fun ShellRoot(
                                 // 桌面图标砖：MochiSurface 换芯，
                                 // 靠色阶与桌面区分、无装饰描边
                                 MochiSurface(
+                                    // alpha=1 时不挂合成层，
+                                    // 桌面图标常驻不白占 GPU
                                     modifier = Modifier
                                         .size(ShellTokens.TouchTarget)
-                                        .graphicsLayer {
-                                            alpha = if (state.minimized) {
-                                                0.55f
+                                        .then(
+                                            if (state.minimized) {
+                                                Modifier.graphicsLayer {
+                                                    alpha = 0.55f
+                                                }
                                             } else {
-                                                1f
-                                            }
-                                        },
+                                                Modifier
+                                            },
+                                        ),
                                     shape = MochiRoundedRectangle(
                                         ShellTokens.CornerSmall,
                                     ),

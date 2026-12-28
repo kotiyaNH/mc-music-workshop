@@ -51,6 +51,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -79,23 +80,55 @@ import ui.feice.mochi.shape.MochiCapsule
  * 铺满含系统栏下，内容层避让系统栏/挖孔安全区。
  */
 internal object DuetTokens {
-    val Orange = Color(0xFFD97757)
+    // mono 时整套换灰阶（线走套装线色 9A9A9A、
+    // 次线/画布/墨走中性派生），非 mono 原值不变；
+    // getter 读 accentID 状态，切换套装即时重组。
+    val Orange: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFFD97757), Win.LineColor,
+        )
     /** 橙作选中/页码指示：浅色用深一档保非文本
      * 3:1（D97757 压浅暖卡仅约 2.68:1）；装饰线
-     * 仍用 Orange。 */
+     * 仍用 Orange。mono 指示走强调色。 */
     val OrangeIndicator: Color
-        get() = if (ci.kz.kotiya.midiplayer.Win.isDark) {
-            Orange
-        } else {
-            Color(0xFFB44A24)
-        }
-    val Gold = Color(0xFFC9A227)
-    val CanvasDark = Color(0xFF1A1613)
-    val CanvasLight = Color(0xFFFAF9F5)
-    val InkDark = Color(0xFFF5F0E9)
-    val InkLight = Color(0xFF2D2520)
-    val InkSecondaryDark = Color(0xFFBEB2A6)
-    val InkSecondaryLight = Color(0xFF6E6258)
+        get() = Ui2AccentStore.monoOr(
+            if (Win.isDark) {
+                Color(0xFFD97757)
+            } else {
+                Color(0xFFB44A24)
+            },
+            Win.Accent,
+        )
+    val Gold: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFFC9A227), Win.AccentSecondary,
+        )
+    val CanvasDark: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFF1A1613),
+            Ui2AccentStore.canvas(dark = true),
+        )
+    val CanvasLight: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFFFAF9F5),
+            Ui2AccentStore.canvas(dark = false),
+        )
+    val InkDark: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFFF5F0E9), Color(0xFFF2F2F2),
+        )
+    val InkLight: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFF2D2520), Color(0xFF1C1C1E),
+        )
+    val InkSecondaryDark: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFFBEB2A6), Color(0xFFC7C7CC),
+        )
+    val InkSecondaryLight: Color
+        get() = Ui2AccentStore.monoOr(
+            Color(0xFF6E6258), Color(0xFF48484A),
+        )
 }
 
 private data class OnboardingPage(val title: String, val body: String)

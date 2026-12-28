@@ -11,7 +11,13 @@ struct CoverPalette: Equatable {
     let cardBottomMeltColor: Color
     let accentColor: Color
 
-    static let fallback = CoverPalette.curated[5]
+    /// idle 无封面兜底：非 mono 烟熏陶土，
+    /// 黑白灰换黑曜石银灰（封面派生环境光
+    /// 属功能色保留，只中性化无来源兜底）
+    static var fallback: CoverPalette {
+        UI2ThemeStore.shared.isMonoAppearance
+            ? curated[11] : curated[5]
+    }
 }
 
 /// 12 套策展色盘（高对比低脏度，禁止随机 HSV）：

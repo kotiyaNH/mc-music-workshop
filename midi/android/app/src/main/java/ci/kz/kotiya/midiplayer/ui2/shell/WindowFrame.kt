@@ -279,7 +279,14 @@ fun Win2Frame(
                 widthDp + (ringDp * 2f).dp,
                 heightDp + (ringDp * 2f).dp,
             )
-            .graphicsLayer {
+            // 全显时变换恒为恒等：不挂 graphicsLayer，
+            // 免每窗常驻一个合成层（多窗叠加白占 GPU）；
+            // 最小化/关闭/还原动画中才挂，结束自动撤。
+            .then(
+                if (hideT <= 0.001f) {
+                    Modifier
+                } else {
+                    Modifier.graphicsLayer {
                 // Mac Genie：以底边中心为锚，横向收窄、纵向压扁、
                 // 轻微后仰，同时飞向 Dock 中心；还原时同一曲线反放。
                 // 关闭则只在原地轻缩淡出，全屏也不会跳尺寸。
@@ -311,7 +318,9 @@ fun Win2Frame(
                     translationY = 8f * hideT * density.density
                     alpha = visibilityProgress
                 }
-            },
+                    }
+                },
+            ),
     ) {
         Box(
             Modifier

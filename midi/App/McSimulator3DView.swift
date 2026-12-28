@@ -826,7 +826,7 @@ private struct McSimulator3DContent: View {
                 .overlay(Capsule().stroke(pal.glassHighlight,
                                           lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
     }
 
     /// 选中信息：命令方块显示链序/tick/坐标/方块名/命令

@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
 import ci.kz.kotiya.midiplayer.core2.CoreCoverKind
@@ -341,11 +342,15 @@ private fun PresetThumb(presetId: String, modifier: Modifier) {
         ) {
             Text(
                 "${index + 1}",
-                color = if (Win.isDark) {
-                    Color(0xFFF5F0E9)
-                } else {
-                    Color(0xFF2D2520)
-                },
+                // 封面占位色保留，编号字 mono 换中性墨
+                color = Ui2AccentStore.monoOr(
+                    if (Win.isDark) {
+                        Color(0xFFF5F0E9)
+                    } else {
+                        Color(0xFF2D2520)
+                    },
+                    Win.TextMain,
+                ),
                 fontSize = 16.sp, fontWeight = FontWeight.Bold,
             )
         }

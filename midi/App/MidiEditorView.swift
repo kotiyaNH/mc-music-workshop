@@ -1659,7 +1659,7 @@ struct MidiEditorView: View {
                 .foregroundStyle(pal.secondary)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SubtlePressButtonStyle())
             .accessibilityLabel(showExportDetail
                 ? "收起导出说明" : "展开导出说明")
             if showExportDetail {
@@ -1810,7 +1810,7 @@ struct MidiEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
     }
 
     // MARK: 卷帘（吃满剩余空间）
@@ -1926,7 +1926,7 @@ struct MidiEditorView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SubtlePressButtonStyle())
             .accessibilityLabel(inspectorExpanded
                 ? "收起音符检查器" : "展开音符检查器")
             if inspectorExpanded {
@@ -2109,7 +2109,7 @@ struct MidiEditorView: View {
             .foregroundStyle(pal.secondary)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
         .accessibilityLabel(showNoteList
             ? "收起音符列表" : "展开音符列表")
     }
@@ -2215,7 +2215,7 @@ struct MidiEditorView: View {
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
         .accessibilityLabel(
             "音符 \(MidiPitchNames.name(note.pitch))，通道 \(note.channel + 1)，\(barBeat(document, note.startTick))，时值 \(duration(document, note.durationTicks))，力度 \(note.velocity)")
     }

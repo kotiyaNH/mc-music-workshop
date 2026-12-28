@@ -810,6 +810,12 @@ struct CoverArtCanvas: View {
                 startPoint: UnitPoint(x: 0.5, y: 0.62),
                 endPoint: .bottom)
         }
+        // 静态封面整幅栅格缓存：MeshGradient+模糊
+        // 光晕 Canvas+模板 Canvas+900 颗粒逐帧重绘
+        // 是大卡滚动/翻转时的发热源；内容只随签名/
+        // 模板/尺寸变，drawingGroup 后变换只合成
+        // 已栅格层（ImageRenderer 渲染缓存图同受益）。
+        .drawingGroup()
     }
 
     /// 双光晕：强调色大晕溢出右上、网格亮色晕沉左下，

@@ -257,7 +257,11 @@ struct UI2SettingsSheet: View {
             // 诊断入口先展开日志再滚，落点即日志区。
             guard let scrollID = anchor.scrollID else { return }
             if anchor == .diagnostics, !showLogs {
-                showLogs = true
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: reduceMotion,
+                    UI2Motion.popCurve)) {
+                    showLogs = true
+                }
                 AppLog.action("查看诊断日志")
                 logTick += 1
             }
@@ -800,8 +804,18 @@ struct UI2SettingsSheet: View {
                 }
                 Slider(value: Binding(
                     get: { desktop.config.blurPercent },
-                    set: { desktop.setBlurPercent($0) }),
-                       in: 0...100, step: 1)
+                    set: {
+                        desktop.setBlurPercent(
+                            $0, persist: false)
+                    }),
+                       in: 0...100, step: 1,
+                       onEditingChanged: { editing in
+                           if !editing {
+                               desktop.setBlurPercent(
+                                   desktop.config
+                                       .blurPercent)
+                           }
+                       })
                     .tint(DesignTokens.accent)
                     .accessibilityLabel("窗口模糊")
                 Text("0% 关闭，默认 25%")
@@ -1644,7 +1658,13 @@ struct UI2SettingsSheet: View {
                 .foregroundStyle(DesignTokens.inkSecondary)
             HStack(spacing: 16) {
                 Button {
-                    showLogs.toggle()
+                    // 日志区展开/收起走统一曲线：旧版
+                    // 整块硬插入顶走下方分组。
+                    withAnimation(UI2Motion.resolve(
+                        reduceMotion: reduceMotion,
+                        UI2Motion.popCurve)) {
+                        showLogs.toggle()
+                    }
                     if showLogs {
                         AppLog.action("查看诊断日志")
                         logTick += 1

@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.DesktopStore
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -112,19 +113,30 @@ internal object Ui2 {
     val SmallRadius = MochiRoundedRectangle(ShellTokens.CornerSmall)
     val Capsule = MochiCapsule
 
-    /** 卡片实色填充：深色中性深灰、浅色近白，均 ≥92% 不透明。 */
+    /** 卡片实色填充：均 ≥92% 不透明。非 mono 深暖黑/
+     *  浅奶油，mono 深 1E1E1E/浅白、柔卡深 2A2A2A/
+     *  浅 EDEDED（Ui2AccentStore 中性派生单源）。 */
     val CardFill: Color
-        get() = if (Win.isDark) {
-            Color(0xFF2B231D).copy(alpha = 0.94f)
-        } else {
-            Color(0xFFFFFCF7).copy(alpha = 0.94f)
-        }
+        get() = Ui2AccentStore.monoOr(
+            if (Win.isDark) {
+                Color(0xFF2B231D).copy(alpha = 0.94f)
+            } else {
+                Color(0xFFFFFCF7).copy(alpha = 0.94f)
+            },
+            Ui2AccentStore.monoCard(Win.isDark)
+                .copy(alpha = 0.94f),
+        )
     val CardFillSoft: Color
-        get() = if (Win.isDark) {
-            Color(0xFF33291F).copy(alpha = 0.92f)
-        } else {
-            Color(0xFFF3EDE3).copy(alpha = 0.94f)
-        }
+        get() = Ui2AccentStore.monoOr(
+            if (Win.isDark) {
+                Color(0xFF33291F).copy(alpha = 0.92f)
+            } else {
+                Color(0xFFF3EDE3).copy(alpha = 0.94f)
+            },
+            Ui2AccentStore.monoCardSoft(Win.isDark).copy(
+                alpha = if (Win.isDark) 0.92f else 0.94f,
+            ),
+        )
     /** 彩色步骤卡的压暗罩：保证白字对比 ≥4.5:1。 */
     val Scrim: Color get() = Color.Black.copy(alpha = 0.62f) // 0.28 时亮封面白字 2.7-3.5:1，0.62 保 AA
     val Highlight: Color
@@ -375,7 +387,11 @@ internal fun Ui2SwitchRow(
                     } else {
                         Win.TextDim.copy(alpha = 0.55f)
                     },
-                    thumb = Color.White,
+                    // mono 深强调 E8E8E8 上白拇指糊，
+                    // 换配字色（深黑/浅白）；非 mono 白
+                    thumb = Ui2AccentStore.monoOr(
+                        Color.White, Win.OnAccent,
+                    ),
                     thumbShadow = Color.Black.copy(alpha = 0.25f),
                 ),
             )
@@ -407,7 +423,10 @@ internal fun Ui2Slider(
     onValueChangeFinished: (() -> Unit)? = null,
     activeTrack: Color = Win.Accent,
     inactiveTrack: Color = Win.TextDim.copy(alpha = 0.45f),
-    thumbColor: Color = Color.White,
+    // mono 拇指同开关：强调底上用配字色保可辨
+    thumbColor: Color = Ui2AccentStore.monoOr(
+        Color.White, Win.OnAccent,
+    ),
     trackHeight: Dp = 6.dp,
     height: Dp = 44.dp,
 ) {

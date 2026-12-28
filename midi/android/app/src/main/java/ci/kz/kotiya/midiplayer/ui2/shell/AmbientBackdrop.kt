@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
 import ci.kz.kotiya.midiplayer.DesktopStore
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 
@@ -66,7 +67,9 @@ fun AmbientBackdrop(
     // 动画总闸真控制极光过渡：优雅动画关或系统
     // 减动效 = 切歌主色直接切换
     val glow by animateColorAsState(
-        targetValue = glowColor,
+        // mono 画布中性：封面环境光去色保明度（封面
+        // 本体保留彩色），非 mono 原样
+        targetValue = Ui2AccentStore.monoGrayscale(glowColor),
         animationSpec = if (
             motionEnabled &&
             !ci.kz.kotiya.midiplayer.rememberReduceMotion()
@@ -92,6 +95,7 @@ fun AmbientBackdrop(
     // 底布内容变化递增版本（不在 draw 内写状态）
     LaunchedEffect(
         glow, wallpaperState, wallpaperBitmap, Win.isDark,
+        Ui2AccentStore.accentID,
     ) {
         ambient.version += 1
     }
@@ -114,6 +118,7 @@ fun AmbientBackdrop(
                 wallpaperState.hasImage, wallpaperState.dimPercent,
                 System.identityHashCode(wallpaperBitmap),
                 Win.isDark, size.width, size.height,
+                Ui2AccentStore.accentID,
             )
             if (recordCache.key != recordKey) {
                 recordCache.key = recordKey
@@ -161,7 +166,13 @@ fun AmbientBackdrop(
                         if (Win.isDark) {
                             Color.Black.copy(alpha = 0.78f)
                         } else {
-                            Color(0xFFFAF9F5).copy(alpha = 0.85f)
+                            // mono 浅罩走中性画布 F7F7F7
+                            Ui2AccentStore.monoOr(
+                                Color(0xFFFAF9F5),
+                                Ui2AccentStore.canvas(
+                                    dark = false,
+                                ),
+                            ).copy(alpha = 0.85f)
                         },
                     )
                 }

@@ -703,7 +703,7 @@ struct CoverPickerView: View {
                                     DesignTokens.inkSecondary)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SubtlePressButtonStyle())
                     .accessibilityLabel("预制封面 \(preset.name)")
                 }
             }

@@ -59,28 +59,31 @@ enum DesignTokens {
     static var inkTertiary: Color {
         UI2ThemeStore.shared.isMonoAppearance
             ? adaptive(dark: UIColor(rgb: 0xAEAEB2),
-                       light: UIColor(rgb: 0x636366))
-            : adaptive(dark: UIColor(rgb: 0xAEA08F),
-                       light: UIColor(rgb: 0x6E6053))
+                       light: UIColor(rgb: 0x5A5A5D))
+            : adaptive(dark: UIColor(rgb: 0xBBAFA1),
+                       light: UIColor(rgb: 0x65584C))
     }
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
     static var danger: Color {
         // 状态色恒保留彩色，黑白灰也不灰化
-        adaptive(dark: UIColor(rgb: 0xFF8A80),
-                 light: UIColor(rgb: 0xC62F35))
+        adaptive(dark: UIColor(rgb: 0xFF9289),
+                 light: UIColor(rgb: 0xB22A30))
     }
     /// 成功状态字：旧写死 0x1F8A4C 浅底 3.94:1。
     static var success: Color {
-        adaptive(dark: UIColor(rgb: 0x4CC38A),
-                 light: UIColor(rgb: 0x177A44))
+        adaptive(dark: UIColor(rgb: 0x51C58E),
+                 light: UIColor(rgb: 0x146B3C))
     }
     /// 卡片面（27.8.30 抬一档分层）：深暖白 9% /
     /// 浅 #EFE6D8（对画布 1.16:1，旧 1.11:1
     /// 卡边几乎看不见、与描边一起糊）。
     static var card: Color {
+        // 黑白灰深色纯白同 alpha，不带暖白
         adaptive(
-            dark: UIColor(rgb: 0xF5F0E9)
+            dark: (UI2ThemeStore.shared.isMonoAppearance
+                   ? UIColor.white
+                   : UIColor(rgb: 0xF5F0E9))
                 .withAlphaComponent(0.09),
             light: UIColor(
                 rgb: UI2ThemeStore.shared.suiteCardLight))
@@ -89,7 +92,9 @@ enum DesignTokens {
     /// （对画布 1.27:1），与 card 拉开一档。
     static var cardStrong: Color {
         adaptive(
-            dark: UIColor(rgb: 0xF5F0E9)
+            dark: (UI2ThemeStore.shared.isMonoAppearance
+                   ? UIColor.white
+                   : UIColor(rgb: 0xF5F0E9))
                 .withAlphaComponent(0.15),
             light: UIColor(
                 rgb: UI2ThemeStore.shared.suiteCardStrongLight))
@@ -120,15 +125,29 @@ enum DesignTokens {
     /// 深暖白 24% / 浅暖墨 18%（对画布约
     /// 2.1/1.5:1）；旧白18%/黑12% 浅色卡边
     /// 近乎消失、深色冷白与暖底打架。
-    static let glassStroke = adaptive(
-        dark: UIColor(rgb: 0xF5F0E9)
-            .withAlphaComponent(0.24),
-        light: UIColor(rgb: 0x2D2520)
-            .withAlphaComponent(0.18))
+    /// 黑白灰（风格/套装）纯白/纯黑同 alpha，
+    /// 非 mono 暖白/暖墨原样。
+    static var glassStroke: Color {
+        UI2ThemeStore.shared.isMonoAppearance
+            ? adaptive(
+                dark: UIColor.white
+                    .withAlphaComponent(0.24),
+                light: UIColor.black
+                    .withAlphaComponent(0.18))
+            : adaptive(
+                dark: UIColor(rgb: 0xF5F0E9)
+                    .withAlphaComponent(0.24),
+                light: UIColor(rgb: 0x2D2520)
+                    .withAlphaComponent(0.18))
+    }
     static let glassStrokeWidth: CGFloat = 0.5
     /// 主操作实心键：深白底黑字 / 浅黑底白字（反转）
-    static let primaryFill = adaptive(dark: .white,
-                                      light: UIColor(rgb: 0x2D2520))
+    static var primaryFill: Color {
+        adaptive(dark: .white,
+                 light: UIColor(rgb: UI2ThemeStore.shared
+                     .isMonoAppearance
+                     ? 0x1C1C1E : 0x2D2520))
+    }
     static let primaryInk = adaptive(dark: .black,
                                      light: .white)
     /// 环境光遮罩：深黑 35%（底已纯黑、光晕已降强，
@@ -168,8 +187,12 @@ enum DesignTokens {
     /// （对比 21:1），深浅同黑；旧灰 #66666B
     /// 真机嫌灰。黑块靠 0.5 高光描边在黑底
     /// 分界。与 primaryFill 分开，顶底同源。
-    static let barSelectedFill = adaptive(
-        dark: .black, light: UIColor(rgb: 0x2D2520))
+    static var barSelectedFill: Color {
+        adaptive(dark: .black,
+                 light: UIColor(rgb: UI2ThemeStore.shared
+                     .isMonoAppearance
+                     ? 0x1C1C1E : 0x2D2520))
+    }
     static let barSelectedInk = adaptive(
         dark: .white, light: .white)
     /// Duet 风格 token（27.8.28 开屏引导，全面运用）：
@@ -423,7 +446,7 @@ struct MonetSuite: Identifiable, Hashable {
               lineHex: 0x8B84D6),
         .init(id: "rose", name: "雾粉",
               accentDarkHex: 0xE8A9C9,
-              accentLightHex: 0xA83E72,
+              accentLightHex: 0x9E3A6B,
               secondaryDarkHex: 0xF0B48C,
               secondaryLightHex: 0x8A4828,
               canvasDarkHex: 0x1D1618,
@@ -434,7 +457,7 @@ struct MonetSuite: Identifiable, Hashable {
               lineHex: 0xD98AB0),
         .init(id: "willow", name: "鼠尾草绿",
               accentDarkHex: 0xA8C686,
-              accentLightHex: 0x466E2D,
+              accentLightHex: 0x456D2D,
               secondaryDarkHex: 0xD8C98A,
               secondaryLightHex: 0x6E5C26,
               canvasDarkHex: 0x161A15,
@@ -717,6 +740,44 @@ extension DesignTokens {
         UI2ThemeStore.shared.accentColor
     }
     static var isMono: Bool { UI2ThemeStore.shared.isMono }
+    /// 黑白灰外观（单色风格或黑白灰套装）：
+    /// 中性化判定唯一口径，写死暖色一律经此派生。
+    static var isMonoAppearance: Bool {
+        UI2ThemeStore.shared.isMonoAppearance
+    }
+    /// 写死暖中性色派生：mono 换中性值，
+    /// 非 mono 原值逐字不变（功能彩色不走此口）。
+    static func neutralized(_ normal: Color,
+                            mono: Color) -> Color {
+        isMonoAppearance ? mono : normal
+    }
+    static func neutralized(hex: UInt32,
+                            monoHex: UInt32) -> Color {
+        Color(hex: isMonoAppearance ? monoHex : hex)
+    }
+    /// 开关/滑杆关态轨（暖灰 8A7A68 / mono 中灰）
+    static var controlOffTrack: Color {
+        neutralized(hex: 0x8A7A68, monoHex: 0x8A8A8A)
+    }
+    /// 白圆钮描边（暖墨 / mono 近黑，alpha 调用方叠）
+    static var knobStroke: Color {
+        neutralized(hex: 0x2D2520, monoHex: 0x1C1C1E)
+    }
+    /// 开屏游荡细金线（mono 次级墨灰阶）
+    static var duetGoldLine: Color {
+        neutralized(Color(hex: 0xC9A227), mono: inkSecondary)
+    }
+    /// 方式彩虹卡选中环（卡面功能色保留，
+    /// 环 mono 走中性强调，非 mono 陶土橙原样）
+    static var methodSelectionRing: Color {
+        neutralized(Color(hex: 0xD97757), mono: accent)
+    }
+    /// 工坊编号字（底 duetOrange：mono 底为墨色，
+    /// 字须 primaryInk 反转，旧暖墨压浅 mono 黑底
+    /// 黑配黑；非 mono 暖墨原样）
+    static var stepNumberInk: Color {
+        neutralized(Color(hex: 0x2D2520), mono: primaryInk)
+    }
     /// 次强调色（套装配套色，自定义/单色见 store 注）
     static var accentSecondary: Color {
         UI2ThemeStore.shared.secondaryColor

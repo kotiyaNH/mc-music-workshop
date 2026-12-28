@@ -1829,7 +1829,9 @@ struct WCMcFolderSection: View {
                     set: {
                         store.songDisplayName = $0
                         store.markSongDisplayNameEdited()
-                    }))
+                    }),
+                          prompt: Text("填写存档曲名（活动栏显示）")
+                              .foregroundStyle(onCard(0.75)))
                     .scaledFont(size: 14, relativeTo: .body)
                     .foregroundStyle(onCard)
                     .autocorrectionDisabled()
@@ -1859,7 +1861,9 @@ struct WCMcFolderSection: View {
                     set: {
                         store.outputName = $0
                         store.markOutputNameEdited()
-                    }))
+                    }),
+                          prompt: Text("输出名称")
+                              .foregroundStyle(onCard(0.75)))
                     .scaledFont(size: 14, relativeTo: .body)
                     .foregroundStyle(onCard)
                     .padding(.horizontal, 12)

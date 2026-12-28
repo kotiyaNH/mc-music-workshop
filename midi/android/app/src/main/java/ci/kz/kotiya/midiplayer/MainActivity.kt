@@ -15,6 +15,12 @@ import androidx.activity.compose.setContent
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -1676,7 +1682,23 @@ private fun McApp(
 
     // 开屏引导全屏层：首次自动一遍 / 设置手动重播。
     // 完成即落盘标记，二次启动断言不显示。
-    if (showOnboarding) {
+    // 进出淡入淡出（旧版整屏硬切盖住/露出主界面）；
+    // 动画总闸关时瞬时，退出动画可打断重开。
+    val onboardingMotion =
+        ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
+    AnimatedVisibility(
+        visible = showOnboarding,
+        enter = if (onboardingMotion) {
+            fadeIn(tween(280))
+        } else {
+            EnterTransition.None
+        },
+        exit = if (onboardingMotion) {
+            fadeOut(tween(220))
+        } else {
+            ExitTransition.None
+        },
+    ) {
         Ui2Onboarding(onFinish = {
             onboardingPrefs.edit()
                 .putBoolean("duet_onboarding_seen_v1", true)

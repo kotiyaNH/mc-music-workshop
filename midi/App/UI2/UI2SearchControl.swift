@@ -309,8 +309,14 @@ struct UI2SearchSoundView: View {
     /// 多选开关圆钮（仅搜索段渲染）。
     private var multiSelectCircle: some View {
         Button {
-            selecting.toggle()
-            if !selecting { selectedIDs = [] }
+            // 进/出多选：勾选圈与批量栏同曲线
+            // 展开收起，不再整列硬切位移。
+            withAnimation(UI2Motion.resolve(
+                reduceMotion: searchReduceMotion,
+                UI2Motion.popCurve)) {
+                selecting.toggle()
+                if !selecting { selectedIDs = [] }
+            }
         } label: {
             FloatingTopCircleLabel(
                 systemImage: selecting
@@ -334,7 +340,11 @@ struct UI2SearchSoundView: View {
             }
             Divider()
             Button {
-                sortAscending.toggle()
+                withAnimation(UI2Motion.resolve(
+                    reduceMotion: searchReduceMotion,
+                    UI2Motion.pageCurve)) {
+                    sortAscending.toggle()
+                }
             } label: {
                 Label(sortAscending ? "升序" : "降序",
                       systemImage: sortAscending

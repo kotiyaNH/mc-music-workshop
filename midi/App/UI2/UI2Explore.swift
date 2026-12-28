@@ -998,7 +998,7 @@ extension UI2ExploreView {
                    maxHeight: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
     }
 
     /// 卡顶渐变融进画布：隐藏 chrome 后卡顶上移，
@@ -1511,7 +1511,7 @@ extension UI2ExploreView {
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SubtlePressButtonStyle())
         if expandedTrackID == track.id {
             trackManagePanel(track)
         }
@@ -1562,7 +1562,10 @@ extension UI2ExploreView {
                         TrackCommandStore.set(
                             value, for: track.id)
                     }
-                }))
+                }),
+                      prompt: Text("自定义指令名")
+                          .foregroundStyle(
+                              DesignTokens.inkSecondary))
             .textFieldStyle(.roundedBorder)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)

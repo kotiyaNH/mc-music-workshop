@@ -331,6 +331,8 @@ final class WCWorkshopSession: ObservableObject {
     }
 
     func setVolume(_ volume: Double, channel: Int) {
+        // NaN 会被钳成 0 静音并触发整轮估算重算
+        guard volume.isFinite else { return }
         channelVolumes[channel] = min(max(volume, 0), 1)
     }
 
@@ -429,12 +431,17 @@ final class WCWorkshopSession: ObservableObject {
 
     /// 语法不匹配警告拦截：第一次点返回 true 并展示警告，
     /// 同 kind+同设置再点返回 false 放行。自动档永不拦。
-    func interceptSyntaxWarning(kind: WCExportKind) -> Bool {
+    func interceptSyntaxWarning(
+        kind: WCExportKind, context: String? = nil
+    ) -> Bool {
         guard let warning = commandStyle.mismatchWarning(
             suggested: kind.suggestedSyntax,
             targetLabel: kind.label) else { return false }
+        // 批量须带批次身份：旧版只认单选曲 id，
+        // 单首确认过的警告会带到另一批批量上，
+        // 换了勾选也不再提醒语法不匹配。
         let parts = [kind.rawValue, commandStyle.rawValue,
-                     song?.id ?? "-"]
+                     context ?? song?.id ?? "-"]
         let key = parts.joined(separator: "|")
         guard confirmedWarningKey != key else { return false }
         confirmedWarningKey = key
@@ -591,7 +598,9 @@ final class WCWorkshopSession: ObservableObject {
             }
         }
         if interceptSyntaxWarning(
-            kind: .batchInjectFunctionSave) { return }
+            kind: .batchInjectFunctionSave,
+            context: items.map(\.song.id)
+                .joined(separator: ",")) { return }
         let ext = outputExtension.lowercased() == "mcworld"
             ? "mcworld" : "zip"
         let base = WCEngine.sanitizeFileBase(
@@ -637,7 +646,10 @@ final class WCWorkshopSession: ObservableObject {
             setStatus("批量结构至少勾选 2 首歌", .warning)
             return
         }
-        if interceptSyntaxWarning(kind: .structure) { return }
+        if interceptSyntaxWarning(
+            kind: .structure,
+            context: "batch:" + items.map(\.song.id)
+                .joined(separator: ",")) { return }
         let fingerprint = WCOptions.batchReceiptFingerprint(
             kind: .structure,
             entries: items.map {

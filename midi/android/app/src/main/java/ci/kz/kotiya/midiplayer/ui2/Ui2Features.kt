@@ -180,7 +180,10 @@ internal fun Ui2FeaturesEntryButton(
                 // clip+background+border）；Dialog 容器与
                 // 94%×92% 尺寸口径不变。
                 MochiSurface(
+                    // 面板入场：淡入+上浮微缩放（旧版
+                    // Dialog 内容整块硬弹）；总闸关瞬时。
                     modifier = Modifier
+                        .ui2Enter(0)
                         .width(minOf(maxWidth * 0.94f, 1240.dp))
                         .height(maxHeight * 0.92f),
                     shape = Ui2CardShape,

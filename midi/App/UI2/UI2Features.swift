@@ -900,15 +900,25 @@ struct UI2FeaturesView: View {
                 VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     featureChip("添加曲目", addingToID == playlist.id) {
-                        addingToID = addingToID == playlist.id
-                            ? nil : playlist.id
+                        // 添加/重命名区与歌单展开同曲线，
+                        // 不再在已展开卡内硬插入顶走曲目列。
+                        withAnimation(UI2Motion.resolve(
+                            reduceMotion: reduceMotion,
+                            .snappy(duration: 0.32))) {
+                            addingToID = addingToID == playlist.id
+                                ? nil : playlist.id
+                        }
                     }
                     featureChip("重命名", renamingID == playlist.id) {
-                        if renamingID == playlist.id {
-                            renamingID = nil
-                        } else {
-                            renamingID = playlist.id
-                            renameText = playlist.name
+                        withAnimation(UI2Motion.resolve(
+                            reduceMotion: reduceMotion,
+                            .snappy(duration: 0.32))) {
+                            if renamingID == playlist.id {
+                                renamingID = nil
+                            } else {
+                                renamingID = playlist.id
+                                renameText = playlist.name
+                            }
                         }
                     }
                     featureChip("删除歌单", false, danger: true) {
@@ -1198,7 +1208,10 @@ struct UI2FeaturesView: View {
 
     private func featureField(_ text: Binding<String>,
                               hint: String) -> some View {
-        TextField(hint, text: text)
+        TextField(hint, text: text,
+                  prompt: Text(hint)
+                      .foregroundStyle(
+                          DesignTokens.inkSecondary))
             .scaledFont(size: 14, relativeTo: .body)
             .foregroundStyle(DesignTokens.ink)
             .autocorrectionDisabled()
@@ -2873,7 +2886,11 @@ struct UI2LinkImportView: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
                 HStack(spacing: 8) {
                     TextField("https://…/song.mid",
-                              text: $urlText)
+                              text: $urlText,
+                              prompt: Text("https://…/song.mid")
+                                  .foregroundStyle(
+                                      DesignTokens
+                                          .inkSecondary))
                         .scaledFont(size: 14, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                         .keyboardType(.URL)

@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.RepeatMode
 import ci.kz.kotiya.midiplayer.SoundFontEntry
 import ci.kz.kotiya.midiplayer.SoundMode
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.core2.CoreCoverArt
 import ci.kz.kotiya.midiplayer.core2.CoreCoverEngine
@@ -556,10 +557,17 @@ private fun TrackRow(
         )
     }
     val fill = when {
-        // 当前曲：浅暖实卡（深一档 F3EDE3 系）/ 深色暖黑，
-        // 不再蓝灰底
-        isCurrent && Win.isDark -> Color(0xFF33291F).copy(alpha = 0.96f)
-        isCurrent -> Color(0xFFEDE2D3).copy(alpha = 0.96f)
+        // 当前曲：强一档实卡（非 mono 浅暖/深暖黑，
+        // mono 强灰 333333/E0E0E0），不再蓝灰底
+        isCurrent -> Ui2AccentStore.monoOr(
+            if (Win.isDark) {
+                Color(0xFF33291F).copy(alpha = 0.96f)
+            } else {
+                Color(0xFFEDE2D3).copy(alpha = 0.96f)
+            },
+            Ui2AccentStore.monoCardStrong(Win.isDark)
+                .copy(alpha = 0.96f),
+        )
         else -> Ui2.CardFill
     }
     // 曲目行整卡：MochiSurface 按压高光+焦点环（原 Ui2Card
@@ -1542,11 +1550,18 @@ private fun SoundFontList(
             Ui2Card(
                 Modifier.fillMaxWidth(),
                 fill = if (inUse) {
-                    if (Win.isDark) {
-                        Color(0xFF33291F).copy(alpha = 0.96f)
-                    } else {
-                        Color(0xFFEDE2D3).copy(alpha = 0.96f)
-                    }
+                    Ui2AccentStore.monoOr(
+                        if (Win.isDark) {
+                            Color(0xFF33291F)
+                                .copy(alpha = 0.96f)
+                        } else {
+                            Color(0xFFEDE2D3)
+                                .copy(alpha = 0.96f)
+                        },
+                        Ui2AccentStore
+                            .monoCardStrong(Win.isDark)
+                            .copy(alpha = 0.96f),
+                    )
                 } else {
                     Ui2.CardFill
                 },

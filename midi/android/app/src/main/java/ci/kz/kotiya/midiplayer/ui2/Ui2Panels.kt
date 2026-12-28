@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.GmNames
 import ci.kz.kotiya.midiplayer.ParsedMidi
 import ci.kz.kotiya.midiplayer.ScoreRenderer
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.core2.CoreChannelInfo
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
@@ -190,9 +191,19 @@ private fun rememberUi2PositionState(playing: Boolean): State<Double> {
     }
     LaunchedEffect(playing) {
         framePos.doubleValue = CorePlayer.positionNow()
+        // 封顶约 30fps：旧版全刷新率（90/120Hz）逐帧
+        // 写位置、整幅 DAW Canvas（轨道+音符块）逐帧
+        // 重绘，播放即持续发热；播放头 30fps 足够顺
+        // （iOS 位置发布 15Hz、电平 15fps 同口径降帧）。
+        var lastNs = 0L
         while (playing) {
-            withFrameNanos { }
-            framePos.doubleValue = CorePlayer.positionNow()
+            withFrameNanos { frameNs ->
+                if (frameNs - lastNs >= 33_000_000L) {
+                    lastNs = frameNs
+                    framePos.doubleValue =
+                        CorePlayer.positionNow()
+                }
+            }
         }
     }
     val pausedPos = rememberUpdatedState(flowPos)
@@ -1887,11 +1898,15 @@ internal fun Ui2ScorePanel(
         MochiSurface(
             modifier = mod,
             shape = Ui2CardShape,
-            color = if (Win.isDark) {
-                Color(0xFF241D18).copy(alpha = 0.96f)
-            } else {
-                Color(0xFFFFFCF7).copy(alpha = 0.96f)
-            },
+            color = Ui2AccentStore.monoOr(
+                if (Win.isDark) {
+                    Color(0xFF241D18).copy(alpha = 0.96f)
+                } else {
+                    Color(0xFFFFFCF7).copy(alpha = 0.96f)
+                },
+                Ui2AccentStore.monoCard(Win.isDark)
+                    .copy(alpha = 0.96f),
+            ),
             contentColor = Win.TextMain,
         ) {
         Box(

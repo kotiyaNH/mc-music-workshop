@@ -1226,6 +1226,11 @@ final class CorePlayer: ObservableObject {
     }
 
     func seek(to time: Double) {
+        // 非有限落点直接拒（同安卓 seekTo）：Swift
+        // max(0, NaN)=NaN、min(NaN, 时长)=时长，
+        // 不挡会把 NaN 记成断点或直接跳到曲尾；
+        // 远程命令/拖动除法都可能送进来。
+        guard time.isFinite else { return }
         if isPreparing {
             // 加载中 seek 先记落点，解析完成按此起播。
             pendingStartPosition = max(0, time)
@@ -1382,6 +1387,9 @@ final class CorePlayer: ObservableObject {
     // MARK: 参数
 
     func setRate(_ value: Float) {
+        // 同 seek：NaN 经 min/max 钳制仍是 NaN，
+        // rate 一旦 NaN 位置锚点全毒化（安卓已挡）。
+        guard value.isFinite else { return }
         let clamped = min(1.5, max(0.5, value))
         guard clamped != rate else { return }
         // 变速前先按旧速率锚定当前位置：rate 的 didSet 里
@@ -1516,7 +1524,9 @@ final class CorePlayer: ObservableObject {
     }
 
     func setChannelPan(_ channel: Int, _ value: Float) {
-        guard (0...15).contains(channel) else { return }
+        // 同音量/安卓：NaN 声像经钳制仍 NaN 并落盘
+        guard (0...15).contains(channel), value.isFinite
+        else { return }
         let clamped = min(1, max(-1, value))
         guard channelPans[channel] != clamped else { return }
         channelPans[channel] = clamped
@@ -1662,7 +1672,10 @@ final class CorePlayer: ObservableObject {
     /// 40Hz tick 调度每帧取用，旧版每帧新建 Set+扫通道；
     /// 只在 muted/solo/parsed 变化时重算。
     private var cachedEffectiveMuted: Set<Int> = []
-    private var effectiveMuted: Set<Int> { cachedEffectiveMuted }
+    /// UI 电平/调音台共用同一缓存集（coreEffectiveMuted
+    /// 转发此处）：旧版 UI 侧每帧重建 Set，Master 电平
+    /// 循环内逐通道重建，30fps×16 通道=480 次/秒分配。
+    var effectiveMuted: Set<Int> { cachedEffectiveMuted }
     private func refreshEffectiveMuted() {
         var muted = mutedChannels
         if !soloChannels.isEmpty, let parsed {

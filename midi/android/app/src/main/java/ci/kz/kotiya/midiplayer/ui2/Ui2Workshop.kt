@@ -87,6 +87,7 @@ import ci.kz.kotiya.midiplayer.ParsedMidi
 import ci.kz.kotiya.midiplayer.McSimulator3DModule
 import ci.kz.kotiya.midiplayer.McSimulatorModule
 import ci.kz.kotiya.midiplayer.Song
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.WorkshopPrefs
@@ -416,7 +417,10 @@ private enum class Ui2PipelineMethod(
  * 语义色（方块/音色/导出格式色带/回执纸）不走这里。
  */
 private val WsInk: Color
-    get() = if (Win.isDark) Color.White else Color(0xFF2D2520)
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) Color.White else Color(0xFF2D2520),
+        Win.TextMain,
+    )
 
 // AA 地板（同 iOS onCard）：alpha≥0.5 是文字/图标
 // 意图，浅卡 0.65 小字压卡面仅 4.5:1、压内层底
@@ -431,17 +435,27 @@ private fun wsInk(alpha: Float): Color =
 
 /** 卡内未选内层底：深色黑罩、浅色深一档浅暖实色。 */
 private val WsInnerFill: Color
-    get() = if (Win.isDark) {
-        Color.Black.copy(alpha = 0.35f)
-    } else {
-        Color(0xFFE9DFD0)
-    }
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) {
+            Color.Black.copy(alpha = 0.35f)
+        } else {
+            Color(0xFFE9DFD0)
+        },
+        if (Win.isDark) {
+            Color.Black.copy(alpha = 0.35f)
+        } else {
+            Ui2AccentStore.monoCardStrong(dark = false)
+        },
+    )
 
 /** 卡内选中底/字：双态黑底白字，与全站选中一致
  * （深色旧白底黑字与全站反着）。黑底压深卡与未选
  * 内层底差小，选中面另带橙环/勾补差。 */
 private val WsSelectedFill: Color
-    get() = if (Win.isDark) Color.Black else Color(0xFF2D2520)
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) Color.Black else Color(0xFF2D2520),
+        if (Win.isDark) Color.Black else Color(0xFF1C1C1E),
+    )
 private val WsOnSelected: Color
     get() = Color.White
 
@@ -451,11 +465,20 @@ private val WsOnSelected: Color
  * 0.20 对未选仅约 1.1:1，改深橙 B44A24 0.55
  * （对未选约 1.9:1，深字约 5.9:1）。 */
 private val WsPickSelectedFill: Color
-    get() = if (Win.isDark) {
-        Color.White.copy(alpha = 0.30f)
-    } else {
-        Color(0xFFB44A24).copy(alpha = 0.55f)
-    }
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) {
+            Color.White.copy(alpha = 0.30f)
+        } else {
+            Color(0xFFB44A24).copy(alpha = 0.55f)
+        },
+        // mono 浅选中灰罩：压内层 E0E0E0 后对未选
+        // 约 1.9:1、深字约 7:1（同橙罩档差）
+        if (Win.isDark) {
+            Color.White.copy(alpha = 0.30f)
+        } else {
+            Color(0xFF595959).copy(alpha = 0.45f)
+        },
+    )
 
 /** 工坊 prefs 类型化安全读：键被旧版/损坏数据存成
  * 别类型时裸读抛 ClassCast 进面板首帧闪退，
@@ -489,11 +512,18 @@ private fun wsFailureText(e: Throwable): String =
 
 /** 卡内输入框底：深色白罩、浅色近白实色。 */
 private val WsFieldFill: Color
-    get() = if (Win.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color(0xFFFFFCF7).copy(alpha = 0.78f)
-    }
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) {
+            Color.White.copy(alpha = 0.14f)
+        } else {
+            Color(0xFFFFFCF7).copy(alpha = 0.78f)
+        },
+        if (Win.isDark) {
+            Color.White.copy(alpha = 0.14f)
+        } else {
+            Color.White.copy(alpha = 0.78f)
+        },
+    )
 
 /** 卡内警告/危险字：浅色压深保对比，深色保持亮色。 */
 private val WsWarn: Color
@@ -502,10 +532,19 @@ private val WsDanger: Color
     get() = if (Win.isDark) Color(0xFFF2A9B8) else Color(0xFF96455A)
 
 /** 橙色当字色双态：D97757 小字浅卡仅 2.3:1、深卡 3.9:1
- * 双挂 AA；浅压 B44A24（4.6:1）、深提 F0A583（6+:1）。
- * 橙作底/描边仍用 DuetTokens.Orange。 */
+ * 双挂 AA；浅压 9E4020（陶土橙套装 accentLight，
+ * 压内层底 E9DFD0 4.96:1，旧 B44A24 仅 4.03:1）、
+ * 深提 F0A583（6+:1）。橙作底/描边仍用
+ * DuetTokens.Orange。 */
 private val WsOrangeText: Color
-    get() = if (Win.isDark) Color(0xFFF0A583) else Color(0xFFB44A24)
+    get() = Ui2AccentStore.monoOr(
+        if (Win.isDark) {
+            Color(0xFFF0A583)
+        } else {
+            Color(0xFF9E4020)
+        },
+        Win.Accent,
+    )
 
 /** 工坊解析结果：[warning] 非空 = 部分解析（截断/丢音），界面必须明示。 */
 internal data class Ui2WsParsed(val song: MidiSong, val warning: String?)
@@ -3772,7 +3811,12 @@ internal fun Ui2WorkshopPanel(
                                 if (sel) {
                                     Modifier.border(
                                         2.dp,
-                                        Color(0xFFD97757),
+                                        // 彩虹卡保留，选中环
+                                        // mono 换强调色
+                                        Ui2AccentStore.monoOr(
+                                            Color(0xFFD97757),
+                                            Win.Accent,
+                                        ),
                                         Ui2InnerShape,
                                     )
                                 } else {
@@ -4301,16 +4345,20 @@ internal fun Ui2WorkshopPanel(
                             Ui2PipelineMethod.FUNCTION_PACK ||
                             method ==
                             Ui2PipelineMethod.STRUCTURE
+                        // trim 只算一次：旧版逐首 trim 两遍
+                        // （每首歌两次字符串分配），搜索时
+                        // 每次重组全库重滤。
+                        val batchQuery = batchSearch.trim()
                         val filteredSongs =
-                            if (batchSearch.isBlank()) {
+                            if (batchQuery.isEmpty()) {
                                 songs
                             } else {
                                 songs.filter {
                                     displayTitle(it).contains(
-                                        batchSearch.trim(),
+                                        batchQuery,
                                         ignoreCase = true,
                                     ) || it.id.contains(
-                                        batchSearch.trim(),
+                                        batchQuery,
                                         ignoreCase = true,
                                     )
                                 }
@@ -4335,7 +4383,7 @@ internal fun Ui2WorkshopPanel(
                                 Alignment.CenterVertically,
                         ) {
                             Text(
-                                "已选 ${batchIds.count { id -> songs.any { it.id == id } }} 首" + if (method == Ui2PipelineMethod.STRUCTURE) "（勾多首结构自动批量）" else "（勾1首单注入 · 勾多首批量）",
+                                "已选 ${batchIds.count { id -> id in songIds }} 首" + if (method == Ui2PipelineMethod.STRUCTURE) "（勾多首结构自动批量）" else "（勾1首单注入 · 勾多首批量）",
                                 color = WsInk,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
@@ -5916,12 +5964,16 @@ internal fun Ui2WorkshopPanel(
                 enabled = heroEnabled,
                 shape = Ui2CardShape,
                 color = if (heroReady) {
-                    // 主行动：深色暖棕 / 浅色橙 D97757，白字
-                    if (Win.isDark) {
-                        Color(0xFF5A3A28)
-                    } else {
-                        Color(0xFFB44A24)
-                    }
+                    // 主行动：非 mono 深暖棕/浅橙白字；
+                    // mono 深 3A3A3A/浅 2B2B2B 白字
+                    Ui2AccentStore.monoOr(
+                        if (Win.isDark) {
+                            Color(0xFF5A3A28)
+                        } else {
+                            Color(0xFFB44A24)
+                        },
+                        Win.isDark, 0x3A3A3A, 0x2B2B2B,
+                    )
                 } else {
                     Ui2.CardFill
                 },
@@ -6526,9 +6578,9 @@ internal fun Ui2WorkshopPanel(
                             color = if (Win.isDark) {
                                 Color.White
                             } else {
-                                Color(0xFFFFFCF7)
+                                Ui2AccentStore.monoOr(Color(0xFFFFFCF7), Color(0xFFF7F7F7))
                             },
-                            contentColor = Color(0xFF2D2520),
+                            contentColor = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                         ) {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -6538,7 +6590,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     done.headline,
-                                    color = Color(0xFF2D2520),
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
@@ -6558,19 +6610,19 @@ internal fun Ui2WorkshopPanel(
                                     "文件已生成；保存/分享成功" +
                                         "才算落到你手里，取消后" +
                                         "可用下方再次保存/分享。",
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.65f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
                                     "方式：${done.method}",
-                                    color = Color(0xFF2D2520),
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
                                     "进游戏表现：${done.inGame}",
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
@@ -6580,21 +6632,21 @@ internal fun Ui2WorkshopPanel(
                                         (done.durationText?.let {
                                             " · 时长 $it"
                                         } ?: ""),
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.75f),
                                     fontSize = 12.sp,
                                 )
                                 done.playCommand?.let { cmd ->
                                     Text(
                                         "播放指令：$cmd",
-                                        color = Color(0xFF2D2520),
+                                        color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                         fontSize = 13.sp,
                                         fontWeight =
                                             FontWeight.SemiBold,
                                     )
                                     Text(
                                         "停止指令：${cmd}_stop",
-                                        color = Color(0xFF2D2520)
+                                        color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                             .copy(alpha = 0.75f),
                                         fontSize = 12.sp,
                                     )
@@ -6602,14 +6654,14 @@ internal fun Ui2WorkshopPanel(
                                 Text(
                                     "导出了什么文件：" +
                                         done.exportedWhat,
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "注入了什么内容：" +
                                         done.injectedWhat,
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                 )
@@ -6618,28 +6670,28 @@ internal fun Ui2WorkshopPanel(
                                         (done.sizeText?.let {
                                             " · $it"
                                         } ?: ""),
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.65f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
                                     "导出形式：" + done.form,
-                                    color = Color(0xFF2D2520),
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "导出位置：" + done.location,
-                                    color = Color(0xFF2D2520),
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "加解密：" + done.encryption,
-                                    color = Color(0xFF2D2520),
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     done.detail,
-                                    color = Color(0xFF2D2520)
+                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                                         .copy(alpha = 0.65f),
                                     fontSize = 11.sp,
                                 )
@@ -7182,12 +7234,12 @@ internal fun Ui2WorkshopPanel(
                         container = if (Win.isDark) {
                             Color.White
                         } else {
-                            Color(0xFF2D2520)
+                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                         },
                         // 底深色白/浅色深暖黑，字必须反色
                         // （旧 Win.OnAccent 恒白，深色白字白底）
                         content = if (Win.isDark) {
-                            Color(0xFF2D2520)
+                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                         } else {
                             Color.White
                         },
@@ -7197,10 +7249,10 @@ internal fun Ui2WorkshopPanel(
                         disabledContainer = if (Win.isDark) {
                             Color.White.copy(alpha = 0.38f)
                         } else {
-                            Color(0xFF2D2520).copy(alpha = 0.38f)
+                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)).copy(alpha = 0.38f)
                         },
                         disabledContent = (if (Win.isDark) {
-                            Color(0xFF2D2520)
+                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                         } else {
                             Color.White
                         }).copy(alpha = 0.38f),
@@ -7210,7 +7262,7 @@ internal fun Ui2WorkshopPanel(
                     Text(
                         "↓",
                         color = if (Win.isDark) {
-                            Color(0xFF2D2520)
+                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
                         } else {
                             Color.White
                         },
@@ -7445,8 +7497,12 @@ private fun Ui2StepCard(
                 Ui2CardShape,
             ),
         shape = Ui2CardShape,
-        // 浅色浅暖卡 F3EDE3 系 + 深字；深色暖黑保持 + 白字
-        color = if (Win.isDark) step.color else step.lightColor,
+        // 非 mono 浅暖卡/深暖黑；mono 深 404040
+        // （叠压暗罩后约 1A1A1A）/浅 EDEDED 灰卡
+        color = Ui2AccentStore.monoOr(
+            if (Win.isDark) step.color else step.lightColor,
+            Win.isDark, 0x404040, 0xEDEDED,
+        ),
         contentColor = WsInk,
     ) {
         // 压暗罩只深色保白字对比，浅色实卡不压灰
@@ -8020,7 +8076,13 @@ private fun Ui2WsLayoutPreview(kind: LayoutKind, modifier: Modifier) {
                 join = StrokeJoin.Round))
         pts.forEachIndexed { i, p ->
             drawCircle(
-                if (i == 0) Color(0xFFD97757) else WsInk,
+                if (i == 0) {
+                    Ui2AccentStore.monoOr(
+                        Color(0xFFD97757), Win.Accent,
+                    )
+                } else {
+                    WsInk
+                },
                 radius = if (i == 0) 4.5f else 3f, center = p,
             )
         }
@@ -8294,7 +8356,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
                 if (Win.isDark) {
                     Color.White.copy(alpha = 0.92f)
                 } else {
-                    Color(0xFFFFFCF7)
+                    Ui2AccentStore.monoOr(Color(0xFFFFFCF7), Color(0xFFF7F7F7))
                 },
             )
             // 浅色纸面加暖墨描边，浅暖卡上不糊边
@@ -8312,7 +8374,7 @@ private fun Ui2WsExportIcon(kind: Ui2ExportKind, modifier: Modifier) {
             drawPath(fold, ui2WsMix(band, Color.White, 0.45f))
             drawRect(band, Offset(w * 0.22f, h * 0.62f),
                 Size(w * 0.60f, h * 0.20f))
-            val ink = Color(0xFF2D2520)
+            val ink = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
             val lw = 3f
             when (kind) {
                 Ui2ExportKind.FLAT_ZIP, Ui2ExportKind.FUNCTION_PACK,

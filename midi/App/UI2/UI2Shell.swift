@@ -247,11 +247,13 @@ struct UI2Backdrop: View {
                         start: 0.34,
                         strength: intensity)
                 }
-                // 全程单调：旧版半径 48% 后封顶、透明度
-                // 30% 后封顶，滑杆后半段像没效果。现在
-                // 0...100 全程映射，100% 半径 35 仍有性能上限。
-                .blur(radius: blurPercent * 0.35)
-                .drawingGroup()
+                // 不再挂全屏 .blur+drawingGroup：径向
+                // 渐变本身已是柔光（半径 460~760），
+                // 默认再糊 8.75pt 观感近乎无差，却让
+                // 每次 palette 动画（切卡/切歌 0.3s）
+                // 逐帧全屏离屏栅格+高斯（约 12MB 层
+                // ×36 帧/次），滚动选卡即持续发热。
+                // 滑杆仍全程控制柔光透明度。
                 .opacity(0.25 + blurPercent / 100 * 0.75)
             }
             // 双态遮罩：无壁纸深黑 35% / 浅奶油 55%。
@@ -1273,7 +1275,7 @@ struct UI2RootView: View {
         Button(action: action) {
             Circle().fill(color)
                 .overlay(Circle().stroke(
-                    Color(hex: 0x2D2520).opacity(0.28),
+                    DesignTokens.knobStroke.opacity(0.28),
                     lineWidth: 0.5))
                 .frame(width: 14, height: 14)
                 .frame(width: 44, height: 44)

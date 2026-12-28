@@ -58,6 +58,27 @@ struct LiquidPressButtonStyle: ButtonStyle {
     }
 }
 
+/// 轻按压反馈：大卡/整行/封面砖用。PressScale 的
+/// 0.92 对整行太跳、.plain 又完全无反馈（点没点上
+/// 分不清）；此处 0.98 微缩+微淡，同闸门可打断，
+/// 减弱动态/优雅动画关时瞬时且不缩放。
+struct SubtlePressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
+    func makeBody(configuration: Configuration)
+        -> some View {
+        let pressed = configuration.isPressed
+            && !reduceMotion
+        return configuration.label
+            .scaleEffect(pressed ? 0.98 : 1)
+            .opacity(pressed ? 0.88 : 1)
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                UI2Motion.pressCurve),
+                value: configuration.isPressed)
+    }
+}
+
 extension View {
     /// 触控区扩展（视觉不变）：先 padding 撑大命中面、
     /// contentShape 锁定、再负 padding 还原布局尺寸。

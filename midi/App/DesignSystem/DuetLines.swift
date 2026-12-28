@@ -67,7 +67,7 @@ struct DuetMultiLinesView: View {
                 freqX: 0.71, freqY: 0.53, amp: 0.64,
                 baseWidth: 6.4, trail: 64, alpha: 0.95),
             LineSpec(
-                color: Color(hex: 0xC9A227), phase: 2.4,
+                color: DesignTokens.duetGoldLine, phase: 2.4,
                 freqX: 0.97, freqY: 0.67, amp: 0.56,
                 baseWidth: 3.2, trail: 56, alpha: 0.75),
             LineSpec(

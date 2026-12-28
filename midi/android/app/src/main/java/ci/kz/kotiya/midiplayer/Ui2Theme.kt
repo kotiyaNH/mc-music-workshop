@@ -114,7 +114,7 @@ internal val WinDarkPalette = WinPalette(
     buttonBorder = Color.White.copy(alpha = 0.34f),
     border = Color.White.copy(alpha = 0.30f),
     textMain = Color(0xFFF5F0E9),
-    textDim = Color(0xFFCFC4B8),
+    textDim = Color(0xFFDCD4CB),
     // 同 iOS faint：旧 9A8D80 压 panelHigh 仅
     // 3.67:1，抬 B0A294（4.75:1）
     textDisabled = Color(0xFFA79A8C),
@@ -136,7 +136,7 @@ internal val WinDarkPalette = WinPalette(
     rollBlackRow = Color(0xFF222222),
     keyWhite = Color(0xFFF5F0E9),
     keyBlack = Color(0xFF241D18),
-    keyLabel = Color(0xFF8A8A8A),
+    keyLabel = Color(0xFF6D6D6D),
     playhead = Color(0xFFE8A09A),
     // 绿色点缀（v2.0.12 模块化）：只给状态点/选中/已覆盖，无绿框无光晕
     green = Color(0xFF3DDC84),
@@ -157,8 +157,8 @@ internal val WinLightPalette = WinPalette(
     buttonBorder = Color.Black.copy(alpha = 0.24f),
     border = Color.Black.copy(alpha = 0.20f),
     textMain = Color(0xFF2D2520),
-    textDim = Color(0xFF5F5348),
-    textDisabled = Color(0xFF8A7D6F),
+    textDim = Color(0xFF5E5247),
+    textDisabled = Color(0xFF75685B),
     displayBg = Color(0xFFFAF9F5),
     displayText = Color(0xFF2D2520),
     accent = Color(0xFFB44A24),
@@ -226,13 +226,13 @@ internal data class MonetSuite(
             ),
             MonetSuite(
                 "rose", "雾粉",
-                0xE8A9C9, 0xA83E72, 0xF0B48C, 0x8A4828,
+                0xE8A9C9, 0x9E3A6B, 0xF0B48C, 0x8A4828,
                 0x1D1618, 0xFAF5F3, 0xF2E4E2, 0xEAD3D2,
                 0x2C2124, 0xD98AB0,
             ),
             MonetSuite(
                 "willow", "鼠尾草绿",
-                0xA8C686, 0x466E2D, 0xD8C98A, 0x6E5C26,
+                0xA8C686, 0x456D2D, 0xD8C98A, 0x6E5C26,
                 0x161A15, 0xF6F8F2, 0xE6ECDC, 0xD9E2C9,
                 0x21271F, 0x8FB573,
             ),
@@ -484,6 +484,54 @@ internal object Ui2AccentStore {
     fun canvas(dark: Boolean): Color = hexColor(
         if (dark) suite.canvasDarkHex else suite.canvasLightHex,
     )
+
+    // ---- 黑白灰中性派生（单源）----
+    // mono 时界面色一律走 121212 系灰阶（深）/ F7F7F7
+    // 系灰阶（浅）：画布 121212、玻璃/卡 1E1E1E、
+    // 柔卡 2A2A2A、强卡 333333；浅色卡 FFFFFF、
+    // 柔卡 EDEDED、强卡 E0E0E0。非 mono 原样返回，
+    // 现行暖色/套装色零变化。功能色（红绿灯/彩虹卡/
+    // 封面/状态）不经此处、保留彩色。
+    /** mono 时换中性色，非 mono 保持 [color] 原值。 */
+    fun monoOr(color: Color, mono: Color): Color =
+        if (isMono) mono else color
+
+    /** mono 时按深浅换中性色，非 mono 保持原值。 */
+    fun monoOr(
+        color: Color,
+        dark: Boolean,
+        monoDarkHex: Int,
+        monoLightHex: Int,
+    ): Color = if (isMono) {
+        hexColor(if (dark) monoDarkHex else monoLightHex)
+    } else {
+        color
+    }
+
+    /** mono 时去色保明度（磁贴/环境光等靠明度区分处），
+     *  非 mono 原样。alpha 保留。 */
+    fun monoGrayscale(color: Color): Color {
+        if (!isMono) return color
+        val gray = 0.299f * color.red +
+            0.587f * color.green + 0.114f * color.blue
+        return Color(gray, gray, gray, color.alpha)
+    }
+
+    /** mono 卡面（深 1E1E1E / 浅 FFFFFF）。 */
+    fun monoCard(dark: Boolean): Color =
+        hexColor(if (dark) 0x1E1E1E else 0xFFFFFF)
+
+    /** mono 柔卡/内层（深 2A2A2A / 浅 EDEDED）。 */
+    fun monoCardSoft(dark: Boolean): Color =
+        hexColor(if (dark) 0x2A2A2A else 0xEDEDED)
+
+    /** mono 强卡/当前项（深 333333 / 浅 E0E0E0）。 */
+    fun monoCardStrong(dark: Boolean): Color =
+        hexColor(if (dark) 0x333333 else 0xE0E0E0)
+
+    /** mono 玻璃面（底栏/对话框/侧栏，深 1E1E1E /
+     *  浅 FFFFFF），alpha 由调用方叠。 */
+    fun monoGlass(dark: Boolean): Color = monoCard(dark)
 }
 
 internal object Win {
@@ -555,18 +603,44 @@ internal object Win {
         get() = Ui2AccentStore.onSecondary(isDark)
     /** 游荡线主色（默认恒陶土橙 D97757） */
     val LineColor: Color get() = Ui2AccentStore.lineColor
-    val SelectedBg: Color get() = palette.selectedBg
-    val SelectedFg: Color get() = palette.selectedFg
-    val LyricBg: Color get() = palette.lyricBg
+    // mono 选中 = 强调底+配字（深 E8E8E8/黑字、
+    // 浅 2B2B2B/白字），非 mono 保持黑底白字；
+    // chip/分段/侧栏/Dock/提示条共用此对、成对取用。
+    val SelectedBg: Color
+        get() = Ui2AccentStore.monoOr(palette.selectedBg, Accent)
+    val SelectedFg: Color
+        get() = Ui2AccentStore.monoOr(palette.selectedFg, OnAccent)
+    val LyricBg: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.lyricBg, isDark, 0x1E1E1E, 0xEDEDED,
+        )
     val LyricFg: Color get() = palette.lyricFg
     val CloseHover: Color get() = palette.closeHover
-    val LaneEven: Color get() = palette.laneEven
-    val LaneOdd: Color get() = palette.laneOdd
-    val GridLine: Color get() = palette.gridLine
+    val LaneEven: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.laneEven, isDark, 0x1E1E1E, 0xFFFFFF,
+        )
+    val LaneOdd: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.laneOdd, isDark, 0x161616, 0xF2F2F2,
+        )
+    val GridLine: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.gridLine, isDark, 0x3A3A3A, 0xD9D9D9,
+        )
     val RollWhiteRow: Color get() = palette.rollWhiteRow
-    val RollBlackRow: Color get() = palette.rollBlackRow
-    val KeyWhite: Color get() = palette.keyWhite
-    val KeyBlack: Color get() = palette.keyBlack
+    val RollBlackRow: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.rollBlackRow, isDark, 0x222222, 0xE6E6E6,
+        )
+    val KeyWhite: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.keyWhite, isDark, 0xF2F2F2, 0xFFFFFF,
+        )
+    val KeyBlack: Color
+        get() = Ui2AccentStore.monoOr(
+            palette.keyBlack, isDark, 0x1C1C1C, 0x222222,
+        )
     val KeyLabel: Color get() = palette.keyLabel
     val Playhead: Color get() = palette.playhead
     val Green: Color get() = palette.green
@@ -610,8 +684,15 @@ internal object Win {
      *  采样模糊色块。26.4.5 的 45% 叠 0.58~0.78 窗口
      *  底太透，下层文字透进卡内叠字。 */
     val CardFill: Color
-        get() = if (isDark) Color(0xFF33291F).copy(alpha = 0.55f)
-                else Color.White.copy(alpha = 0.55f)
+        get() = Ui2AccentStore.monoOr(
+            if (isDark) {
+                Color(0xFF33291F).copy(alpha = 0.55f)
+            } else {
+                Color.White.copy(alpha = 0.55f)
+            },
+            Ui2AccentStore.monoCardSoft(isDark)
+                .copy(alpha = 0.55f),
+        )
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
     val SelectedSoft: Color get() = palette.greenSoft
@@ -619,8 +700,16 @@ internal object Win {
      *  88% 不透明，浮在桌面/窗口之上保文字对比（无真
      *  模糊层可用，旧 78% 下层文字透出叠字）。 */
     val BarGlass: Color
-        get() = if (isDark) Color(0xFF2B231D).copy(alpha = 0.78f)
-                else Color.White.copy(alpha = 0.85f)
+        get() = Ui2AccentStore.monoOr(
+            if (isDark) {
+                Color(0xFF2B231D).copy(alpha = 0.78f)
+            } else {
+                Color.White.copy(alpha = 0.85f)
+            },
+            Ui2AccentStore.monoGlass(isDark).copy(
+                alpha = if (isDark) 0.78f else 0.85f,
+            ),
+        )
     /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
     val DialogGlass: Color
         get() {
@@ -636,8 +725,15 @@ internal object Win {
             } else {
                 0.92f
             }
-            return if (isDark) Color(0xFF2B231D).copy(alpha = a)
-            else Color.White.copy(alpha = a)
+            return Ui2AccentStore.monoOr(
+                if (isDark) {
+                    Color(0xFF2B231D).copy(alpha = a)
+                } else {
+                    Color.White.copy(alpha = a)
+                },
+                Ui2AccentStore.monoGlass(isDark)
+                    .copy(alpha = a),
+            )
         }
     /** 强调底配字：按生效强调色相对亮度自动黑/白，
      * 深/浅各算各的，恒 ≥4.58:1（默认深值配黑
