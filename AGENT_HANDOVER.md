@@ -2,10 +2,10 @@
 
 ## 1. 当前进度快照（2026-12-28 更新）
 - 最终目标：MC音乐工坊双端App，MIDI播放+转MC基岩版音乐（命令方块塔/函数行为包）。iOS单页原生Liquid Glass，安卓多窗口Win11桌面，功能同步形态按平台。本仓由旁聊「MC音乐工坊」(2887d9f9) 负责，主聊天不管本仓。
-- 现行版本：正式版 v27.8.28（iOS build126 + 安卓 vc92）已发布 Latest（提交 699729a）；2026-12-28 凌晨五轮夜审本地提交待 kotiya 7:30 批准推送/构建/发 27.8.29（build127/vc93），口径见 HANDOFF.md 顶部五轮条目。安卓新签名 workflow 与 release.yml 仍压仓未推送，勿顺手带上。
+- 现行版本：v27.8.29（iOS build127 + 安卓 vc93），2026-12-28 凌晨五轮夜审 58 提交已批准并升版，待推送双端构建验包发正式版；上一正式版 v27.8.28 已发布 Latest（提交 699729a），口径见 HANDOFF.md 顶部。安卓新签名 workflow 与 release.yml 仍压仓未推送，勿顺手带上。
 - 27.8.3 修复批内容：安卓导出 when 函数类与 FLAT_ZIP 同分支误走平坦 zip、悬浮顶栏分段被装饰 Spacer 吃命中点不动回归、函数名 fallback 不一致、多人叠份（逐人 execute × playsound @a）、自检过期针 #play、注入双写注册条件创建；preflight 新增六道对应回归门（1d 节）。
 - 27.7.0 内容：全 App 悬浮顶栏统一（去整宽实底改首页玻璃胶囊）、播放页底组与首页 Dock 底距对等、函数导出改真行为包 .mcpack 计分板按节拍调度（裸 .mcfunction 游戏不加载/中文函数名不合法/全命令同 tick 三根因已修，iOS 安卓同步）。
-- 未完成：五轮夜审待批推送构建发版；弯音统计/真滑音专项；安卓新签名 Secrets 落地（压仓件单独定）。
+- 未完成：五轮夜审已批准升版，待推送构建验包发版；弯音统计/真滑音专项；安卓新签名 Secrets 落地（压仓件单独定）。
 
 ## 2. 实现方案与原生能力地图
 - 核心链路：midi/现行整合版，包名ci.kz.kotiya.midiplayer。安卓Kotlin/Compose midi/android/，iOS SwiftUI最低iOS26 midi/App/。推前preflight.sh full全过才触发构建，CI只出包。

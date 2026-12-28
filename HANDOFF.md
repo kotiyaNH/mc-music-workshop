@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.29 升版（五轮58提交已批准，本地提交未推送）
+- kotiya 已批准凌晨五轮审批清单全部执行。本批升版 27.8.29/build127/vc93：midi/project.yml、安卓 build.gradle.kts、preflight 期望值默认值三处同步；README 当前版本行、AGENT_HANDOVER 现行版本同步；新建 docs/release-27.8.29.md（口号首行，五轮要点：点按热区/读屏合并、顶栏方式隔离/弯音明示/完成卡指纹/保存分享取消/指令名与存档指纹、AA地板/壁纸遮罩/动画总闸/Dynamic Type、窄分屏段宽/iPad增列/形态滞回/IME挖孔/3D横屏/DAW最小高、封面异步解码/正则预编译/橙线30fps/死代码删约970行；头图用 docs/release-banner.webp，旧 27.8.28 头图含旧版本号不复用）；preflight 6t 口号门改查 release-27.8.29.md 首行。
+- held-back workflow+release.yml 未碰未带。下一步（父级）：推送 699729a..本提交触发双端构建，实时看双端进度，失败读日志修并删失败记录，验包（版本/包名/签名/包体/图标/最低系统）全过后发 27.8.29 正式版 Latest 并直发双包。单独项（R8/零圆点化/零调用API与Supabase骨架删）发版后单独推进不混批，ABI分包不做。
+
 ## 2026-12-28 · 夜审第5轮 回归自查收尾（本地未推送）
 - 对照翻车清单逐项复查前四轮53提交：顶/底栏点不动、触摸遮挡、安全区贴底、模态卡死未复发；功能硬规矩全未改坏（min_engine[1,16,0]/function名=输出名/双写注册/音摊开不删/活动栏两行/曲名同屏默认填对/原时长节拍/pitch直算/导出≠注入文案，WorkshopEngine/Inject前四轮零改动）。
 - 已修：安卓动画总闸漏网统一（窗口几何显隐/按压/入场交错补系统减动效、ModuleEnter补优雅动画）；外层热区读屏无标签双节点三处合并（TitleBarButton/MochiActionChip/TrackRowIconButton）；iOS播放页壁纸保底遮罩配套（Studio有壁纸换wallpaperVeil同底布口径）；DynamicType三元/残留文字转scaledFont共9处（文字类写死字号清零，剩图标/画布）；preflight三处恒真模拟（开屏/卡组/对比常量）改真读源码断言+新增6ad门（总闸/读屏/壁纸遮罩/min_engine/DT不回退，毒样本实测能拦）。
