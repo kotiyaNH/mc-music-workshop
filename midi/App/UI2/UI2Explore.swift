@@ -1007,9 +1007,11 @@ extension UI2ExploreView {
     private var heroTopScrim: some View {
         LinearGradient(
             stops: [
-                .init(color: DesignTokens.canvas
+                // 黑罩深浅同值：画布色浅色即白纱
+                // 洗卡顶封面（27.8.38真机）
+                .init(color: Color.black
                     .opacity(0.28), location: 0),
-                .init(color: DesignTokens.canvas
+                .init(color: Color.black
                     .opacity(0.08), location: 0.12),
                 .init(color: .clear, location: 0.26),
             ],
@@ -1053,7 +1055,8 @@ extension UI2ExploreView {
         // 多停靠点渐变已羽化无硬边（track 参数保留
         // 调用口径，不再取封面）。
         ZStack {
-            GradientBlurMelt(melt: melt, start: start)
+            GradientBlurMelt(melt: melt, start: start,
+                             overCover: true)
             LinearGradient(
                 stops: [
                     .init(color: .clear,

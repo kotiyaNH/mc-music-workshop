@@ -135,13 +135,22 @@ struct GradientBlurMelt: View {
     /// 渐变起始位置（0...1，越小融得越早）
     var start: Double = 0.40
     var strength: Double = 1
+    /// 压在封面本体上（卡片融底）：融向深融色，
+    /// 深浅同饱和。浅色融向奶油画布会整卡罩
+    /// 约18%白纱洗白封面（27.8.38真机量化：
+    /// 浅色饱和0.46-0.61 vs 深色0.62-0.78）。
+    /// 非封面场景（底布/工坊）仍融向画布。
+    var overCover: Bool = false
 
     var body: some View {
         // 浅色融向奶油纸，不压灰褐（kotiya 截图根源）
-        let meltTarget = meltScheme == .light
+        let meltTarget = (meltScheme == .light
+            && !overCover)
             ? DesignTokens.canvas : DesignTokens.themed(melt)
-        let glowAlpha = meltScheme == .light ? 0.10 : 0.32
-        let meltFactor = meltScheme == .light ? 0.5 : 1.0
+        let glowAlpha = (meltScheme == .light
+            && !overCover) ? 0.10 : 0.32
+        let meltFactor = (meltScheme == .light
+            && !overCover) ? 0.5 : 1.0
         return ZStack {
             RadialGradient(
                 colors: [
@@ -177,6 +186,58 @@ struct GradientBlurMelt: View {
                 startPoint: .top, endPoint: .bottom)
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// 全局统一玻璃搜索框：与分段/筛选 pill 同
+/// liquidGlassSurface 胶囊材质、同高（barHeight
+/// 缩放）、同圆角、图标16/正文16/占位同档。
+/// 旧搜索框画布色0.65实底冒充玻璃，与上方
+/// 玻璃胶囊材质高度字色全另一套（27.8.38截图）。
+struct GlassSearchField: View {
+    @Binding var query: String
+    var placeholder: String = "搜索曲目"
+    var landscape: Bool = false
+    var ink: Color = DesignTokens.ink
+    var inkSecondary: Color = DesignTokens.inkSecondary
+    var onFocusChange: ((Bool) -> Void)? = nil
+    @FocusState private var focused: Bool
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(inkSecondary)
+            TextField(placeholder, text: $query,
+                      prompt: Text(placeholder)
+                          .foregroundStyle(inkSecondary))
+                .scaledFont(size: 16, relativeTo: .body)
+                .foregroundStyle(ink)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($focused)
+                .onSubmit { focused = false }
+                .onChange(of: focused) { _, v in
+                    onFocusChange?(v)
+                }
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(inkSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity,
+               minHeight: DesignTokens.scaled(
+                   DesignTokens.barHeight,
+                   landscape: landscape))
+        .liquidGlassSurface(in: Capsule(),
+                            interactive: true)
     }
 }
 

@@ -140,6 +140,7 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiSelectFrame
 import ui.feice.mochi.basic.MochiSelectionCheck
 import ui.feice.mochi.basic.MochiSurface
+import ui.feice.mochi.basic.MochiSearchBar
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiTextFieldDefaults
 import ui.feice.mochi.basic.MochiWavyProgressBar
@@ -4315,25 +4316,17 @@ internal fun Ui2WorkshopPanel(
                                 }
                             }
                         if (showCheckControls) {
-                        MochiTextField(
-                            value = batchSearch,
-                            onValueChange = { batchSearch = it },
+                        // 统一搜索框：与曲库/搜索页同
+                        // MochiSearchBar 同高48同材质
+                        MochiSearchBar(
+                            query = batchSearch,
+                            onQueryChange = {
+                                batchSearch = it
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = "搜索歌曲",
-                            singleLine = true,
-                            clearButton = batchSearch.isNotEmpty(),
-                            textStyle = TextStyle(
-                                color = WsInk,
-                                fontSize = 14.sp,
-                            ),
-                            colors = MochiTextFieldDefaults.colors(
-                                container = WsFieldFill,
-                                content = WsInk,
-                                placeholder = wsInk(0.75f),
-                                cursor = WsInk,
-                                icon = wsInk(0.75f),
-                                supporting = wsInk(0.75f),
-                            ),
+                            cancelText = "取消搜索",
+                            height = 48.dp,
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(

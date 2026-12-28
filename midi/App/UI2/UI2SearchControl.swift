@@ -298,43 +298,12 @@ struct UI2SearchSoundView: View {
     // MARK: 玻璃搜索框
 
     private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(DesignTokens.inkSecondary)
-            TextField("搜索曲目", text: $query)
-                .scaledFont(size: 16, relativeTo: .body)
-                .foregroundStyle(DesignTokens.ink)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($searchFocused)
-                // 键盘「搜索」键收键盘看结果（旧版
-                // 无 onSubmit，按了没反应只能找完成条）
-                .onSubmit { searchFocused = false }
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(DesignTokens.inkTertiary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                        .expandedTouchTarget(horizontal: 4,
-                                             vertical: 4)
-                }
-                .buttonStyle(PressScaleButtonStyle())
-                .accessibilityLabel("清除搜索")
-            }
-        }
-        // 内距 16；高 44 不低于最小热区（横屏旧 40
-        // 与注释矛盾且清除钮扩 44 溢出容器，夜审抬齐）
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background(DesignTokens.canvas.opacity(0.65),
-                    in: Capsule())
-        .overlay(Capsule().stroke(
-            DesignTokens.glassStroke,
-            lineWidth: DesignTokens.glassStrokeWidth)
-            .allowsHitTesting(false))
+        GlassSearchField(query: $query,
+                         placeholder: "搜索曲目",
+                         landscape: isLandscape,
+                         onFocusChange: {
+                             searchFocused = $0
+                         })
     }
 
     /// 多选开关圆钮（仅搜索段渲染）。
@@ -412,7 +381,9 @@ struct UI2SearchSoundView: View {
             }
             .foregroundStyle(DesignTokens.ink)
             .padding(.horizontal, 14)
-            .frame(minHeight: 44)
+            .frame(minHeight: DesignTokens.scaled(
+                DesignTokens.barHeight,
+                landscape: isLandscape))
             .contentShape(Capsule())
             .liquidGlassSurface(in: Capsule(),
                                 interactive: true)

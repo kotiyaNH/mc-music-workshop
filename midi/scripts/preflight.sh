@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.38}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-136}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-102}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.39}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-137}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-103}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1454,6 +1454,19 @@ grep -q "func preloadSoundFont" midi/App/Core/CorePlayer.swift || bad "iOS SF2�
 grep -q "engine.preloadSoundFont()" midi/App/MIDIPlayerApp.swift || bad "iOS启动未预载SF2"
 grep -q "SF2 预载不分模式" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlayer.kt || bad "安卓SF2预载仍限真实乐器模式"
 echo "27.8.38 魔数优先/按钮4.5/工具栏44/SF2预载门通过"
+
+say "6as. 浅色封面同饱和+搜索框统一门 (27.8.39)"
+# 封面融底overCover深融色,浅色不罩奶油白纱;hero顶罩黑罩同值
+grep -q "overCover: Bool = false" midi/App/DesignSystem/GlassComponents.swift || bad "GradientBlurMelt overCover丢失"
+grep -q "overCover: true" midi/App/UI2/UI2Explore.swift || bad "卡片融底未走overCover深融色"
+! grep -A2 "heroTopScrim" midi/App/UI2/UI2Explore.swift | grep -q "DesignTokens.canvas" || bad "hero顶罩画布白纱回归"
+# 搜索框统一玻璃组件同高,旧画布实底清零;工坊搜索同组件
+grep -q "struct GlassSearchField" midi/App/DesignSystem/GlassComponents.swift || bad "统一玻璃搜索框组件丢失"
+grep -q "GlassSearchField(query: \$query" midi/App/UI2/UI2SearchControl.swift || bad "搜索页未用统一搜索框"
+grep -q "GlassSearchField(" midi/App/UI2/WorkshopUI.swift || bad "工坊搜索未用统一搜索框"
+! grep -q "canvas.opacity(0.65)" midi/App/UI2/UI2SearchControl.swift || bad "搜索框画布实底回归"
+grep -q "MochiSearchBar(" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊搜索未统一MochiSearchBar"
+echo "27.8.39 封面同饱和/搜索统一门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

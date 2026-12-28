@@ -2771,25 +2771,11 @@ struct UI2WorkshopView: View {
                 // 01 多选：搜索过滤 + 全选/反选 + 已选数，
                 // 只在函数/结构方式出现。
               if showCheckControls {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(onCard(0.7))
-                    TextField("搜索歌曲", text: $batchSearch)
-                        .foregroundStyle(onCard)
-                        .autocorrectionDisabled()
-                    if !batchSearch.isEmpty {
-                        Button("清除") { batchSearch = "" }
-                            .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
-                            .foregroundStyle(onCard)
-                            .textButtonHitTarget()
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(onCardFill(0.10),
-                            in: RoundedRectangle(
-                                cornerRadius: DesignTokens.smallCardRadius,
-                                style: .continuous))
+                GlassSearchField(
+                    query: $batchSearch,
+                    placeholder: "搜索歌曲",
+                    ink: onCard,
+                    inkSecondary: onCard(0.7))
                 HStack(spacing: 10) {
                     Text("已选 \(batchSelectedIDs.count) 首"
                          + (method == .structure
