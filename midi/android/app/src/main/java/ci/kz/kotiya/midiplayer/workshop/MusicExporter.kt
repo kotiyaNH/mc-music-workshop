@@ -430,21 +430,24 @@ object MusicExporter {
         java.util.concurrent.ConcurrentHashMap<Double, String>()
 
     private fun fmtPitch(ev: NoteEvent): String {
-        require(ev.pitch.isFinite() && ev.pitch > 0.0) { "音高异常" }
+        // 全路径统一基岩域（塔/函数/预览/去重键都经
+        // 这里）：直算不折叠，仅超 256 钳顶，非有限/
+        // 非正回落 1，鼓同口径，不再抛错或写域外命令。
+        val pitch = McPlaysoundScan.sanitizedPitch(ev.pitch)
         if (ev.sound == Sound.DRUMS) {
-            return if (ev.pitch == ev.pitch.toLong().toDouble()) {
-                ev.pitch.toLong().toString()
-            } else ev.pitch.toString()
+            return if (pitch == pitch.toLong().toDouble()) {
+                pitch.toLong().toString()
+            } else pitch.toString()
         }
-        // 不截断全音域直写。0.5..2.0 内沿用 3 位小数（存量
-        // 命令字节不变）；域外低音 pitch 很小，3 位小数会把
-        // 相邻半音压成同值，必须 6 位有效数字保真，高音同理。
-        return pitchFormatCache.getOrPut(ev.pitch) {
-            if (ev.pitch in 0.5..2.0) {
-                String.format(Locale.US, "%.3f", ev.pitch)
+        // 0.5..2.0 内沿用 3 位小数（存量命令字节不变）；
+        // 域外低音 pitch 很小，3 位小数会把相邻半音压成
+        // 同值，必须 6 位有效数字保真，高音同理。
+        return pitchFormatCache.getOrPut(pitch) {
+            if (pitch in 0.5..2.0) {
+                String.format(Locale.US, "%.3f", pitch)
                     .trimEnd('0').trimEnd('.')
             } else {
-                String.format(Locale.US, "%.6g", ev.pitch)
+                String.format(Locale.US, "%.6g", pitch)
             }
         }
     }

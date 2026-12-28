@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.35 playsound pitch域+每音玩家位置（本地提交未推送）
+- 核对：正常 MIDI pitch 直算约 0.0055–136 在域内，但塔路径格式化未钳（iOS 鼓钳 0...1000、安卓 fmtPitch 原样/畸形抛错），外来/畸形 pitch 可写出 >256 域外命令；函数路径已钳。修：双端格式化层统一 sanitizedPitch（塔/函数/预览/去重键同口径，直算不折叠、超 256 钳顶、非有限/非正回落），安卓桶内直写与内容签名同步钳，iOS 去重代表音与钳顶计数全路径一致。
+- 每音玩家位置：塔 execute @a 逐人、函数桶网易 @s[scores]/国际 execute as @a at @s positioned，playsound 本体恒 @s ~ ~ ~ 单份、声源抬该玩家头顶上方（眼高+3*vol 防移动声像摆）、minvol=vol。安卓包自检补逐行真解析（参数个数/@s 位置/pitch (0,256]/minvol/包装前缀同 iOS），自检加 pitch 1000/0/负数钳制例。
+- 升版 27.8.35/build133/vc99 配套同步（project.yml/build.gradle/preflight 期望+6am门/README/AGENT_HANDOVER/HANDOFF/docs/release-27.8.35.md 口号首行）。held-back workflow+release.yml 未碰未带。未验：双端全量编译靠 CI 首跑、真机域外 pitch 曲目与多人位置听感。
+
 ## 2026-12-28 · v27.8.34 平板闪退根治+顶栏两行+莫奈套装+开屏平板（本地提交未推送）
 - kotiya 平板安卓录屏：空曲库中控台点「进入工坊」黑屏闪退；连批要求标题栏灵敏/不用长按直接拖、申请全部文件窗口被覆盖点不动修置顶、大卡空间浪费卡片避让筛选栏底栏、搜索页顶栏全拆重做最多两行相同元素不双份、安卓红绿灯去掉其它图标留、外观自定义颜色+几套莫奈色、平板适配、开屏平板适配、深色高光可渐变去掉、手机界面模块化重做。
 - 闪退三路审计：拆分算术/滑杆/chips 首帧不组合排除；嫌疑首帧裸 prefs 读（Ui2Workshop bucketLineCapManual 新键裸 getBoolean、LibraryNames 裸 getString 仅工坊调用）、tab 恢复未钳制、Win2Rect NaN 放行、方式弹窗+Genie+模糊首帧叠加、AppLog 只设置页 install 崩溃无日志。修：裸读全改安全读（工坊/LibraryNames/曲库行三处）、tab coerceIn(0,1)、clamped/updateDesktopSize isFinite 兜底、AppLog 挪 MainActivity.onCreate、方式弹窗延时400ms入场后挂、拆分无歌早返回默认4000+自动应用门 splitNotes>0+极小歌自动档下限100+估算 remember+单首滑杆步进10统一。

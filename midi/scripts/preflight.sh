@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.34}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-132}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-98}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.35}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-133}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-99}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -875,7 +875,7 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.34.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+head -1 docs/release-27.8.35.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -1335,6 +1335,18 @@ grep -q "ui2AccentV1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2
 test -f midi/App/UI2/UI2Onboarding.swift || bad "iOS开屏平板文件丢失"
 ! grep -rq "UI2OnboardingView" midi/App --include='*.swift' || bad "iOS旧开屏双份回归"
 echo "平板闪退/顶栏/莫奈/开屏门通过"
+
+say "6am. playsound pitch域+每音玩家位置门 (27.8.35)"
+# pitch全路径钳(0,256]:塔/函数/预览/去重键格式化层统一,
+# 鼓旧0...1000域外写法清零;每音@s单份+玩家位置包装。
+! grep -q "min(1000.0" midi/App/WorkshopCore/WorkshopEngine.swift || bad "iOS鼓pitch仍钳1000域外"
+grep -q "let pitch = sanitizedPitch(" midi/App/WorkshopCore/WorkshopEngine.swift || bad "iOS formatPitch未统一钳256"
+grep -q "McPlaysoundScan.sanitizedPitch(ev.pitch)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/MusicExporter.kt || bad "安卓fmtPitch未统一钳256"
+grep -q "fmtPitchNum(sanitizedPitch(note.pitch))" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓桶内pitch未钳256"
+grep -q "音高不在 (0,256]" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓包自检未真解析pitch域"
+grep -q "每玩家位置形态" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓包自检未核每音玩家位置"
+grep -q "pitch > 0 && pitch <= 256" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS包自检pitch域丢失"
+echo "playsound pitch域+玩家位置门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

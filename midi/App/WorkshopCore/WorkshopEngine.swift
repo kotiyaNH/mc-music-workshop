@@ -188,13 +188,12 @@ enum WCEngine {
     }
 
     static func formatPitch(_ note: WCNote) -> String {
-        // 非鼓不截断：基岩版 playsound pitch 全音域直写
-        // （同安卓 fmtPitch），去重键同口径。畸形 pitch
-        // 按 midi+音色基准重算，不回落边界音高。
-        let pitch = note.sound == .drums
-            ? (note.pitch.isFinite
-                ? min(1000.0, max(0.0, note.pitch)) : 1.0)
-            : (note.pitch.isFinite && note.pitch > 0
+        // 全路径统一基岩域：塔/函数/预览/去重键都经
+        // 这里，pitch 直算不折叠，仅超 256 钳顶，
+        // 非有限/非正按 midi+音色基准重算（鼓同口径，
+        // 旧鼓 0...1000 会写出域外命令）。
+        let pitch = sanitizedPitch(
+            note.pitch.isFinite && note.pitch > 0
                 ? note.pitch
                 : note.sound.pitch(forMidi: note.midi))
         if note.sound == .drums {
@@ -335,15 +334,13 @@ enum WCEngine {
             }
             var note = ev
             note.volume = vol
-            if forFunction {
-                let rawPitch = ev.pitch.isFinite && ev.pitch > 0
-                    ? ev.pitch
-                    : ev.sound.pitch(forMidi: ev.midi)
-                if rawPitch > 256.0 {
-                    pitchFolded += 1
-                }
-                note.pitch = sanitizedPitch(rawPitch)
+            let rawPitch = ev.pitch.isFinite && ev.pitch > 0
+                ? ev.pitch
+                : ev.sound.pitch(forMidi: ev.midi)
+            if rawPitch > 256.0 {
+                pitchFolded += 1
             }
+            note.pitch = sanitizedPitch(rawPitch)
             return DedupedCommand(
                 tick: ev.gameTick,
                 command: forFunction

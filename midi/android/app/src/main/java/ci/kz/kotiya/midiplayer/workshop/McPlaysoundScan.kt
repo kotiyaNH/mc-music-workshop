@@ -2806,7 +2806,7 @@ object McPlaysoundScan {
                 append(note.tick).append("|")
                     .append(note.sound).append("|")
                     .append(fmtNum(note.volume)).append("|")
-                    .append(fmtPitchNum(note.pitch)).append(";")
+                    .append(fmtPitchNum(sanitizedPitch(note.pitch))).append(";")
             }
         }
         return contentBase(sanitized, signature)
@@ -2879,7 +2879,7 @@ object McPlaysoundScan {
                 append(note.tick).append("|")
                     .append(note.sound).append("|")
                     .append(fmtNum(note.volume)).append("|")
-                    .append(fmtPitchNum(note.pitch)).append(";")
+                    .append(fmtPitchNum(sanitizedPitch(note.pitch))).append(";")
             }
         }
         val base = customCommandName
@@ -3066,7 +3066,7 @@ object McPlaysoundScan {
                 sourceHeight = sourceHeight(note.volume),
                 command = "playsound ${note.sound} " +
                     "@s ~ ~ ~ ${fmtNum(note.volume)} " +
-                    "${fmtPitchNum(note.pitch)} " +
+                    "${fmtPitchNum(sanitizedPitch(note.pitch))} " +
                     fmtNum(note.volume)))
         }
         timeline.sortWith(compareBy({ it.first }, { it.second }))
@@ -3385,6 +3385,59 @@ object McPlaysoundScan {
                 ) {
                     "行为包自检失败：桶内音符未按" +
                         "开关/owner 门控"
+                }
+                // 逐行真解析（同 iOS）：每音必须 @s
+                // 单份、声源在该玩家位置（包装抬头顶
+                // 上方）、pitch 在 (0,256] 基岩域、
+                // minvol=vol，不只查前缀像不像。
+                val tokens = line.split(" ")
+                val at = tokens.indexOf("playsound")
+                require(at >= 0 && tokens.size - at == 9) {
+                    "行为包自检失败：playsound 参数不全"
+                }
+                require(
+                    tokens[at + 2] == "@s" &&
+                        tokens.subList(at + 3, at + 6) ==
+                        listOf("~", "~", "~"),
+                ) {
+                    "行为包自检失败：playsound 不是" +
+                        "@s 单份玩家位置"
+                }
+                val vol = tokens[at + 6].toDoubleOrNull()
+                val pitch = tokens[at + 7].toDoubleOrNull()
+                val minvol = tokens[at + 8].toDoubleOrNull()
+                require(vol != null && vol > 0.0 && vol <= 1.0) {
+                    "行为包自检失败：音量不在 (0,1]"
+                }
+                require(
+                    pitch != null && pitch > 0.0 &&
+                        pitch <= 256.0,
+                ) {
+                    "行为包自检失败：音高不在 (0,256]"
+                }
+                require(
+                    minvol != null &&
+                        kotlin.math.abs(vol!! - minvol) < 1e-6,
+                ) { "行为包自检失败：minvol != vol" }
+                val tick = Regex(
+                    Regex.escape(clockObj) + "=(\\d+)",
+                ).find(line)?.groupValues?.get(1)?.toIntOrNull()
+                require(tick != null) {
+                    "行为包自检失败：playsound 行缺 tick"
+                }
+                val expectedPrefix = executeWrap(
+                    syntax,
+                    bucketSelector(
+                        syntax, clockObj, playing,
+                        ownerId(base), tick!!,
+                    ),
+                    atEyeHeight = true,
+                    command = "playsound ",
+                    sourceHeight = sourceHeight(vol!!),
+                )
+                require(line.startsWith(expectedPrefix)) {
+                    "行为包自检失败：playsound 包装不是" +
+                        "每玩家位置形态"
                 }
                 if (syntax == CommandSyntax.INTERNATIONAL) {
                     require(
@@ -4504,6 +4557,16 @@ object McPlaysoundScanSelfCheck {
                     intlPack.contains("set @s mcw_"),
             ) { "start 清理/stop 只停执行者不对" }
             passed.add("国际语法/曲名优先级/vol0/全音域")
+            // pitch 基岩域钳顶 + 每音玩家位置：
+            // 外来 1000/0/负数不得原样进包。
+            expect(
+                McPlaysoundScan.sanitizedPitch(1000.0) == 256.0 &&
+                    McPlaysoundScan.sanitizedPitch(0.0) == 1.0 &&
+                    McPlaysoundScan.sanitizedPitch(-2.0) == 1.0 &&
+                    McPlaysoundScan.canonicalPlaysound("note.harp", 1.0, 1000.0) ==
+                    "playsound note.harp @s ~ ~ ~ 1 256 1",
+            ) { "pitch 未钳基岩域 0..256" }
+            passed.add("pitch钳256/玩家位置")
 
             // 内容哈希 UUID/版本随内容变
             val (_, receiptA) = McPlaysoundScan
