@@ -1,4 +1,4 @@
-name: 【MC音乐工坊·iOS】Groundbox构建IPA
+name: 【MC音乐工坊·iOS】GitHub macOS构建IPA
 on:
   workflow_dispatch:
   push:
@@ -10,7 +10,7 @@ on:
       - ".github/workflows/midi-ios.yml"
 jobs:
   build:
-    runs-on: groundbox-macos-6vcpu
+    runs-on: macos-26
     defaults:
       run:
         working-directory: midi
