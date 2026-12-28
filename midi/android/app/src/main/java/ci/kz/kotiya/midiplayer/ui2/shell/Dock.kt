@@ -443,8 +443,11 @@ fun ShellDock(
         ) {
             // 原生环形进度：轨道/进度色沿用旧口径；准备中
             // 中心转圈（同 Studio/曲库列表），不与暂停混淆。
+            // 大圆缩小配图标：封面圆 32dp（旧 slot-8
+            // 约 40-44，比 23dp 图标大一圈），环 36，
+            // 音符图标 19 不变，命中槽仍 slotDp
             Box(
-                Modifier.size(slotDp - 2.dp),
+                Modifier.size(36.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 DuetProgressRing(
@@ -455,7 +458,7 @@ fun ShellDock(
                 )
                 Box(
                     Modifier
-                        .size(slotDp - 8.dp)
+                        .size(32.dp)
                         .clip(MochiCapsule)
                         .background(cover.accent.copy(alpha = 0.88f)),
                     contentAlignment = Alignment.Center,

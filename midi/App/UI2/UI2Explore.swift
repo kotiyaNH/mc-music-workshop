@@ -1097,9 +1097,8 @@ extension UI2ExploreView {
                     Text(formatTime(track.duration))
                     if library.isFavorite(track) {
                         Image(systemName: "star.fill")
-                            .foregroundStyle(DesignTokens.isMono
-                                             ? Color.white
-                                             : Color.yellow)
+                            // 收藏状态色保留彩色，黑白灰不灰化
+                            .foregroundStyle(Color.yellow)
                             .transition(
                                 (reduceMotion
                                  || !UI2Motion.elegantEnabled)

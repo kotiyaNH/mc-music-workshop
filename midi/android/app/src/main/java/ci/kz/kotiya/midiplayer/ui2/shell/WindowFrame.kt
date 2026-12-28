@@ -5,10 +5,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,15 +38,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -49,14 +59,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * 玻璃窗口框：标题栏拖动、四边+四角自由缩放（可见细边 +
- * 大抓取区、最小尺寸、松手吸附）、双击最大化（无红绿灯，
- * 关/最小化走任务栏与长按菜单）。
+ * 玻璃窗口框：标题栏整条拖动、四边+四角自由缩放（可见细边 +
+ * 大抓取区、最小尺寸、松手吸附）、左上红绿灯（纯色圆，
+ * 无叉/最小化/最大化符号）、双击标题栏最大化。
  * 活动范围 = 屏幕 + 四周隐藏区（虚拟桌面）：可大部分拖出屏，
  * 屏内至少露 64dp、标题栏上出屏至少留 32dp，仍可抓回；
  * 拖动/缩放增量重基准（过冲当帧丢弃、反向即动、双轴独立），
@@ -319,92 +330,121 @@ fun Win2Frame(
                     ),
                 )
                 .pointerInput(kind) {
-                    detectTapGestures(onPress = {
-                        manager.focus(kind)
-                        tryAwaitRelease()
-                    })
+                    // 聚焦只在 Initial pass 观察按下、绝不消费：
+                    // 旧 detectTapGestures(onPress) 与标题栏拖动/
+                    // 双击/红绿灯同链抢手势，是标题栏拖不动
+                    // 的嫌疑之一。观察式聚焦不拦任何子手势。
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(
+                                PointerEventPass.Initial,
+                            )
+                            if (event.changes.any {
+                                    it.changedToDown()
+                                }
+                            ) {
+                                manager.focus(kind)
+                            }
+                        }
+                    }
                 },
         ) {
             Column(Modifier.fillMaxSize()) {
-                // 标题栏：拖动移动、双击最大化
+                // 标题栏整条可拖（红绿灯除外）：拖动与双击
+                // 同一手势内判定，不再叠第二个
+                // detectTapGestures 抢消费（旧版双击检测器
+                // 在拖动内层先消费 down，拖动见 isConsumed
+                // 直接跳过，整条拖不动）。最大化时拖动
+                // 先还原再跟手，不做死区。
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .height(ShellTokens.TitleBarHeight)
-                        .then(
-                            if (effectiveMaximized) {
-                                Modifier
-                            } else {
-                                Modifier.windowDragGesture(
-                                    // 标题栏直接拖不用长按：
-                                    // 极小 slop 跟手，累积位移
-                                    // 激活时整段补给不滞后
-                                    slopDp = 2f,
-                                    onStart = {
-                                        // 抓取冻结当前显示几何：
-                                        // 动画中途抓也不跳到目标位
-                                        gestureRect =
-                                            displayRectNow.clamped(
-                                                minWFrac, minHFrac,
-                                                bottomLimit, keepXFrac,
-                                                keepYFrac, minYFrac,
-                                            )
-                                        dragging = true
-                                        manager.focus(kind)
-                                        manager.move(
-                                            kind, gestureRect,
+                        .windowDragGesture(
+                            // 直接拖不用长按：极小 slop 跟手，
+                            // 累积位移激活时整段补给不滞后
+                            slopDp = 2f,
+                            onDoubleTap = {
+                                manager.toggleMaximize(kind)
+                            },
+                            onStart = {
+                                if (effectiveMaximized) {
+                                    manager.toggleMaximize(kind)
+                                }
+                                // 抓取冻结当前显示几何：
+                                // 动画中途抓也不跳到目标位；
+                                // 最大化刚还原时显示几何仍是
+                                // 全屏尺寸，改用存档 rect
+                                gestureRect = (
+                                    if (effectiveMaximized) {
+                                        state.rect
+                                    } else {
+                                        displayRectNow
+                                    }
+                                    ).clamped(
+                                        minWFrac, minHFrac,
+                                        bottomLimit, keepXFrac,
+                                        keepYFrac, minYFrac,
+                                    )
+                                dragging = true
+                                manager.focus(kind)
+                                manager.move(kind, gestureRect)
+                            },
+                            onDrag = { drag ->
+                                if (desktopWidthDp > 0f &&
+                                    desktopHeightDp > 0f
+                                ) {
+                                    // 增量加已钳制基准：
+                                    // 过冲当帧丢弃、贴边
+                                    // 反向即动、沿边可滑
+                                    gestureRect =
+                                        gestureRect.copy(
+                                            x = gestureRect.x +
+                                                drag.x /
+                                                density.density /
+                                                desktopWidthDp,
+                                            y = gestureRect.y +
+                                                drag.y /
+                                                density.density /
+                                                desktopHeightDp,
+                                        ).clamped(
+                                            minWFrac, minHFrac,
+                                            bottomLimit,
+                                            keepXFrac, keepYFrac,
+                                            minYFrac,
                                         )
-                                    },
-                                    onDrag = { drag ->
-                                        if (desktopWidthDp > 0f &&
-                                            desktopHeightDp > 0f
-                                        ) {
-                                            // 增量加已钳制基准：
-                                            // 过冲当帧丢弃、贴边
-                                            // 反向即动、沿边可滑
-                                            gestureRect =
-                                                gestureRect.copy(
-                                                    x = gestureRect.x +
-                                                        drag.x /
-                                                        density.density /
-                                                        desktopWidthDp,
-                                                    y = gestureRect.y +
-                                                        drag.y /
-                                                        density.density /
-                                                        desktopHeightDp,
-                                                ).clamped(
-                                                    minWFrac, minHFrac,
-                                                    bottomLimit,
-                                                    keepXFrac, keepYFrac,
-                                                    minYFrac,
-                                                )
-                                            manager.move(
-                                                kind, gestureRect,
-                                            )
-                                        }
-                                    },
-                                    onEnd = { released ->
-                                        dragging = false
-                                        if (released) {
-                                            manager.snapWindow(kind)
-                                        }
-                                        manager.commitLayout()
-                                    },
-                                )
+                                    manager.move(
+                                        kind, gestureRect,
+                                    )
+                                }
+                            },
+                            onEnd = { released ->
+                                dragging = false
+                                if (released) {
+                                    manager.snapWindow(kind)
+                                }
+                                manager.commitLayout()
                             },
                         )
-                        .pointerInput(kind) {
-                            detectTapGestures(onDoubleTap = { manager.toggleMaximize(kind) })
-                        }
                         .padding(
-                            start = ShellTokens.PageMargin,
+                            start = 4.dp,
                             end = ShellTokens.PageMargin,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 安卓标题栏无红绿灯（kotiya 定）：关/
-                    // 最小化/最大化走任务栏点按+长按菜单、
-                    // 桌面图标长按菜单、双击标题栏、返回键
+                    // 红绿灯恢复：纯色圆，无叉/最小化/
+                    // 最大化符号（kotiya 定只去符号）。
+                    TrafficLights(
+                        kind = kind,
+                        onClose = { manager.close(kind) },
+                        onMinimize = {
+                            manager.minimize(kind)
+                        },
+                        onMaximize = {
+                            manager.toggleMaximize(kind)
+                        },
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
@@ -571,6 +611,106 @@ private enum class WindowHideMode { CLOSE, MINIMIZE }
 private fun lerp(start: Float, end: Float, fraction: Float): Float =
     start + (end - start) * fraction.coerceIn(0f, 1f)
 
+/**
+ * 红绿灯：红关/黄最小化/绿最大化，纯色圆无符号
+ * （叉/−/+ 符号已按 kotiya 要求去掉，圆本身保留）。
+ * 布局宽 20、可见圆 13dp、中心距 22dp 成簇不散；
+ * 热区 22x48 相邻中点相接不重叠。子级 clickable
+ * 消费 down，标题栏拖动见 isConsumed 不接管。
+ */
+@Composable
+private fun TrafficLights(
+    kind: Win2Kind,
+    onClose: () -> Unit,
+    onMinimize: () -> Unit,
+    onMaximize: () -> Unit,
+) {
+    Row(
+        horizontalArrangement =
+            androidx.compose.foundation.layout.Arrangement
+                .spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrafficLight(
+            description = "关闭 ${kind.title}",
+            color = Color(0xFFFF5F57),
+            onClick = onClose,
+        )
+        TrafficLight(
+            description = "最小化 ${kind.title}",
+            color = Color(0xFFFEBC2E),
+            onClick = onMinimize,
+        )
+        TrafficLight(
+            description = "最大化或还原 ${kind.title}",
+            color = Color(0xFF28C840),
+            onClick = onMaximize,
+        )
+    }
+}
+
+@Composable
+private fun TrafficLight(
+    description: String,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember(description) {
+        MutableInteractionSource()
+    }
+    val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.82f else 1f,
+        animationSpec = if (
+            ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
+        ) {
+            spring(dampingRatio = 0.6f, stiffness = 600f)
+        } else {
+            snap()
+        },
+        label = "trafficScale",
+    )
+    Box(
+        Modifier.size(width = 20.dp, height = 48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .offset(x = (-1).dp)
+                .size(width = 22.dp, height = 48.dp)
+                .hoverable(interaction)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = description
+                }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                ) { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(13.dp)
+                    .graphicsLayer {
+                        scaleX = scale; scaleY = scale
+                    }
+                    .clip(MochiCapsule)
+                    .background(
+                        if (pressed) {
+                            color.copy(alpha = 0.72f)
+                        } else if (hovered) {
+                            color.copy(alpha = 0.88f)
+                        } else {
+                            color
+                        },
+                    ),
+            )
+        }
+    }
+}
+
 private enum class ResizeEdge {
     LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
 }
@@ -580,27 +720,35 @@ private enum class ResizeEdge {
  * 过 slop 时把已累积位移整段补给 onDrag（不丢 slop 距离、
  * 不滞后手指）；之后逐帧增量。回调经 rememberUpdatedState
  * 恒为最新（桌面尺寸/几何变化不吃 stale 闭包跳变）。
- * 子级已消费的 down（如标题栏内按钮）不接管。
+ * 子级已消费的 down（如红绿灯）不接管。
  * [slopDp] null = 系统 touchSlop（缩放手柄保持原灵敏度）；
  * 标题栏传极小值直接拖、跟手，不用长按。
+ * [onDoubleTap] 与拖动同手势判定：禁止再叠一层
+ * detectTapGestures（内层先消费 down 会让拖动整条失效）。
  */
 @Composable
 private fun Modifier.windowDragGesture(
     slopDp: Float? = null,
+    onDoubleTap: (() -> Unit)? = null,
     onStart: () -> Unit,
     onDrag: (Offset) -> Unit,
     onEnd: (Boolean) -> Unit,
 ): Modifier {
+    val doubleTapNow by rememberUpdatedState(onDoubleTap)
     val startNow by rememberUpdatedState(onStart)
     val dragNow by rememberUpdatedState(onDrag)
     val endNow by rememberUpdatedState(onEnd)
     return this.pointerInput(slopDp) {
         awaitPointerEventScope {
+            var lastTapTime = 0L
+            var lastTapPos = Offset.Zero
             while (true) {
                 val down = awaitPointerEvent().changes
                     .firstOrNull { it.changedToDown() }
                     ?: continue
                 if (down.isConsumed) continue
+                val downTime = down.uptimeMillis
+                val downPos = down.position
                 var total = Offset.Zero
                 var activated = false
                 var done = false
@@ -618,6 +766,32 @@ private fun Modifier.windowDragGesture(
                                 event.type ==
                                     PointerEventType.Release,
                             )
+                            lastTapTime = 0L
+                        } else if (
+                            event.type ==
+                            PointerEventType.Release &&
+                            change.uptimeMillis - downTime <=
+                            viewConfiguration
+                                .longPressTimeoutMillis
+                        ) {
+                            // 未激活的短点按：双击判定
+                            val doubleTap = doubleTapNow
+                            if (doubleTap != null &&
+                                downTime - lastTapTime in
+                                1..viewConfiguration
+                                    .doubleTapTimeoutMillis &&
+                                (downPos - lastTapPos)
+                                    .getDistance() <=
+                                viewConfiguration
+                                    .doubleTapSlop
+                            ) {
+                                change.consume()
+                                lastTapTime = 0L
+                                doubleTap()
+                            } else {
+                                lastTapTime = downTime
+                                lastTapPos = downPos
+                            }
                         }
                         done = true
                     } else if (change.pressed) {
@@ -659,28 +833,36 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         // 手柄边 32dp / 角 36dp（抓取环 14dp 在玻璃外，
         // 其余压窗边）：旧 22dp 太窄手指抓不准、缩放靠猜；
         // 边手柄两端各让 36dp 给角手柄不重叠抢命中。
+        // 手柄不压标题栏内部：旧 TOP 高 32 盖标题上
+        // 18dp、四角 36 盖标题两端、左右手柄盖标题
+        // 两侧，框选整条大半是缩放区拖不动。现 TOP/
+        // 上角只占玻璃外抓取环 14dp，左右手柄从标题
+        // 栏下沿（环 14+标题 48）起，标题整条归拖动
+        // 与红绿灯。
         ResizeEdge.LEFT -> Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
             .width(32.dp)
-            .padding(vertical = 36.dp)
+            .padding(top = 62.dp, bottom = 36.dp)
         ResizeEdge.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
             .width(32.dp)
-            .padding(vertical = 36.dp)
+            .padding(top = 62.dp, bottom = 36.dp)
         ResizeEdge.TOP -> Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(32.dp)
+            .height(14.dp)
             .padding(horizontal = 36.dp)
         ResizeEdge.BOTTOM -> Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .height(32.dp)
             .padding(horizontal = 36.dp)
-        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(36.dp)
-        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(36.dp)
+        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart)
+            .size(width = 36.dp, height = 14.dp)
+        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd)
+            .size(width = 36.dp, height = 14.dp)
         ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(36.dp)
         ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(36.dp)
     }

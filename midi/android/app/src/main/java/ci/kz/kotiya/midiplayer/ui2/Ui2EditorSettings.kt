@@ -171,7 +171,7 @@ internal fun Ui2EditorPanel(
     // 检查器栏：保存状态/草稿说明/真实操作，宽窗右侧分区
     val inspector: @Composable () -> Unit = {
         Ui2Card(Modifier.fillMaxWidth()) {
-                Text(title, color = Win.TextMain, fontSize = 14.sp,
+                Text(title, color = Win.TextMain, fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(8.dp))
@@ -844,7 +844,7 @@ private fun Ui2SettingsDetail(
                     ) { CorePlayer.setMasterVolume(it) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("移调 ${state.transpose} 半音",
-                            color = Win.TextMain, fontSize = 14.sp,
+                            color = Win.TextMain, fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f))
                         Ui2GhostButton("−", repeatable = true) {
@@ -920,7 +920,7 @@ private fun Ui2SettingsDetail(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(entry.name, color = Win.TextMain,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
@@ -1014,7 +1014,7 @@ private fun Ui2SettingsDetail(
                                                 .stripHashPrefix(track.title)
                                             ?: "未命名曲目",
                                         color = Win.TextMain,
-                                        fontSize = 14.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1078,7 +1078,7 @@ private fun Ui2SettingsDetail(
                         ) {
                             Text(
                                 library.trashTitle(file),
-                                color = Win.TextMain, fontSize = 14.sp,
+                                color = Win.TextMain, fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -1240,7 +1240,7 @@ private fun Ui2SettingsDetail(
                             Column(Modifier.weight(1f)) {
                                 Text(item.category.title,
                                     color = Win.TextMain,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     fontWeight =
                                         FontWeight.SemiBold)
                                 Text(item.category.detail,
@@ -1458,7 +1458,7 @@ private fun Ui2SetPickCard(
 
 /**
  * 莫奈套装 + 自定义色（外观区，与 iOS 设置同套同名）：
- * 六套点选整套生效（强调/次强调/底色倾向，写
+ * 七套点选整套生效（强调/次强调/底色倾向，写
  * Ui2AccentStore 即时生效并持久化）；自定义在套装
  * 之外，色相/饱和/明度三滑杆选种子色，生效值经
  * AccentContrast 钳制保双模式 AA、底色不动。
@@ -1472,7 +1472,7 @@ private fun Ui2SetAccentSection() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            "莫奈套装", color = Win.TextMain, fontSize = 15.sp,
+            "外观套装", color = Win.TextMain, fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
@@ -1486,7 +1486,7 @@ private fun Ui2SetAccentSection() {
     for (rowSuites in MonetSuite.all.chunked(2)) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             for (suite in rowSuites) {
                 Ui2SetSuiteCard(
@@ -1499,7 +1499,7 @@ private fun Ui2SetAccentSection() {
                 Spacer(Modifier.weight(1f))
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(16.dp))
     }
     Ui2SetCustomColor()
 }
@@ -1549,7 +1549,7 @@ private fun Ui2SetSuiteCard(
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .semantics {
-                contentDescription = "莫奈套装 ${suite.name}"
+                contentDescription = "外观套装 ${suite.name}"
                 stateDescription = if (selected) {
                     "已选中"
                 } else {
@@ -1562,12 +1562,12 @@ private fun Ui2SetSuiteCard(
         onClick = onClick,
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(12.dp),
+            Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 horizontalArrangement =
-                    Arrangement.spacedBy(6.dp),
+                    Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (color in swatches) {
@@ -1590,7 +1590,7 @@ private fun Ui2SetSuiteCard(
                 Spacer(Modifier.weight(1f))
                 if (selected) {
                     Box(
-                        Modifier.size(22.dp)
+                        Modifier.size(24.dp)
                             .clip(MochiRoundedRectangle(7.dp))
                             .background(Win.Accent),
                         contentAlignment = Alignment.Center,
@@ -1605,7 +1605,7 @@ private fun Ui2SetSuiteCard(
             }
             Text(
                 suite.name, color = Win.TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = if (selected) {
                     FontWeight.Bold
                 } else {
@@ -1655,7 +1655,7 @@ private fun Ui2SetCustomColor() {
             .heightIn(min = 56.dp)
             .clip(Ui2InnerShape)
             .background(Ui2.CardFillSoft)
-            .padding(12.dp),
+            .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -1676,7 +1676,7 @@ private fun Ui2SetCustomColor() {
         Column(Modifier.weight(1f)) {
             Text(
                 "自定义颜色", color = Win.TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = if (selected) {
                     FontWeight.Bold
                 } else {
@@ -1840,11 +1840,11 @@ private fun Ui2SetBlurPreview(percent: Float) {
                 style = Stroke(3f))
         }
         Row(Modifier.fillMaxWidth()) {
-            Text("0%", color = Win.TextDim, fontSize = 10.sp,
+            Text("0%", color = Win.TextDim, fontSize = 11.sp,
                 modifier = Modifier.weight(1f))
-            Text("50%", color = Win.TextDim, fontSize = 10.sp,
+            Text("50%", color = Win.TextDim, fontSize = 11.sp,
                 modifier = Modifier.weight(1f))
-            Text("100%", color = Win.TextDim, fontSize = 10.sp)
+            Text("100%", color = Win.TextDim, fontSize = 11.sp)
         }
     }
 }
@@ -1932,7 +1932,7 @@ private fun Ui2SetSoundModeGrid(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(label, color = Win.TextMain, fontSize = 14.sp,
+                Text(label, color = Win.TextMain, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold, maxLines = 1)
                 if (desc.isNotBlank()) {
                     Text(desc, color = Win.TextDim, fontSize = 11.sp,
@@ -2026,9 +2026,9 @@ private fun Ui2SetSyntaxGrid(
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(labelGlyph.first, color = Win.TextMain,
-                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp, fontWeight = FontWeight.Bold,
                             maxLines = 1)
-                        Text(sample, color = Win.TextDim, fontSize = 10.sp,
+                        Text(sample, color = Win.TextDim, fontSize = 11.sp,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -2042,7 +2042,7 @@ private fun Ui2SetSyntaxGrid(
 private fun Ui2SetModuleIcon(kind: Win2Kind, hidden: Boolean) {
     val ink = if (hidden) Win.TextDisabled else Win.TextMain
     val accent = if (hidden) Win.TextDisabled else Ui2.Accent
-    Canvas(Modifier.size(46.dp)) {
+    Canvas(Modifier.size(48.dp)) {
         val w = size.width
         val h = size.height
         val lw = 3.2f

@@ -1442,11 +1442,10 @@ struct CoverArtView: View, Equatable {
     var onPalette: ((CoverPalette) -> Void)? = nil
     /// Dock 圆钮内禁用长按菜单（与点击冲突），大卡启用
     var menuEnabled = true
-    /// 黑白单色+封面灰度开关（init 时捕获进 Equatable，
-    /// 主题切换时父视图重建本视图、新值参与比较，
-    /// 防 .equatable() 挡住灰度切换）
-    var monoGray: Bool = UI2ThemeStore.shared.isMono
-        && UI2ThemeStore.shared.monoCoverGray
+    /// 封面恒保留彩色（kotiya 定，黑白灰只换
+    /// 背景/文字/强调）；字段保留进 Equatable
+    /// 兼容既有比较，恒 false 不灰化。
+    var monoGray: Bool = false
 
     @State private var signature: MidiCoverSignature?
     @State private var customImage: UIImage?

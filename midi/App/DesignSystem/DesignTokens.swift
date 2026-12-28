@@ -32,33 +32,48 @@ enum DesignTokens {
         return adaptive(dark: UIColor(rgb: suite.dark),
                         light: UIColor(rgb: suite.light))
     }
-    /// 主文字/图标：深白 / 浅近黑
-    static let ink = adaptive(
-        dark: UIColor(rgb: 0xF5F0E9),
-        light: UIColor(rgb: 0x2D2520))
+    /// 主文字/图标：深白 / 浅近黑。黑白灰（风格
+    /// 或套装）只换背景/文字/强调为中性灰阶，
+    /// 功能彩色（红绿灯/彩虹卡/封面/状态）不灰化。
+    static var ink: Color {
+        UI2ThemeStore.shared.isMonoAppearance
+            ? adaptive(dark: UIColor(rgb: 0xF2F2F2),
+                       light: UIColor(rgb: 0x1C1C1E))
+            : adaptive(dark: UIColor(rgb: 0xF5F0E9),
+                       light: UIColor(rgb: 0x2D2520))
+    }
     /// 次级文字：双态暖灰实色（深 #C4B5A5
     /// 9.0:1 / 浅 #5C4F43 7.5:1，卡面 7.8/6.4:1）。
     /// 旧深纯白 72% 冷、浅暖棕，深浅色相不一。
-    static let inkSecondary = adaptive(
-        dark: UIColor(rgb: 0xC4B5A5),
-        light: UIColor(rgb: 0x5C4F43))
+    static var inkSecondary: Color {
+        UI2ThemeStore.shared.isMonoAppearance
+            ? adaptive(dark: UIColor(rgb: 0xC7C7CC),
+                       light: UIColor(rgb: 0x48484A))
+            : adaptive(dark: UIColor(rgb: 0xC4B5A5),
+                       light: UIColor(rgb: 0x5C4F43))
+    }
     /// 弱文字：恒弱于次级一档（深 #AEA08F
     /// 7.0:1 / 浅 #6E6053 5.8:1，卡面 6.1/4.9:1）。
     /// 旧浅 #65584C 比次级 #6E6258 还深，
     /// 层级倒挂（弱字抢次级），本批修正。
-    static let inkTertiary = adaptive(
-        dark: UIColor(rgb: 0xAEA08F),
-        light: UIColor(rgb: 0x6E6053))
+    static var inkTertiary: Color {
+        UI2ThemeStore.shared.isMonoAppearance
+            ? adaptive(dark: UIColor(rgb: 0xAEAEB2),
+                       light: UIColor(rgb: 0x636366))
+            : adaptive(dark: UIColor(rgb: 0xAEA08F),
+                       light: UIColor(rgb: 0x6E6053))
+    }
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
     static var danger: Color {
-        themed(adaptive(dark: UIColor(rgb: 0xFF8A80),
-                        light: UIColor(rgb: 0xC62F35)))
+        // 状态色恒保留彩色，黑白灰也不灰化
+        adaptive(dark: UIColor(rgb: 0xFF8A80),
+                 light: UIColor(rgb: 0xC62F35))
     }
     /// 成功状态字：旧写死 0x1F8A4C 浅底 3.94:1。
     static var success: Color {
-        themed(adaptive(dark: UIColor(rgb: 0x4CC38A),
-                        light: UIColor(rgb: 0x177A44)))
+        adaptive(dark: UIColor(rgb: 0x4CC38A),
+                 light: UIColor(rgb: 0x177A44))
     }
     /// 卡片面（27.8.30 抬一档分层）：深暖白 9% /
     /// 浅 #EFE6D8（对画布 1.16:1，旧 1.11:1
@@ -177,14 +192,10 @@ enum DesignTokens {
         UI2ThemeStore.shared.accentColor
     }
     static var duetCanvas: Color { canvas }
-    static let duetInk = adaptive(
-        dark: UIColor(rgb: 0xF5F0E9),
-        light: UIColor(rgb: 0x2D2520))
-    /// 与 inkSecondary 同值同源，禁再各写一份
-    /// 漂移成两套次级色。
-    static let duetInkSecondary = adaptive(
-        dark: UIColor(rgb: 0xC4B5A5),
-        light: UIColor(rgb: 0x5C4F43))
+    /// 与 ink 同源（黑白灰时中性灰阶），禁再
+    /// 各写一份漂移成两套文字色。
+    static var duetInk: Color { ink }
+    static var duetInkSecondary: Color { inkSecondary }
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
     static var topBarScrim: Color {
@@ -454,17 +465,31 @@ struct MonetSuite: Identifiable, Hashable {
               cardStrongLightHex: 0xE7D9BC,
               panelDarkHex: 0x2A2519,
               lineHex: 0xD9AE4A),
+        // 黑白灰：只换背景/文字/强调；深色纯黑底
+        // （iOS #000000，安卓同套深灰 #121212），
+        // 红绿灯/彩虹卡/封面/状态色保留彩色。
+        .init(id: "mono", name: "黑白灰",
+              accentDarkHex: 0xE8E8E8,
+              accentLightHex: 0x2B2B2B,
+              secondaryDarkHex: 0xBDBDBD,
+              secondaryLightHex: 0x5A5A5A,
+              canvasDarkHex: 0x000000,
+              canvasLightHex: 0xF7F7F7,
+              cardLightHex: 0xEDEDED,
+              cardStrongLightHex: 0xE0E0E0,
+              panelDarkHex: 0x1C1C1E,
+              lineHex: 0x9A9A9A),
     ]
     static let fallback = all[0]
 
     /// 旧单色板 id 迁移（27.8.33 前九色）：
     /// 鸢尾紫→睡莲紫蓝、日出橘→陶土橙、
-    /// 中性黑白→雾蓝灰，其余同 id 归入同名套装。
+    /// 中性黑白→黑白灰，其余同 id 归入同名套装。
     static func migratedID(_ saved: String?) -> String {
         switch saved {
         case "iris": return "lily"
         case "sunrise": return "duet"
-        case "neutral": return "cobalt"
+        case "neutral": return "mono"
         case "custom": return "custom"
         default:
             return all.contains { $0.id == saved }
@@ -589,11 +614,18 @@ final class UI2ThemeStore: ObservableObject {
         customHex = savedCustom.map {
             UInt32(clamping: $0) & 0xFFFFFF
         } ?? Self.defaultCustomHex
+        // 封面恒保留彩色（kotiya 定）：旧默认灰度
+        // 废止，未显式开启过的一律彩色
         monoCoverGray = d.object(forKey: "ui2MonoCoverGray")
-            as? Bool ?? true
+            as? Bool ?? false
     }
 
     var isMono: Bool { style == .mono }
+    /// 黑白灰外观生效（单色风格或黑白灰套装）：
+    /// 只驱动背景/文字/强调中性化，功能彩色不跟随
+    var isMonoAppearance: Bool {
+        isMono || accentID == "mono"
+    }
     var isCustom: Bool { accentID == Self.customID }
 
     /// 当前套装（自定义/单色时底色倾向回默认套装，
@@ -656,9 +688,14 @@ final class UI2ThemeStore: ObservableObject {
         return Color(hex: suite.lineHex)
     }
 
-    // 底色倾向（单色/自定义恒默认陶土橙底）
+    // 底色倾向：单色风格走黑白灰套装（深纯黑/
+    // 浅近白，背景随套装变）；自定义恒默认底
     private var tintSuite: MonetSuite {
-        (isMono || isCustom) ? MonetSuite.fallback : suite
+        if isMono {
+            return MonetSuite.all.first { $0.id == "mono" }
+                ?? MonetSuite.fallback
+        }
+        return isCustom ? MonetSuite.fallback : suite
     }
     var suiteCanvas: (dark: UInt32, light: UInt32) {
         (tintSuite.canvasDarkHex, tintSuite.canvasLightHex)
@@ -695,23 +732,11 @@ extension DesignTokens {
             : Color(hex: UI2ThemeStore.shared.accentDarkHex)
     }
 
-    /// 彩色转主题色：单色模式取同明度灰阶，
-    /// 莫奈模式原样。工坊彩卡/设置图标/环境光走此口。
-    static func themed(_ color: Color) -> Color {
-        guard isMono else { return color }
-        // 动态色先按当前 trait 解析再取 RGB，
-        // 否则 getRed 失败原样返回，单色漏彩
-        let ui = UIColor(color).resolvedColor(
-            with: UITraitCollection.current)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-        var a: CGFloat = 0
-        guard ui.getRed(&r, green: &g, blue: &b,
-                        alpha: &a) else { return color }
-        let lum = 0.299 * r + 0.587 * g + 0.114 * b
-        return Color(uiColor: UIColor(
-            red: lum, green: lum, blue: lum, alpha: a))
-    }
+    /// 功能彩色恒原样：黑白灰只换背景/文字/
+    /// 强调，红绿灯/彩虹卡/封面/状态色/设置图标
+    /// 保留彩色（kotiya 定，双端同口径）。
+    static func themed(_ color: Color) -> Color { color }
     static func themed(hex: UInt32) -> Color {
-        themed(Color(hex: hex))
+        Color(hex: hex)
     }
 }

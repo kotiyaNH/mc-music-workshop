@@ -191,9 +191,11 @@ struct UI2SettingsSheet: View {
         ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading,
                        // 手机模块组卡间 16；平板原档
-                       spacing: phoneForm
+                       // 设置层级：组间手机/横屏 16、
+                       // 平板竖屏 24（4 倍数体系）
+                       spacing: phoneForm || isLandscape
                            ? DesignTokens.gap
-                           : (isLandscape ? 14 : 22)) {
+                           : DesignTokens.sectionGap) {
                     if let statusText {
                         Text(statusText)
                             .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
@@ -211,7 +213,7 @@ struct UI2SettingsSheet: View {
                         // 等高会留大片空洞），宽换高少滚动
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading,
-                                   spacing: 14) {
+                                   spacing: 16) {
                                 appearanceGroup
                                 syntaxGroup
                                 aboutGroup
@@ -220,7 +222,7 @@ struct UI2SettingsSheet: View {
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
                             VStack(alignment: .leading,
-                                   spacing: 14) {
+                                   spacing: 16) {
                                 playbackGroup
                                 modulesGroup
                                 libraryGroup
@@ -585,21 +587,21 @@ struct UI2SettingsSheet: View {
             }
         } else {
         VStack(alignment: .leading,
-               spacing: isLandscape ? 7 : 10) {
-            // 标题深字、图标橙点缀，删彩虹分组色
-            HStack(spacing: 6) {
+               spacing: DesignTokens.titleGap) {
+            // 分组标题 17 粗（与手机模块头同档，
+            // 高于行标题 15），图标强调色点缀
+            HStack(spacing: DesignTokens.titleGap) {
                 Image(systemName: icon)
                     .foregroundStyle(DesignTokens.accent)
                 Text(title)
                     .foregroundStyle(DesignTokens.ink)
             }
-            .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
-            .tracking(1)
+            .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
             VStack(alignment: .leading,
-                   spacing: isLandscape ? 10 : 14) {
+                   spacing: DesignTokens.gap) {
                 content()
             }
-            .padding(isLandscape ? 14 : 18)
+            .padding(DesignTokens.gap)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DesignTokens.card,
                         in: RoundedRectangle(
@@ -617,7 +619,7 @@ struct UI2SettingsSheet: View {
                            subtitle: String? = nil,
                            isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
@@ -638,7 +640,7 @@ struct UI2SettingsSheet: View {
                            destructive: Bool = false,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 24)
@@ -672,8 +674,8 @@ struct UI2SettingsSheet: View {
                             .foregroundStyle(
                                 selection.wrappedValue == option.0
                                     ? DesignTokens.primaryInk : DesignTokens.ink)
-                            .padding(.horizontal, 15)
-                            .padding(.vertical, 9)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
                             .background(
                                 selection.wrappedValue == option.0
                                     ? DesignTokens.primaryFill
@@ -703,7 +705,7 @@ struct UI2SettingsSheet: View {
                 ($0.rawValue, $0.label)
             }, selection: $themeModeRaw)
             // 主题风格双卡（预览色块可视化选择）
-            HStack(spacing: 12) {
+            HStack(spacing: 16) {
                 styleCard(.monet)
                 styleCard(.mono)
             }
@@ -712,7 +714,7 @@ struct UI2SettingsSheet: View {
             // 自定义在套装之外、只换强调色。
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("莫奈套装")
+                    Text("外观套装")
                         .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                         .foregroundStyle(DesignTokens.ink)
                     Spacer()
@@ -727,9 +729,9 @@ struct UI2SettingsSheet: View {
                     }
                 }
                 LazyVGrid(columns: [
-                    GridItem(.flexible(), spacing: 12),
-                    GridItem(.flexible(), spacing: 12),
-                ], spacing: 12) {
+                    GridItem(.flexible(), spacing: 16),
+                    GridItem(.flexible(), spacing: 16),
+                ], spacing: 16) {
                     ForEach(MonetSuite.all) { suite in
                         suiteCard(suite)
                     }
@@ -743,10 +745,8 @@ struct UI2SettingsSheet: View {
             }
             .opacity(themeStore.isMono ? 0.45 : 1)
             .disabled(themeStore.isMono)
-            toggleRow("单色封面灰度",
-                      subtitle: "仅黑白单色时生效",
-                      isOn: $themeStore.monoCoverGray)
-            VStack(alignment: .leading, spacing: 6) {
+            // 封面恒保留彩色，不设灰度开关
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("窗口模糊")
                         .scaledFont(size: 15, weight: .medium, relativeTo: .body)
@@ -789,8 +789,8 @@ struct UI2SettingsSheet: View {
         return Button {
             themeStore.style = style
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
                     ForEach(Array(swatches.enumerated()),
                             id: \.offset) { _, color in
                         // 圆角方色块 16（禁圆点装饰）：
@@ -813,7 +813,7 @@ struct UI2SettingsSheet: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(DesignTokens.primaryInk)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .background(DesignTokens.primaryFill,
                                         in: Circle())
                     }
@@ -822,7 +822,7 @@ struct UI2SettingsSheet: View {
                     .scaledFont(size: 15, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
             }
-            .padding(12)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             // 嵌在分组卡内：靠更实一档底色分层，
             // 不再同色卡套卡 + 描边硬撑；选中才描边
@@ -854,7 +854,7 @@ struct UI2SettingsSheet: View {
             themeStore.accentID = suite.id
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(Array([suite.color,
                                    suite.secondaryColor,
                                    canvasTint].enumerated()),
@@ -879,7 +879,7 @@ struct UI2SettingsSheet: View {
                                           weight: .bold))
                             .foregroundStyle(
                                 DesignTokens.onAccent)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                             .background(
                                 DesignTokens.accent,
                                 in: RoundedRectangle(
@@ -888,14 +888,14 @@ struct UI2SettingsSheet: View {
                     }
                 }
                 Text(suite.name)
-                    .scaledFont(size: 14,
+                    .scaledFont(size: 15,
                                 weight: selected
                                     ? .bold : .medium,
                                 relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
             }
-            .padding(12)
+            .padding(16)
             .frame(maxWidth: .infinity,
                    minHeight: 56, alignment: .leading)
             .background(DesignTokens.cardStrong,
@@ -912,7 +912,7 @@ struct UI2SettingsSheet: View {
                 style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel("莫奈套装 \(suite.name)")
+        .accessibilityLabel("外观套装 \(suite.name)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -932,9 +932,9 @@ struct UI2SettingsSheet: View {
                     .stroke(DesignTokens.glassStroke,
                             lineWidth:
                                 DesignTokens.glassStrokeWidth))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("自定义颜色")
-                    .scaledFont(size: 14,
+                    .scaledFont(size: 15,
                                 weight: selected
                                     ? .bold : .medium,
                                 relativeTo: .subheadline)
@@ -981,7 +981,7 @@ struct UI2SettingsSheet: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("选择自定义强调色")
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, minHeight: 56)
         .background(DesignTokens.cardStrong,
                     in: RoundedRectangle(
@@ -1096,7 +1096,7 @@ struct UI2SettingsSheet: View {
                 .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             ForEach(SettingsModuleKind.allCases) { kind in
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Image(systemName: kind.icon)
                         .foregroundStyle(DesignTokens.ink.opacity(0.7))
                         .frame(width: 24)
@@ -1143,15 +1143,15 @@ struct UI2SettingsSheet: View {
               Button {
                 selectSoundFont(item)
               } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Image(systemName: item.isDownloadable
                           && !item.isDownloaded
                           ? "arrow.down.circle" : "music.note")
                         .foregroundStyle(DesignTokens.inkSecondary)
                         .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(item.shortName)
-                            .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
+                            .scaledFont(size: 15, weight: .medium, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.ink)
                             .lineLimit(1)
                         Text(item.isDownloadable && !item.isDownloaded
@@ -1221,9 +1221,9 @@ struct UI2SettingsSheet: View {
             // 曲库文件组懒加载：全库数百首不全量建行，
             // 滚动到哪建哪（间距与组内档一致）。
             LazyVStack(alignment: .leading,
-                       spacing: isLandscape ? 10 : 14) {
+                       spacing: DesignTokens.gap) {
                 ForEach(library.tracks) { track in
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                              style: .continuous)
@@ -1232,9 +1232,9 @@ struct UI2SettingsSheet: View {
                                 .foregroundStyle(DesignTokens.ink.opacity(0.75))
                         }
                         .frame(width: 40, height: 40)
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(library.displayTitle(for: track))
-                                .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
+                                .scaledFont(size: 15, weight: .medium, relativeTo: .subheadline)
                                 .foregroundStyle(DesignTokens.ink)
                                 .lineLimit(1)
                             Text(track.subtitle(displayTitle: library.displayTitle(for: track)))
@@ -1288,14 +1288,14 @@ struct UI2SettingsSheet: View {
             if !trashFiles.isEmpty {
                 Divider().overlay(DesignTokens.glassStroke)
                 Text("回收站（\(trashFiles.count) 首）")
-                    .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
+                    .scaledFont(size: 15, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink.opacity(0.8))
                 LazyVStack(alignment: .leading,
-                           spacing: isLandscape ? 10 : 14) {
+                           spacing: DesignTokens.gap) {
                     ForEach(trashFiles, id: \.path) { trashed in
-                        HStack(spacing: 10) {
+                        HStack(spacing: 12) {
                             Text(trashDisplayTitle(trashed))
-                                .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
+                                .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                                 .foregroundStyle(DesignTokens.ink)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -1452,7 +1452,7 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             ForEach(storageItems) { item in
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Button {
                         if storageSelected.contains(item.category) {
                             storageSelected.remove(item.category)
@@ -1476,9 +1476,9 @@ struct UI2SettingsSheet: View {
                     .opacity(item.bytes == 0 ? 0.35 : 1)
                     .accessibilityLabel(
                         "选择清理\(item.category.title)")
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(item.category.title)
-                            .scaledFont(size: 14, weight: .medium, relativeTo: .subheadline)
+                            .scaledFont(size: 15, weight: .medium, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.ink)
                         Text(item.category.detail)
                             .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
@@ -1493,7 +1493,7 @@ struct UI2SettingsSheet: View {
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Text("已选可释放 "
                      + ByteCountFormatter.string(
                         fromByteCount: storageSelectedBytes,
@@ -1536,7 +1536,7 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text(AppInfo.version)
-                    .scaledFont(size: 14, weight: .regular, design: .monospaced, relativeTo: .subheadline)
+                    .scaledFont(size: 13, weight: .regular, design: .monospaced, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             HStack {
@@ -1545,7 +1545,7 @@ struct UI2SettingsSheet: View {
                     .foregroundStyle(DesignTokens.ink)
                 Spacer()
                 Text("\(library.tracks.count) 首")
-                    .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
+                    .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
             actionRow("使用说明", icon: "questionmark.circle") {
@@ -1596,7 +1596,7 @@ struct UI2SettingsSheet: View {
             Text("记录崩溃、错误与关键操作，只存本机不自动上传。")
                 .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
-            HStack(spacing: 18) {
+            HStack(spacing: 16) {
                 Button {
                     showLogs.toggle()
                     if showLogs {
@@ -1606,7 +1606,7 @@ struct UI2SettingsSheet: View {
                 } label: {
                     Label(showLogs ? "收起" : "查看",
                           systemImage: "doc.text.magnifyingglass")
-                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                        .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.ink)
                         .expandedTouchTarget(horizontal: 6,
                                              vertical: 14)
@@ -1616,7 +1616,7 @@ struct UI2SettingsSheet: View {
                     exportLogs()
                 } label: {
                     Label("导出", systemImage: "square.and.arrow.up")
-                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                        .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.ink)
                         .expandedTouchTarget(horizontal: 6,
                                              vertical: 14)
@@ -1626,7 +1626,7 @@ struct UI2SettingsSheet: View {
                     presentation = .clearLogs
                 } label: {
                     Label("清空", systemImage: "trash")
-                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                        .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.danger)
                         .expandedTouchTarget(horizontal: 6,
                                              vertical: 14)
@@ -1702,7 +1702,7 @@ struct UI2SettingsSheet: View {
                 .accessibilityLabel("关闭说明")
             }
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     helpLine("导入", "左下角「…」导入 .mid/.midi、"
                              + ".sf2 音色或同步包。")
                     helpLine("播放", "点大卡白色播放键；右下圆形封面"
@@ -1728,7 +1728,7 @@ struct UI2SettingsSheet: View {
     }
 
     private func helpLine(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)

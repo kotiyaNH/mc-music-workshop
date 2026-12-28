@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.35}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-133}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-99}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.36}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-134}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-100}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -549,10 +549,10 @@ grep -q "MochiFilterSegmented" midi/android/app/src/main/java/ci/kz/kotiya/midip
 grep -q "回收站" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt \
   || bad "回收站动作钮丢失（功能一项不少）"
 # 窗口系统保留原实现（主打卖点，库组件不许碰）；
-# 27.8.34 kotiya 定安卓红绿灯去掉、其它图标留，关/最小化走任务栏与长按菜单
-if grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt; then
-  bad "安卓红绿灯回归（27.8.34 已摘除）"
-fi
+# 27.8.36 kotiya 纠正：红绿灯圆保留，只去叉/最小化/
+# 最大化符号（27.8.34 整组删是误读，禁再删）
+grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
+  || bad "安卓红绿灯圆丢失（只去符号不去圆）"
 grep -q "windowDragGesture" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
   || bad "窗口拖动系统被动"
 echo "Mochi 重构门通过"
@@ -610,9 +610,10 @@ if grep -rn "RoundedCornerShape(" midi/android/app/src/main/java --include='*.kt
   bad "RoundedCornerShape 回归，应 MochiRoundedRectangle/MochiCapsule"
   grep -rn "RoundedCornerShape(" midi/android/app/src/main/java --include='*.kt' | head -5
 fi
-# 装饰描边：.border 只许选中环（≤8 处且每处带选中环注释上下文）
+# 装饰描边：.border 只许选中环（≤9 处；27.8.36
+# 方式彩虹卡选中橙环占第9处，非装饰描边）
 BORDER_N=$(grep -rn '\.border(' midi/android/app/src/main/java --include='*.kt' | wc -l)
-[ "$BORDER_N" -le 8 ] || bad ".border $BORDER_N 处超选中环上限8，装饰描边回归"
+[ "$BORDER_N" -le 9 ] || bad ".border $BORDER_N 处超选中环上限9，装饰描边回归"
 # 阴影白名单：Modifier.shadow 只许浮层（≤4 处）
 SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' | wc -l)
 [ "$SHADOW_N" -le 4 ] || bad ".shadow $SHADOW_N 处超浮层白名单上限4"
@@ -1312,15 +1313,21 @@ say "6al. 平板闪退/顶栏两行/莫奈套装/开屏平板门 (27.8.34)"
 ! grep -q 'getBoolean("bucketLineCapManual"' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊裸读bucketLineCapManual回归首帧闪退"
 grep -q "AppLog.install" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "AppLog冷启动安装丢失崩溃无日志"
 grep -q "isFinite" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "窗口几何NaN兜底丢失"
-# 安卓红绿灯摘除、标题栏直接拖小slop
-! grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓红绿灯回归"
+# 安卓红绿灯恢复纯色圆无符号、标题栏直接拖小slop
+grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓红绿灯丢失"
 grep -q "slopDp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "标题栏直接拖小slop丢失"
 grep -q "import androidx.compose.foundation.layout.width" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "WindowFrame width import误删ResizeHandle编译挂"
 # 申请全部文件用途窗置顶:确认窗在选择器Dialog之后组合
 python3 - <<'PYEOF' || bad "申请全部文件用途窗被选择器覆盖回归"
 import pathlib
 t=pathlib.Path("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/FilePicker.kt").read_text()
-assert t.rfind("MochiConfirmationDialog(") > t.find("    Dialog(")
+# 确认框须在选择器 Dialog 窗口内部（Dialog 起点之后、
+# 其内容 BoxWithConstraints 闭合之前），Dialog 外组合
+# 无论顺序都在主窗口层被独立 Dialog 窗口盖住
+d=t.find("    Dialog(")
+c=t.rfind("MochiConfirmationDialog(")
+assert d < c
+assert t[c:].find("        }\n    }\n}") >= 0
 PYEOF
 # 拆分无歌不误荐9000双端
 grep -q "暂无歌曲数据" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓无歌拆分默认档丢失"
@@ -1354,6 +1361,44 @@ grep -q "@ViewBuilder content: @escaping () -> Content" midi/App/UI2/SettingsUI.
 grep -q "import androidx.compose.foundation.layout.ExperimentalLayoutApi" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "Ui2Onboarding缺ExperimentalLayoutApi import"
 grep -q "@OptIn(ExperimentalLayoutApi::class)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "Ui2Onboarding systemBarsIgnoringVisibility未OptIn编译挂"
 echo "编译修复门通过"
+
+say "6ao. 红绿灯恢复/标题整条拖/白渐变清零/方式彩虹/黑白灰/底栏圆/顶底渐变/设置层级门 (27.8.36 双端外观同步)"
+WF=midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt
+grep -q "0xFFFF5F57" $WF || bad "红绿灯红圆丢失"
+grep -q "0xFFFEBC2E" $WF || bad "红绿灯黄圆丢失"
+grep -q "0xFF28C840" $WF || bad "红绿灯绿圆丢失"
+! grep -q 'symbol = ' $WF || bad "红绿灯符号回归(只去符号留圆)"
+grep -q "onDoubleTap" $WF || bad "标题栏双击同手势判定丢失"
+! grep -q "detectTapGestures(onDoubleTap" $WF || bad "标题栏双击检测器叠层回归整条拖不动"
+grep -q "PointerEventPass.Initial" $WF || bad "聚焦观察式手势丢失"
+grep -q "height(14.dp)" $WF || bad "缩放手柄压标题栏回归"
+! grep -rn "Color.White.copy(alpha = 0.10f)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt | grep -q . || bad "卡片白色渐变回归"
+grep -q "cardColor" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式卡彩虹色丢失"
+grep -q "0xFFB3261E" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式卡彩虹红丢失"
+grep -q '"mono", "黑白灰"' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "黑白灰套装丢失"
+grep -q "size(32.dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "底栏封面圆未缩小"
+grep -q "顶底渐变模糊" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "顶底渐变模糊丢失"
+# iOS 外观同步：黑白灰纯黑底/彩虹卡/底栏圆/顶底渐变
+grep -q 'id: "mono", name: "黑白灰"' midi/App/DesignSystem/DesignTokens.swift || bad "iOS黑白灰套装丢失"
+grep -q "canvasDarkHex: 0x000000" midi/App/DesignSystem/DesignTokens.swift || bad "iOS黑白灰非纯黑底"
+grep -q "0x121212" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓黑白灰非深灰底"
+grep -q "isMonoAppearance" midi/App/DesignSystem/DesignTokens.swift || bad "iOS黑白灰文字中性化丢失"
+grep -q "val isMono" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓黑白灰文字中性化丢失"
+# 功能彩色保留：封面恒彩色/状态色不灰化/红绿灯同色
+grep -q "var monoGray: Bool = false" midi/App/CoverArt/MidiCoverArtEngine.swift || bad "iOS封面灰化回归"
+! grep -q "单色封面灰度" midi/App/UI2/SettingsUI.swift || bad "iOS封面灰度开关回归"
+grep -q "0xFF5F57" midi/App/UI2/UI2Shell.swift || bad "iOS红绿灯红圆丢失"
+grep -q "var cardColor" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹色丢失"
+grep -q "0xB3261E" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹红丢失"
+grep -q "min(size - 16, 40)" midi/App/UI2/UI2Shell.swift || bad "iOS底栏封面圆未缩小"
+grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "iOS顶渐变模糊丢失"
+grep -q "GradientBlurScrim(edge: .bottom" midi/App/UI2/UI2Shell.swift || bad "iOS底渐变模糊丢失"
+# 设置层级：分组17/行15 双端，旧14行标题与非4倍数间距清零
+grep -q "scaledFont(size: 17, weight: .bold, relativeTo: .headline)" midi/App/UI2/SettingsUI.swift || bad "iOS设置分组标题非17"
+! grep -q "spacing: 14\|spacing: 18\|spacing: 10\|spacing: 6\|spacing: [123])" midi/App/UI2/SettingsUI.swift || bad "iOS设置非4倍数间距回归"
+! grep -q "fontSize = 14.sp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "安卓设置14行标题回归"
+grep -q "fontSize = 17.sp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓设置分组标题非17"
+echo "27.8.36 双端批门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

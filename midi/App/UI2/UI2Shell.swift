@@ -395,6 +395,18 @@ struct UI2Dock: View {
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
             value: isLandscape)
+        // 底栏渐变模糊：垫 Dock 背后向上化开，
+        // 内容滑近底栏先成色雾；不盖 Dock 本体、
+        // 不拦触摸，画布色随套装变。
+        .background(alignment: .bottom) {
+            GradientBlurScrim(edge: .bottom,
+                              height: 140,
+                              strength: 0.9)
+                .frame(width: UIScreen.main.bounds.width)
+                .offset(y: DesignTokens
+                    .windowBottomSafeInset)
+                .allowsHitTesting(false)
+        }
     }
 
     // MARK: 左：导入菜单
@@ -536,7 +548,8 @@ struct UI2DockCoverButton: View {
             Image(systemName: "music.note")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(DesignTokens.inkSecondary)
-                .frame(width: size, height: size)
+                .frame(width: coverDiameter,
+                       height: coverDiameter)
                 .background(Circle()
                     .fill(DesignTokens.ink.opacity(0.08)))
                 .overlay(Circle().stroke(
@@ -545,8 +558,15 @@ struct UI2DockCoverButton: View {
         }
     }
 
-    /// 封面直径：48 总径减进度环占位（环外径 48）
-    private var coverDiameter: CGFloat { size - 4 }
+    /// 封面大圆缩小配图标（kotiya 定，双端）：
+    /// 视觉封面 40、进度环 44，命中仍整钮 56，
+    /// 不再 52 大圆压过 20 图标。
+    private var coverDiameter: CGFloat {
+        min(size - 16, 40)
+    }
+    private var ringDiameter: CGFloat {
+        coverDiameter + 4
+    }
 
     /// 仅当前曲封面 palette 上报播放弱光；
     /// 未播放时展示的首曲不上报，保持中性底。
@@ -559,7 +579,7 @@ struct UI2DockCoverButton: View {
     // MARK: 进度环（叶子观察时钟，15fps 只重绘环）
 
     private var progressRing: some View {
-        UI2DockProgressRingLeaf(size: size)
+        UI2DockProgressRingLeaf(size: ringDiameter)
     }
 
     // MARK: 无障碍
@@ -680,6 +700,18 @@ struct UI2RootView: View {
                                 })
                         }
                 }
+                // 顶/底渐变模糊（双端同口径）：画布色
+                // 色雾随套装变，不拦触摸；底雾在 Dock
+                // 之下化开滑入内容，顶雾压内容上沿，
+                // 栏体本身不被洗白。
+                VStack(spacing: 0) {
+                    GradientBlurScrim(edge: .top,
+                                      height: 96,
+                                      strength: 0.85)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
             .onAppear {
                 if tabletForm == nil {
@@ -1137,13 +1169,13 @@ struct UI2RootView: View {
             // 红绿灯命中 44×44、中心距 44 不重叠
             // （旧宽 28+间距 8，横向命中差 16）
             HStack(spacing: 0) {
-                trafficButton(color: .red, label: "关闭窗口") {
+                trafficButton(color: Color(hex: 0xFF5F57), label: "关闭窗口") {
                     closeWindow(item)
                 }
-                trafficButton(color: .yellow, label: "最小化窗口") {
+                trafficButton(color: Color(hex: 0xFEBC2E), label: "最小化窗口") {
                     minimizeWindow(item)
                 }
-                trafficButton(color: .green, label: "最大化窗口") {
+                trafficButton(color: Color(hex: 0x28C840), label: "最大化窗口") {
                     toggleMaximizeWindow(item)
                 }
                 // 拖动区只罩标题+空白，不罩红绿灯：
@@ -1273,7 +1305,7 @@ private struct UI2DockProgressRingLeaf: View {
                                            lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: size - 2, height: size - 2)
+        .frame(width: size, height: size)
         .allowsHitTesting(false)
     }
 

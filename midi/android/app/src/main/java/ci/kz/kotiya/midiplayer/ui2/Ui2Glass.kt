@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
@@ -172,8 +171,8 @@ internal fun rememberPressScale(
     return scale
 }
 
-/** 实色卡片容器（非玻璃层）：MochiSurface 换芯，顶部
- *  高光渐变保留、零装饰描边；[onClick] 非空时整卡可点（按压指示+焦点环
+/** 实色卡片容器（非玻璃层）：MochiSurface 换芯，纯色
+ *  实底无白色渐变、零装饰描边；[onClick] 非空时整卡可点（按压指示+焦点环
  *  由库给），为空时纯容器与旧版一致。签名兼容既有调用，
  *  onClick 为新增可选参。 */
 @Composable
@@ -190,24 +189,9 @@ internal fun Ui2Card(
         contentColor = Win.TextMain,
         onClick = onClick,
     ) {
-        // 旧版渐变层 fillMaxWidth 使卡恒满宽，内层照此保宽，
-        // 渐变才横贯整卡不随内容收缩
+        // 卡片纯色实底：白色渐变清零（kotiya 定），
+        // 深浅都不叠白渐变高光层。
         Box(Modifier.fillMaxWidth()) {
-            // 顶部高光渐变只深色：浅色实卡（F3EDE3 系）
-            // 叠白渐变会洗成灰褐，浅色删渐变保实色。
-            if (Win.isDark) {
-                Box(
-                    Modifier.fillMaxWidth().height(46.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.10f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        ),
-                )
-            }
             Column(
                 Modifier.fillMaxWidth()
                     .padding(ShellTokens.CardPadding),
@@ -663,7 +647,7 @@ internal fun Ui2SliderRow(
             Text(
                 title,
                 color = if (onDark) Color.White else Win.TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f))
@@ -743,7 +727,7 @@ internal fun Ui2SectionHeader(
         Text(
             title,
             color = if (onDark) Color.White else Win.TextMain,
-            fontSize = 16.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false))
@@ -778,7 +762,7 @@ internal fun PhoneModuleHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            title, color = Win.TextMain, fontSize = 16.sp,
+            title, color = Win.TextMain, fontSize = 17.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),

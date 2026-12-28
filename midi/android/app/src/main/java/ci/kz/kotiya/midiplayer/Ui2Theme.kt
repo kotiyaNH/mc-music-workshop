@@ -248,15 +248,24 @@ internal data class MonetSuite(
                 0x1B1811, 0xFAF7EE, 0xF0E7D2, 0xE7D9BC,
                 0x2A2519, 0xD9AE4A,
             ),
+            // 黑白灰：只换背景/文字/强调，深色深灰
+            // 底 #121212（iOS 同套纯黑 #000000）；
+            // 红绿灯/彩虹卡/封面/状态色保留彩色
+            MonetSuite(
+                "mono", "黑白灰",
+                0xE8E8E8, 0x2B2B2B, 0xBDBDBD, 0x5A5A5A,
+                0x121212, 0xF7F7F7, 0xEDEDED, 0xE0E0E0,
+                0x1E1E1E, 0x9A9A9A,
+            ),
         )
         val fallback: MonetSuite = all[0]
 
         /** 旧单色板 id 迁移（iOS 同口径）：鸢尾紫→
-         * 睡莲紫蓝、日出橘→陶土橙、中性黑白→雾蓝灰。 */
+         * 睡莲紫蓝、日出橘→陶土橙、中性黑白→黑白灰。 */
         fun migratedID(saved: String?): String = when (saved) {
             "iris" -> "lily"
             "sunrise" -> "duet"
-            "neutral" -> "cobalt"
+            "neutral" -> "mono"
             "custom" -> "custom"
             else -> if (all.any { it.id == saved }) {
                 saved ?: fallback.id
@@ -393,6 +402,8 @@ internal object Ui2AccentStore {
     fun reset() = select(MonetSuite.fallback.id)
 
     val isCustom: Boolean get() = accentID == CUSTOM_ID
+    /** 黑白灰外观：只驱动背景/文字/强调中性化 */
+    val isMono: Boolean get() = accentID == "mono"
 
     /** 当前套装（自定义时底色倾向回默认套装，
      * 自定义只换强调色、不动奶油纸/暖黑底）。 */
@@ -492,18 +503,45 @@ internal object Win {
         } else {
             hexColor(Ui2AccentStore.suite.cardLightHex)
         }
-    val ToolBar: Color get() = palette.toolBar
+    val ToolBar: Color
+        get() = if (Ui2AccentStore.isMono) {
+            hexColor(
+                if (isDark) {
+                    Ui2AccentStore.suite.panelDarkHex
+                } else {
+                    Ui2AccentStore.suite.canvasLightHex
+                },
+            )
+        } else {
+            palette.toolBar
+        }
     val Panel: Color get() = palette.panel
     val PanelHigh: Color get() = palette.panelHigh
     val ButtonBg: Color get() = palette.buttonBg
     val ButtonBorder: Color get() = palette.buttonBorder
     val Border: Color get() = palette.border
-    val TextMain: Color get() = palette.textMain
-    val TextDim: Color get() = palette.textDim
-    val TextDisabled: Color get() = palette.textDisabled
+    // 黑白灰文字中性灰阶（功能彩色不跟随灰化）
+    val TextMain: Color
+        get() = if (Ui2AccentStore.isMono) {
+            hexColor(if (isDark) 0xF2F2F2 else 0x1C1C1E)
+        } else {
+            palette.textMain
+        }
+    val TextDim: Color
+        get() = if (Ui2AccentStore.isMono) {
+            hexColor(if (isDark) 0xC7C7CC else 0x48484A)
+        } else {
+            palette.textDim
+        }
+    val TextDisabled: Color
+        get() = if (Ui2AccentStore.isMono) {
+            hexColor(if (isDark) 0xAEAEB2 else 0x636366)
+        } else {
+            palette.textDisabled
+        }
     /** 画布底随套装倾向（自定义恒默认暖黑/奶油纸） */
     val DisplayBg: Color get() = Ui2AccentStore.canvas(isDark)
-    val DisplayText: Color get() = palette.displayText
+    val DisplayText: Color get() = TextMain
     /** 生效强调色（套装/自定义钳制值，深浅双值） */
     val Accent: Color get() = Ui2AccentStore.accent(isDark)
     /** 旧名保留：原白/黑中性强调，现与 Accent 同源

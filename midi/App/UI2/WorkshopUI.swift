@@ -212,6 +212,19 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .export: return "导出其它格式"
         }
     }
+    /// 方式卡彩虹色（双端同色，黑白灰也保留
+    /// 彩色）：深色面恒白字，对比均 ≥4.5:1。
+    var cardColor: Color {
+        switch self {
+        case .functionSingle: return Color(hex: 0xB3261E)
+        case .functionMulti: return Color(hex: 0x9A4A12)
+        case .functionPack: return Color(hex: 0x7A5A00)
+        case .towerInject: return Color(hex: 0x1E6B34)
+        case .world: return Color(hex: 0x175E8C)
+        case .structure: return Color(hex: 0x3D4FA3)
+        case .archiveMusic: return Color(hex: 0x6B3FA0)
+        }
+    }
     var icon: String {
         switch self {
         case .song: return "music.note.list"
@@ -2121,7 +2134,7 @@ struct UI2WorkshopView: View {
                                 .scaledFont(size: 16, weight: .bold, relativeTo: .body)
                             Text(item.detail)
                                 .scaledFont(size: 12, relativeTo: .footnote)
-                                .opacity(0.72)
+                                .opacity(0.88)
                                 .multilineTextAlignment(.leading)
                         }
                         Spacer()
@@ -2130,19 +2143,24 @@ struct UI2WorkshopView: View {
                                 "checkmark.circle.fill")
                         }
                     }
-                    .foregroundStyle(item == method
-                        ? DesignTokens.primaryInk
-                        : DesignTokens.ink)
-                    .padding(14)
+                    // 彩虹卡恒白字（黑配黑根治：字色
+                    // 写死不靠底色传播），选中橙环+对勾
+                    .foregroundStyle(Color.white)
+                    .padding(16)
                     .frame(maxWidth: .infinity,
                            alignment: .leading)
-                    .background(item == method
-                        ? DesignTokens.primaryFill
-                        : DesignTokens.card,
+                    .background(item.cardColor,
                         in: RoundedRectangle(
                             cornerRadius:
                                 DesignTokens.smallCardRadius,
                             style: .continuous))
+                    .overlay(RoundedRectangle(
+                        cornerRadius:
+                            DesignTokens.smallCardRadius,
+                        style: .continuous)
+                        .stroke(Color(hex: 0xD97757),
+                                lineWidth: 2)
+                        .opacity(item == method ? 1 : 0))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())

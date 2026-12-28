@@ -572,20 +572,6 @@ private fun TrackRow(
         contentColor = Win.TextMain,
         onClick = onPlay,
     ) {
-        // 顶部高光渐变只深色，浅色实卡不洗灰
-        if (Win.isDark) {
-        Box(
-            Modifier.fillMaxWidth().height(46.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.10f),
-                            Color.Transparent,
-                        ),
-                    ),
-                ),
-        )
-        }
         Column(
             Modifier.padding(
                 horizontal = ShellTokens.CardPadding,
@@ -2299,19 +2285,6 @@ internal fun Ui2ControlPanel(
             contentColor = Win.TextMain,
             onClick = { onOpenWindow(Win2Kind.WORKSHOP) },
         ) {
-            if (Win.isDark) {
-            Box(
-                Modifier.fillMaxWidth().height(46.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
-            }
             Column(Modifier.padding(ShellTokens.CardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
@@ -473,6 +474,39 @@ fun ShellRoot(
         }
 
         }
+
+        // 顶底渐变模糊：画布色多停靠点渐变罩在窗口/
+        // 内容之上、底栏与开始菜单之下，内容滑到顶/
+        // 底边缘化成色雾不锐利透出。无 pointerInput
+        // 不拦触摸；颜色随套装画布（Win.DisplayBg）。
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(96.dp)
+                .zIndex(999_999f)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Win.DisplayBg.copy(alpha = 0.92f),
+                        0.45f to Win.DisplayBg.copy(alpha = 0.55f),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(140.dp)
+                .zIndex(999_999f)
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.55f to Win.DisplayBg.copy(alpha = 0.55f),
+                        1f to Win.DisplayBg.copy(alpha = 0.94f),
+                    ),
+                ),
+        )
 
         // 开始菜单打开时全屏点按层在窗口之上：点任意窗外区域关闭，
         // 不再只有桌面空白能关（原层在窗口之下被窗口挡住）。

@@ -361,41 +361,50 @@ private enum class Ui2PipelineMethod(
     val title: String,
     val detail: String,
     val steps: List<Int>,
+    /** 方式卡彩虹色（恢复）：深色调保白字 AA。 */
+    val cardColor: Color,
 ) {
     FUNCTION_SINGLE(
         "单首函数注入",
         "勾 1 首或选一首，注入存档副本，/function 播放",
         listOf(0, 1, 2, 5),
+        Color(0xFFB3261E),
     ),
     FUNCTION_MULTI(
         "多首批量函数注入",
         "01 勾多首，一次批量注入同一存档副本",
         listOf(0, 1, 5),
+        Color(0xFF9A4A12),
     ),
     FUNCTION_PACK(
         "函数行为包",
         "只导出 .mcpack 文件，不注入存档",
         listOf(0, 1, 2, 5),
+        Color(0xFF7A5A00),
     ),
     TOWER_INJECT(
         "塔注入存档",
         "命令方块塔注入已有存档副本",
         listOf(0, 1, 2, 3, 4, 6),
+        Color(0xFF1E6B34),
     ),
     WORLD(
         "世界包导出",
         "新建世界，塔已预生成；网易 zip 与国际 .mcworld 都可选，不按语法过滤",
         listOf(0, 1, 2, 3, 4, 6),
+        Color(0xFF175E8C),
     ),
     STRUCTURE(
         "结构导出",
         ".mcstructure，勾多首自动批量打包",
         listOf(0, 1, 2, 3, 4, 6),
+        Color(0xFF3D4FA3),
     ),
     ARCHIVE_MUSIC(
         "存档已有音乐",
         "识别存档里已有的歌，转换注入副本",
         listOf(0, 1, 5),
+        Color(0xFF6B3FA0),
     ),
 }
 
@@ -3754,19 +3763,24 @@ internal fun Ui2WorkshopPanel(
                 for (item in Ui2PipelineMethod.entries) {
                     val sel = item == method
                     MochiSurface(
-                        // 黑底选中靠勾+加粗与未选拉开差
-                        modifier = Modifier.fillMaxWidth(),
+                        // 方式卡彩虹色恢复：每种一色深底
+                        // 白字；选中橙环+勾。文字显式给色，
+                        // 不靠 contentColor 传递（黑配黑根源）
+                        modifier = Modifier.fillMaxWidth()
+                            .then(
+                                if (sel) {
+                                    Modifier.border(
+                                        2.dp,
+                                        Color(0xFFD97757),
+                                        Ui2InnerShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         shape = Ui2InnerShape,
-                        color = if (sel) {
-                            WsSelectedFill
-                        } else {
-                            WsInnerFill
-                        },
-                        contentColor = if (sel) {
-                            WsOnSelected
-                        } else {
-                            WsInk
-                        },
+                        color = item.cardColor,
+                        contentColor = Color.White,
                         onClick = { chooseMethod(item) },
                     ) {
                         Row(
@@ -3781,12 +3795,15 @@ internal fun Ui2WorkshopPanel(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     item.title,
+                                    color = Color.White,
                                     fontSize = 16.sp,
                                     fontWeight =
                                         FontWeight.Bold,
                                 )
                                 Text(
                                     item.detail,
+                                    color = Color.White
+                                        .copy(alpha = 0.88f),
                                     fontSize = 12.sp,
                                 )
                             }
