@@ -3,6 +3,9 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.34/35 双端编译审计修复
+- 双线静态审计 0b7b380：iOS 14 个 Swift 文件无编译级错误；安卓 17 文件仅 1 处必挂——删红绿灯连带误删 WindowFrame 的 layout.width import，ResizeHandle 两处 .width(32.dp) 未解析。补回 import 并加 6al preflight 门防回归，随 27.8.35 一并推送重建。
+
 ## 2026-12-28 · v27.8.35 playsound pitch域+每音玩家位置（本地提交未推送）
 - 核对：正常 MIDI pitch 直算约 0.0055–136 在域内，但塔路径格式化未钳（iOS 鼓钳 0...1000、安卓 fmtPitch 原样/畸形抛错），外来/畸形 pitch 可写出 >256 域外命令；函数路径已钳。修：双端格式化层统一 sanitizedPitch（塔/函数/预览/去重键同口径，直算不折叠、超 256 钳顶、非有限/非正回落），安卓桶内直写与内容签名同步钳，iOS 去重代表音与钳顶计数全路径一致。
 - 每音玩家位置：塔 execute @a 逐人、函数桶网易 @s[scores]/国际 execute as @a at @s positioned，playsound 本体恒 @s ~ ~ ~ 单份、声源抬该玩家头顶上方（眼高+3*vol 防移动声像摆）、minvol=vol。安卓包自检补逐行真解析（参数个数/@s 位置/pitch (0,256]/minvol/包装前缀同 iOS），自检加 pitch 1000/0/负数钳制例。

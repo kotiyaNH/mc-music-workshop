@@ -1315,6 +1315,7 @@ grep -q "isFinite" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/sh
 # 安卓红绿灯摘除、标题栏直接拖小slop
 ! grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓红绿灯回归"
 grep -q "slopDp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "标题栏直接拖小slop丢失"
+grep -q "import androidx.compose.foundation.layout.width" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "WindowFrame width import误删ResizeHandle编译挂"
 # 申请全部文件用途窗置顶:确认窗在选择器Dialog之后组合
 python3 - <<'PYEOF' || bad "申请全部文件用途窗被选择器覆盖回归"
 import pathlib
