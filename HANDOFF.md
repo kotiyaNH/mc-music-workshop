@@ -3,6 +3,16 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.34 平板闪退根治+顶栏两行+莫奈套装+开屏平板（本地提交未推送）
+- kotiya 平板安卓录屏：空曲库中控台点「进入工坊」黑屏闪退；连批要求标题栏灵敏/不用长按直接拖、申请全部文件窗口被覆盖点不动修置顶、大卡空间浪费卡片避让筛选栏底栏、搜索页顶栏全拆重做最多两行相同元素不双份、安卓红绿灯去掉其它图标留、外观自定义颜色+几套莫奈色、平板适配、开屏平板适配、深色高光可渐变去掉、手机界面模块化重做。
+- 闪退三路审计：拆分算术/滑杆/chips 首帧不组合排除；嫌疑首帧裸 prefs 读（Ui2Workshop bucketLineCapManual 新键裸 getBoolean、LibraryNames 裸 getString 仅工坊调用）、tab 恢复未钳制、Win2Rect NaN 放行、方式弹窗+Genie+模糊首帧叠加、AppLog 只设置页 install 崩溃无日志。修：裸读全改安全读（工坊/LibraryNames/曲库行三处）、tab coerceIn(0,1)、clamped/updateDesktopSize isFinite 兜底、AppLog 挪 MainActivity.onCreate、方式弹窗延时400ms入场后挂、拆分无歌早返回默认4000+自动应用门 splitNotes>0+极小歌自动档下限100+估算 remember+单首滑杆步进10统一。
+- 标题栏：安卓 windowDragGesture 加 slopDp 标题栏2dp直接拖跟手、iPad minimumDistance 2→1；安卓红绿灯函数全删标题左对齐，关/最小化走任务栏 dockTap/长按菜单/双击最大化/返回键，桌面任务栏 Dock 图标全留，iOS 红绿灯不动。FilePicker 用途确认窗移到选择器 Dialog 之后置顶可点。
+- 搜索/大卡/避让：安卓搜索+曲库顶栏两行无卡套层、删双份计数/导入钮/管理行、精选大卡缩小矮窗不显、列表 contentPadding 避让筛选与底栏不双重垫 Dock；iOS 搜索顶栏188→116pt两行、筛选/批量栏改 safeAreaInset 自动避让、删集合名/工具钮双份。
+- 外观：六套莫奈（陶土橙默认/睡莲紫蓝/雾粉/鼠尾草绿/雾蓝灰/暖金）双端同套同名同色值整套生效（强调/次强调/底色倾向/线色），套装外自定义色（iOS ColorPicker/安卓 HSV 滑杆），ui2AccentV1/ui2CustomAccentV1 持久化，自定义种子钳制保 AA、onAccent 亮度自动黑白，色块圆角方无圆点，安卓 keyColor 跟随保持非 Monet Neutral。
+- 开屏平板：双端短边≥600 平板档限宽640居中、口号46一行窄平板反推收小、跳过/指示热区补齐、安全区避让、安卓 DuetLines 线宽改 dp 口径对齐 iOS、平板线宽放大封顶1.25；iOS 新建 UI2Onboarding.swift 根容器+设置重播同指、旧 SettingsUI 尾段双份删。
+- 手机模块化：安卓 LocalPhoneForm+PhoneModule、iOS ui2PhoneForm+同名容器，曲库/搜索/中控/设置模块头与间距统一（页边24/卡间16/标题说明8），工坊层叠-8保留（定版门）；装饰渐变改纯色、深色高光与功能性 alpha 遮罩保留。
+- 升版 27.8.34/build132/vc98 配套同步（project.yml/build.gradle/preflight 期望+6al门/README/AGENT_HANDOVER/HANDOFF/docs/release-27.8.34.md 口号首行，6f 红绿灯门改断言摘除）。held-back workflow+release.yml 未碰未带。未验：双端全量编译靠 CI 首跑、真机平板点工坊/标题拖/用途窗/顶栏两行/莫奈套装/开屏平板/手机模块化。
+
 ## 2026-12-28 · v27.8.33 拆分极限档+默认自动+每档标注（本地提交未推送）
 - kotiya 追问自动建议是否最优（答：加载折算 3000 是估的、未真机校准），随后定「选择一定要极限一点」，又补「默认自动建议，每档标文件数每刻翻行」。
 - 修：档位 12→16 档，极细 10/25/50、极粗 9000（留 functionCommandLimit 10000 余量不顶满），范围 10...9000 全链同步（核心钳制/持久化/校验/滑杆 10 步进/自检硬上限 9000）；极细/极粗 chip 带标记，警告说清代价（极细文件多加载慢、极粗整桶求值卡）。默认自动：手动标记 bucketLineCapManual 持久化，未手动时单首/批量/曲库三处跟随建议档（iOS onChange initial、安卓 LaunchedEffect），拖滑杆/点档转手动、点「自动建议」回自动，界面标「自动」。每档 chip 标该档文件数+每刻翻行（单桶最多行+桶数），双端 label 同源函数。安卓自检加极细/极粗两例；preflight 新增 6ak 门。

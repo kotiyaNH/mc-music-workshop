@@ -66,6 +66,20 @@ extension EnvironmentValues {
     }
 }
 
+/// 手机形态（短边 <600，单页 + Dock）：根容器
+/// 非平板分支注入 true；各页只在此为 true 时走
+/// 手机模块化排布，平板多窗口恒 false 不受影响。
+/// iPad 窄分屏退单页同属手机形态。
+private struct UI2PhoneFormKey: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var ui2PhoneForm: Bool {
+        get { self[UI2PhoneFormKey.self] }
+        set { self[UI2PhoneFormKey.self] = newValue }
+    }
+}
+
 enum UI2Tab: String, CaseIterable, Identifiable, Hashable {
     case explore
     case workshop
@@ -219,8 +233,12 @@ struct UI2Backdrop: View {
             UI2WallpaperBackdropLayer()
             if blurPercent > 0.5 {
                 Group {
-                    mainGlow
-                    accentGlow
+                    // 环境彩光只深色（深色高光保留）；
+                    // 浅色撤彩色径向渐变，只留融底罩
+                    if colorScheme == .dark {
+                        mainGlow
+                        accentGlow
+                    }
                     // 全页渐变模糊融底：环境色化成色雾
                     // 融进画布下半部，各页同源
                     GradientBlurMelt(
@@ -650,6 +668,7 @@ struct UI2RootView: View {
                     tabletWindows(size: geo.size)
                 } else {
                     page(for: tab)
+                        .environment(\.ui2PhoneForm, true)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             UI2Dock(
                                 tab: $tab,
@@ -1127,36 +1146,52 @@ struct UI2RootView: View {
                 trafficButton(color: .green, label: "最大化窗口") {
                     toggleMaximizeWindow(item)
                 }
-                Text(item.accessibilityTitle)
-                    .scaledFont(size: 15, weight: .semibold, design: .serif, relativeTo: .body)
-                    .foregroundStyle(DesignTokens.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
+                // 拖动区只罩标题+空白，不罩红绿灯：
+                // 按下直接拖（不用长按）、阈值 1pt
+                // 跟手；红绿灯点按/双击最大化钮
+                // 不被拖动手势抢。全局坐标算位移，
+                // 窗口移动不反噬 translation 抖动。
+                HStack(spacing: 0) {
+                    Text(item.accessibilityTitle)
+                        .scaledFont(size: 15, weight: .semibold, design: .serif, relativeTo: .body)
+                        .foregroundStyle(DesignTokens.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1,
+                                coordinateSpace: .global)
+                        .onChanged { value in
+                            if dragBases[item] == nil {
+                                dragBases[item] = base
+                            }
+                            let start = dragBases[item]
+                                ?? base
+                            windowOffsets[item] = CGSize(
+                                width: min(max(
+                                    start.width
+                                        + value.translation
+                                            .width,
+                                    -win.width + 96),
+                                    size.width - 96),
+                                height: min(max(
+                                    start.height
+                                        + value.translation
+                                            .height,
+                                    0),
+                                    size.height - 96))
+                            focusedWindow = item
+                        }
+                        .onEnded { _ in
+                            dragBases[item] = nil
+                        })
             }
             .padding(.horizontal, 14)
             .frame(height: 48)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        if dragBases[item] == nil {
-                            dragBases[item] = base
-                        }
-                        let start = dragBases[item] ?? base
-                        windowOffsets[item] = CGSize(
-                            width: min(max(
-                                start.width + value.translation.width,
-                                -win.width + 96),
-                                size.width - 96),
-                            height: min(max(
-                                start.height
-                                    + value.translation.height,
-                                0),
-                                size.height - 96))
-                        focusedWindow = item
-                    }
-                    .onEnded { _ in dragBases[item] = nil })
             page(for: item)
                 .environment(\.ui2InTabletWindow, true)
                 .frame(maxWidth: .infinity,

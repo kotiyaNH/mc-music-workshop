@@ -31,6 +31,87 @@ func speedText(_ rate: Float) -> String {
         .number.precision(.fractionLength(0...2))) + "×"
 }
 
+// MARK: - 手机模块化容器
+
+/// 手机模块头一行：标题 + 右侧动作/摘要（同组
+/// 间距 titleGap 8）。列表页模块分组用，不套卡
+/// 避免容器套容器；卡组页用 PhoneModule。
+struct PhoneModuleHeader<Trailing: View>: View {
+    let title: String
+    var summary: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: DesignTokens.titleGap) {
+            Text(title)
+                .scaledFont(size: 17, weight: .bold,
+                            relativeTo: .headline)
+                .foregroundStyle(DesignTokens.ink)
+                .lineLimit(1)
+            if let summary {
+                Text(summary)
+                    .scaledFont(size: 12, weight: .medium,
+                                relativeTo: .footnote)
+                    .foregroundStyle(DesignTokens.inkSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension PhoneModuleHeader where Trailing == EmptyView {
+    init(title: String, summary: String? = nil) {
+        self.init(title: title, summary: summary) {
+            EmptyView()
+        }
+    }
+}
+
+/// 手机模块卡：模块头一行（标题+动作）+ 内容区，
+/// 内距 gap 16、头与内容 titleGap 8；页边 24 /
+/// 卡间 16 由页面骨架给。纯色实底（card），
+/// 深色只留玻璃高光描边。只包裸内容，已是
+/// 卡片组的内容用 PhoneModuleHeader 分组。
+struct PhoneModule<Content: View, Trailing: View>: View {
+    let title: String
+    var summary: String? = nil
+    @ViewBuilder var trailing: () -> Trailing
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading,
+               spacing: DesignTokens.titleGap) {
+            PhoneModuleHeader(title: title, summary: summary) {
+                trailing()
+            }
+            content()
+        }
+        .padding(DesignTokens.gap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.card,
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.cardRadius,
+                        style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.cardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.glassStroke,
+                    lineWidth: DesignTokens.glassStrokeWidth))
+    }
+}
+
+extension PhoneModule where Trailing == EmptyView {
+    init(title: String, summary: String? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, summary: summary,
+                  trailing: { EmptyView() },
+                  content: content)
+    }
+}
+
 // MARK: - 共用小件（M/S、电平表、dB）+ Core 适配小件
 // CorePlayer 无 selectedChannel/effectiveMuted、
 // CoreParsedMIDI 无 level、CoreChannelInfo 无乐器名：

@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 // 歌词、睡眠、语法、模块隐藏、重命名、回收站、同步包、
 // 日志查看/导出/清空），无摆设行。玻璃一屏一层：分组卡用
 // 分组卡 card 实色+glassStroke 细描边，文字走 ink 双态保对比；
-// 外观区含风格双卡/莫奈强调色板/封面灰度，写 UI2ThemeStore。
+// 外观区含风格双卡/莫奈套装/自定义色/封面灰度，写 UI2ThemeStore。
 
 /// 设置页模块清单（rawValue/标题/图标与 WindowKind 一致）。
 /// 隐藏/模糊/动画一律读写 DesktopStore.shared（壳层同一
@@ -170,6 +170,7 @@ struct UI2SettingsSheet: View {
     private var reduceMotion
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
+    @Environment(\.ui2PhoneForm) private var phoneForm
 
     /// iPhone 横屏紧凑：分组双列、标题栏收窄；
     /// 竖屏单列原样零变化。
@@ -189,7 +190,10 @@ struct UI2SettingsSheet: View {
         ScrollViewReader { proxy in
         ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading,
-                       spacing: isLandscape ? 14 : 22) {
+                       // 手机模块组卡间 16；平板原档
+                       spacing: phoneForm
+                           ? DesignTokens.gap
+                           : (isLandscape ? 14 : 22)) {
                     if let statusText {
                         Text(statusText)
                             .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
@@ -202,8 +206,8 @@ struct UI2SettingsSheet: View {
                                 ? DesignTokens.danger
                                 : DesignTokens.success)
                     }
-                    if isLandscape {
-                        // 横屏双列分组：手动分列（网格按行
+                    if isLandscape, !phoneForm {
+                        // 横屏双列分组（平板）：手动分列（网格按行
                         // 等高会留大片空洞），宽换高少滚动
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading,
@@ -389,7 +393,7 @@ struct UI2SettingsSheet: View {
             case .onboardingReplay:
                 // 设置手动重播：关页回设置，
                 // 不落盘不重置业务状态
-                UI2OnboardingView(onFinish: {
+                UI2OnboardingScreen(onFinish: {
                     presentation = nil
                 })
                 .gradientBlurAppear()
@@ -565,10 +569,21 @@ struct UI2SettingsSheet: View {
 
     // MARK: 分组卡骨架
 
+    @ViewBuilder
     private func group<Content: View>(
         _ title: String, icon: String, color: Color,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        if phoneForm {
+            // 手机模块卡：头一行（图标+标题）在卡内，
+            // 内容区内距 16、行间 16、头与内容 8
+            PhoneModule(title: title) {
+                VStack(alignment: .leading,
+                       spacing: DesignTokens.gap) {
+                    content()
+                }
+            }
+        } else {
         VStack(alignment: .leading,
                spacing: isLandscape ? 7 : 10) {
             // 标题深字、图标橙点缀，删彩虹分组色
@@ -594,6 +609,7 @@ struct UI2SettingsSheet: View {
                 cornerRadius: DesignTokens.cardRadius,
                 style: .continuous)
                 .stroke(DesignTokens.glassStroke, lineWidth: DesignTokens.glassStrokeWidth))
+        }
         }
     }
 
@@ -691,26 +707,42 @@ struct UI2SettingsSheet: View {
                 styleCard(.monet)
                 styleCard(.mono)
             }
-            // 强调色莫奈色板（单色时禁用并注明）
+            // 莫奈套装 + 自定义色（单色时禁用并注明）：
+            // 点选整套生效（强调/次强调/底色倾向），
+            // 自定义在套装之外、只换强调色。
             VStack(alignment: .leading, spacing: 8) {
-                Text("强调色")
-                    .scaledFont(size: 15, weight: .medium, relativeTo: .body)
-                    .foregroundStyle(DesignTokens.ink)
-                LazyVGrid(columns: [GridItem(
-                    .adaptive(minimum: 56), spacing: 12)],
-                          spacing: 14) {
-                    ForEach(MonetAccent.all) { accent in
-                        accentSwatch(accent)
+                HStack {
+                    Text("莫奈套装")
+                        .scaledFont(size: 15, weight: .medium, relativeTo: .body)
+                        .foregroundStyle(DesignTokens.ink)
+                    Spacer()
+                    if themeStore.accentID
+                        != MonetSuite.fallback.id {
+                        Button("恢复默认") {
+                            themeStore.resetAccent()
+                        }
+                        .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
+                        .foregroundStyle(DesignTokens.accent)
+                        .frame(minHeight: 44)
                     }
                 }
-                .opacity(themeStore.isMono ? 0.45 : 1)
-                .disabled(themeStore.isMono)
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 12),
+                    GridItem(.flexible(), spacing: 12),
+                ], spacing: 12) {
+                    ForEach(MonetSuite.all) { suite in
+                        suiteCard(suite)
+                    }
+                }
+                customColorRow
                 if themeStore.isMono {
                     Text("单色下不可换，切回莫奈彩色后可用。")
                         .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
             }
+            .opacity(themeStore.isMono ? 0.45 : 1)
+            .disabled(themeStore.isMono)
             toggleRow("单色封面灰度",
                       subtitle: "仅黑白单色时生效",
                       isOn: $themeStore.monoCoverGray)
@@ -749,8 +781,9 @@ struct UI2SettingsSheet: View {
     private func styleCard(_ style: UI2ThemeStyle) -> some View {
         let selected = themeStore.style == style
         let swatches: [Color] = style == .monet
-            ? [themeStore.accent.color]
-                + MonetAccent.all.prefix(3).map(\.color)
+            ? [themeStore.accentColor,
+               themeStore.secondaryColor]
+                + MonetSuite.all.prefix(2).map(\.color)
             : [DesignTokens.ink, DesignTokens.inkSecondary,
                DesignTokens.inkTertiary, DesignTokens.cardStrong]
         return Button {
@@ -760,14 +793,20 @@ struct UI2SettingsSheet: View {
                 HStack(spacing: 6) {
                     ForEach(Array(swatches.enumerated()),
                             id: \.offset) { _, color in
-                        // 色点 16：SE 双卡内宽放得下
-                        // 4 点+对勾（旧 20 溢出卡宽）
-                        Circle().fill(color)
+                        // 圆角方色块 16（禁圆点装饰）：
+                        // SE 双卡内宽放得下 4 块+对勾
+                        RoundedRectangle(
+                            cornerRadius: 5,
+                            style: .continuous)
+                            .fill(color)
                             .frame(width: 16, height: 16)
-                            .overlay(Circle().stroke(
-                                DesignTokens.glassStroke,
-                                lineWidth:
-                                    DesignTokens.glassStrokeWidth))
+                            .overlay(RoundedRectangle(
+                                cornerRadius: 5,
+                                style: .continuous)
+                                .stroke(
+                                    DesignTokens.glassStroke,
+                                    lineWidth:
+                                        DesignTokens.glassStrokeWidth))
                     }
                     Spacer(minLength: 0)
                     if selected {
@@ -802,48 +841,157 @@ struct UI2SettingsSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// 强调色圆形色板：选中外描边 + 对勾，写 store.accentID。
-    private func accentSwatch(_ accent: MonetAccent) -> some View {
-        let selected = themeStore.accentID == accent.id
+    /// 莫奈套装卡：强调/次强调/底色倾向三枚圆角
+    /// 方色块预览整套，点选写 store.accentID
+    /// 整套即时生效；选中描边 + 对勾（勾底强调色、
+    /// 勾字 onAccent 按亮度自动黑/白）。
+    private func suiteCard(_ suite: MonetSuite) -> some View {
+        let selected = themeStore.accentID == suite.id
+        let canvasTint = DesignTokens.adaptive(
+            dark: UIColor(rgb: suite.canvasDarkHex),
+            light: UIColor(rgb: suite.canvasLightHex))
         return Button {
-            themeStore.accentID = accent.id
+            themeStore.accentID = suite.id
         } label: {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle().fill(accent.color)
-                        .frame(width: 44, height: 44)
-                        .overlay(Circle().stroke(
-                            DesignTokens.glassStroke,
-                            lineWidth: DesignTokens.glassStrokeWidth))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    ForEach(Array([suite.color,
+                                   suite.secondaryColor,
+                                   canvasTint].enumerated()),
+                            id: \.offset) { _, color in
+                        RoundedRectangle(
+                            cornerRadius: 8,
+                            style: .continuous)
+                            .fill(color)
+                            .frame(width: 28, height: 28)
+                            .overlay(RoundedRectangle(
+                                cornerRadius: 8,
+                                style: .continuous)
+                                .stroke(
+                                    DesignTokens.glassStroke,
+                                    lineWidth:
+                                        DesignTokens.glassStrokeWidth))
+                    }
+                    Spacer(minLength: 0)
                     if selected {
-                        // 彩底白勾；中性黑白底随明暗反转
                         Image(systemName: "checkmark")
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 11,
+                                          weight: .bold))
                             .foregroundStyle(
-                                DesignTokens.primaryInk)
-                            .shadow(color: .black.opacity(0.25),
-                                    radius: 2, y: 1)
+                                DesignTokens.onAccent)
+                            .frame(width: 22, height: 22)
+                            .background(
+                                DesignTokens.accent,
+                                in: RoundedRectangle(
+                                    cornerRadius: 7,
+                                    style: .continuous))
                     }
                 }
-                .overlay(Circle()
-                    .stroke(DesignTokens.accent, lineWidth: 2.5)
-                    .frame(width: 52, height: 52)
-                    .opacity(selected ? 1 : 0))
-                .frame(width: 52, height: 52)
-                Text(accent.name)
-                    .scaledFont(size: 11,
-                                weight: selected ? .bold : .medium,
-                                relativeTo: .caption2)
-                    .foregroundStyle(selected
-                                     ? DesignTokens.ink
-                                     : DesignTokens.inkSecondary)
+                Text(suite.name)
+                    .scaledFont(size: 14,
+                                weight: selected
+                                    ? .bold : .medium,
+                                relativeTo: .subheadline)
+                    .foregroundStyle(DesignTokens.ink)
                     .lineLimit(1)
             }
-            .contentShape(Rectangle())
+            .padding(12)
+            .frame(maxWidth: .infinity,
+                   minHeight: 56, alignment: .leading)
+            .background(DesignTokens.cardStrong,
+                        in: RoundedRectangle(
+                            cornerRadius: DesignTokens.smallCardRadius,
+                            style: .continuous))
+            .overlay(RoundedRectangle(
+                cornerRadius: DesignTokens.smallCardRadius,
+                style: .continuous)
+                .stroke(DesignTokens.accent, lineWidth: 2)
+                .opacity(selected ? 1 : 0))
+            .contentShape(RoundedRectangle(
+                cornerRadius: DesignTokens.smallCardRadius,
+                style: .continuous))
         }
         .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel("强调色 \(accent.name)")
+        .accessibilityLabel("莫奈套装 \(suite.name)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 自定义颜色（套装之外）：系统 ColorPicker
+    /// 选种子色，生效值经 AccentContrast 钳制保
+    /// 双模式 AA（过浅压深/过深提亮，底色不动）；
+    /// 选色即切到自定义并持久化，重启保留。
+    private var customColorRow: some View {
+        let selected = themeStore.isCustom
+        return HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 8,
+                             style: .continuous)
+                .fill(Color(hex: themeStore.customHex))
+                .frame(width: 28, height: 28)
+                .overlay(RoundedRectangle(
+                    cornerRadius: 8, style: .continuous)
+                    .stroke(DesignTokens.glassStroke,
+                            lineWidth:
+                                DesignTokens.glassStrokeWidth))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("自定义颜色")
+                    .scaledFont(size: 14,
+                                weight: selected
+                                    ? .bold : .medium,
+                                relativeTo: .subheadline)
+                    .foregroundStyle(DesignTokens.ink)
+                Text(selected ? "使用中" : "只换强调色")
+                    .scaledFont(size: 12, weight: .regular,
+                                relativeTo: .footnote)
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+            }
+            Spacer(minLength: 0)
+            if !selected {
+                Button("使用") {
+                    themeStore.accentID =
+                        UI2ThemeStore.customID
+                }
+                .scaledFont(size: 13, weight: .medium,
+                            relativeTo: .subheadline)
+                .foregroundStyle(DesignTokens.accent)
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            ColorPicker(
+                "自定义颜色",
+                selection: Binding(
+                    get: { Color(hex: themeStore.customHex) },
+                    set: { picked in
+                        let ui = UIColor(picked)
+                            .resolvedColor(
+                                with: UITraitCollection.current)
+                        var r: CGFloat = 0, g: CGFloat = 0
+                        var b: CGFloat = 0, a: CGFloat = 0
+                        guard ui.getRed(&r, green: &g,
+                                        blue: &b, alpha: &a)
+                        else { return }
+                        themeStore.customHex =
+                            (UInt32((r * 255).rounded()) << 16)
+                            | (UInt32((g * 255).rounded()) << 8)
+                            | UInt32((b * 255).rounded())
+                        themeStore.accentID =
+                            UI2ThemeStore.customID
+                    }),
+                supportsOpacity: false)
+                .labelsHidden()
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("选择自定义强调色")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(DesignTokens.cardStrong,
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens.smallCardRadius,
+                        style: .continuous))
+        .overlay(RoundedRectangle(
+            cornerRadius: DesignTokens.smallCardRadius,
+            style: .continuous)
+            .stroke(DesignTokens.accent, lineWidth: 2)
+            .opacity(selected ? 1 : 0))
     }
 
     // MARK: 播放
@@ -1588,174 +1736,5 @@ struct UI2SettingsSheet: View {
                 .scaledFont(size: 14, weight: .regular, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.ink.opacity(0.72))
         }
-    }
-}
-
-// MARK: - 开屏引导欢迎页（27.8.28 Duet 风格）
-// 多线条全屏游荡打圈横穿（对齐网站 .347，无光点、
-// 粗线、速度×2），串起五页。口号放第一页，标题
-// 不规则排字（字号错落基线微扰衬线混排）。只首次一遍：根容器以 duetOnboardingSeenV1
-// 标记控制自动显示，看完/跳过落盘永久不再自动弹
-// （升级老用户新标记未看过也只自动看这一遍）；
-// 设置「重新观看开屏引导」手动重播，关闭回设置。
-// 线层 allowsHitTesting(false) 不挡触摸；减少动态
-// 效果时静态线；TimelineView 限 30fps 不卡顿。
-
-struct UI2OnboardingView: View {
-    /// 完成/跳过回调：首次由根容器落盘标记，
-    /// 设置重播只关页回设置，不重置业务状态。
-    var onFinish: () -> Void
-    @Environment(\.accessibilityReduceMotion)
-    private var reduceMotion
-    @Environment(\.verticalSizeClass)
-    private var verticalSizeClass
-    @State private var page = 0
-    /// 页高随 Dynamic Type 缩放：正文 scaledFont
-    /// 在 AX 字号下涨高，固定 210/150 会裁底部
-    @ScaledMetric(relativeTo: .headline)
-    private var pageHeight: CGFloat = 210
-    @ScaledMetric(relativeTo: .headline)
-    private var pageHeightLandscape: CGFloat = 150
-
-    private var isLandscape: Bool {
-        UI2Landscape.isCompact(verticalSizeClass)
-    }
-
-    private struct Page {
-        let title: String
-        let body: String
-    }
-
-    private let pages: [Page] = [
-        Page(title: "为解决问题的人打造的移动端应用",
-             body: "MC音乐工坊，把 MIDI 带进 Minecraft。"),
-        Page(title: "导入 MIDI",
-             body: "多选导入，重复的自动跳过。"),
-        Page(title: "先听，再导出",
-             body: "实时预览就是注入后的声音。"),
-        Page(title: "注入或导出",
-             body: "批量注入存档，或导出函数与结构。"),
-    ]
-
-    /// 不规则排字：字号错落、基线微扰、衬线混排，
-    /// 有骨架的混乱不乱码；正文保持规整可读。
-    private static func irregularTitle(
-        _ title: String, base: CGFloat
-    ) -> AttributedString {
-        let scales: [CGFloat] = [1, 0.82, 1.12, 0.9, 1.05,
-                                 0.86, 1.08, 0.94, 1, 0.84]
-        let shifts: [CGFloat] = [0, 3, -2, 2, -3, 1, -1, 3, 0, -2]
-        var out = AttributedString()
-        for (i, ch) in title.enumerated() {
-            var run = AttributedString(String(ch))
-            run.font = .system(
-                size: base * scales[i % scales.count],
-                weight: i % 3 == 0 ? .bold : .semibold,
-                design: .serif)
-            run.baselineOffset = shifts[i % shifts.count]
-            out += run
-        }
-        return out
-    }
-
-    var body: some View {
-        ZStack {
-            DesignTokens.duetCanvas.ignoresSafeArea()
-            DuetMultiLinesView(seed: Double(page) * 1.7,
-                               progress: Double(page))
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Spacer()
-                    if page < pages.count - 1 {
-                        Button("跳过") { onFinish() }
-                            .scaledFont(size: 16, weight: .medium, relativeTo: .body)
-                            .foregroundStyle(
-                                DesignTokens.duetInkSecondary)
-                            .frame(minWidth: 56, minHeight: 44)
-                            .accessibilityLabel("跳过开屏引导")
-                    } else {
-                        Color.clear.frame(width: 56, height: 44)
-                    }
-                }
-                Spacer(minLength: 0)
-                TabView(selection: $page) {
-                    ForEach(pages.indices, id: \.self) { i in
-                        VStack(alignment: .leading,
-                               spacing: DesignTokens.titleGap) {
-                            Text(Self.irregularTitle(
-                                pages[i].title,
-                                base: isLandscape ? 30 : 40))
-                                .foregroundStyle(
-                                    DesignTokens.duetInk)
-                                .fixedSize(horizontal: false,
-                                           vertical: true)
-                            if !pages[i].body.isEmpty {
-                                Text(pages[i].body)
-                                    .scaledFont(size: 17, weight: .regular, relativeTo: .headline)
-                                    .foregroundStyle(
-                                        DesignTokens
-                                            .duetInkSecondary)
-                            }
-                        }
-                        .frame(maxWidth: 560,
-                               alignment: .leading)
-                        .frame(maxWidth: .infinity,
-                               alignment: .leading)
-                        .tag(i)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: isLandscape
-                       ? pageHeightLandscape : pageHeight)
-                HStack(spacing: 8) {
-                    ForEach(pages.indices, id: \.self) { i in
-                        Capsule()
-                            .fill(i == page
-                                  ? DesignTokens
-                                      .duetOrangeIndicator
-                                  : DesignTokens
-                                      .duetInkSecondary
-                                      .opacity(0.4))
-                            .frame(width: i == page ? 20 : 8,
-                                   height: 8)
-                    }
-                }
-                .padding(.vertical, DesignTokens.gap)
-                .accessibilityLabel(
-                    "第 \(page + 1) 页，共 \(pages.count) 页")
-                Button {
-                    if page < pages.count - 1 {
-                        withAnimation(UI2Motion.resolve(
-                            reduceMotion: reduceMotion,
-                            .easeInOut(duration: 0.35))) {
-                            page += 1
-                        }
-                    } else {
-                        onFinish()
-                    }
-                } label: {
-                    Text(page < pages.count - 1
-                         ? "下一步" : "开始使用")
-                        .scaledFont(size: 17, weight: .semibold, relativeTo: .headline)
-                        .foregroundStyle(
-                            DesignTokens.primaryInk)
-                        .frame(maxWidth: .infinity,
-                               minHeight: 56)
-                        .background(DesignTokens.primaryFill,
-                                    in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressScaleButtonStyle())
-            }
-            .frame(maxWidth: isLandscape ? 860 : 680)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.bottom, DesignTokens.margin)
-        }
-        // 开屏是模态层：VoiceOver 不穿透到底层页面
-        // （根容器另对底层 accessibilityHidden）。
-        .accessibilityAddTraits(.isModal)
     }
 }

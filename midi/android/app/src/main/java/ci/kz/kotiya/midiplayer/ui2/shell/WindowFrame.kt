@@ -3,19 +3,12 @@ package ci.kz.kotiya.midiplayer.ui2.shell
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -48,7 +39,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,14 +48,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
  * 玻璃窗口框：标题栏拖动、四边+四角自由缩放（可见细边 +
- * 大抓取区、最小尺寸、松手吸附）、左上 Mac 红绿灯、双击最大化。
+ * 大抓取区、最小尺寸、松手吸附）、双击最大化（无红绿灯，
+ * 关/最小化走任务栏与长按菜单）。
  * 活动范围 = 屏幕 + 四周隐藏区（虚拟桌面）：可大部分拖出屏，
  * 屏内至少露 64dp、标题栏上出屏至少留 32dp，仍可抓回；
  * 拖动/缩放增量重基准（过冲当帧丢弃、反向即动、双轴独立），
@@ -345,6 +335,10 @@ fun Win2Frame(
                                 Modifier
                             } else {
                                 Modifier.windowDragGesture(
+                                    // 标题栏直接拖不用长按：
+                                    // 极小 slop 跟手，累积位移
+                                    // 激活时整段补给不滞后
+                                    slopDp = 2f,
                                     onStart = {
                                         // 抓取冻结当前显示几何：
                                         // 动画中途抓也不跳到目标位
@@ -401,17 +395,15 @@ fun Win2Frame(
                         .pointerInput(kind) {
                             detectTapGestures(onDoubleTap = { manager.toggleMaximize(kind) })
                         }
-                        .padding(start = 4.dp, end = ShellTokens.PageMargin),
+                        .padding(
+                            start = ShellTokens.PageMargin,
+                            end = ShellTokens.PageMargin,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TrafficLights(
-                        kind = kind,
-                        maximized = effectiveMaximized,
-                        onClose = { manager.close(kind) },
-                        onMinimize = { manager.minimize(kind) },
-                        onMaximize = { manager.toggleMaximize(kind) },
-                    )
-                    Spacer(Modifier.width(10.dp))
+                    // 安卓标题栏无红绿灯（kotiya 定）：关/
+                    // 最小化/最大化走任务栏点按+长按菜单、
+                    // 桌面图标长按菜单、双击标题栏、返回键
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
@@ -578,127 +570,22 @@ private enum class WindowHideMode { CLOSE, MINIMIZE }
 private fun lerp(start: Float, end: Float, fraction: Float): Float =
     start + (end - start) * fraction.coerceIn(0f, 1f)
 
-@Composable
-private fun TrafficLights(
-    kind: Win2Kind,
-    maximized: Boolean,
-    onClose: () -> Unit,
-    onMinimize: () -> Unit,
-    onMaximize: () -> Unit,
-) {
-    val groupInteraction = remember(kind) { MutableInteractionSource() }
-    val hovered by groupInteraction.collectIsHoveredAsState()
-    Row(
-        Modifier.hoverable(groupInteraction),
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TrafficLight(
-            description = "关闭 ${kind.title}",
-            color = Color(0xFFFF5F57),
-            symbol = "×",
-            showSymbol = true,
-            onClick = onClose,
-        )
-        TrafficLight(
-            description = "最小化 ${kind.title}",
-            color = Color(0xFFFEBC2E),
-            symbol = "−",
-            showSymbol = true,
-            onClick = onMinimize,
-        )
-        TrafficLight(
-            description = if (maximized) "还原 ${kind.title}" else "最大化 ${kind.title}",
-            color = Color(0xFF28C840),
-            symbol = if (maximized) "−" else "+",
-            showSymbol = true,
-            onClick = onMaximize,
-        )
-    }
-}
-
-@Composable
-private fun TrafficLight(
-    description: String,
-    color: Color,
-    symbol: String,
-    showSymbol: Boolean,
-    onClick: () -> Unit,
-) {
-    val interaction = remember(description) { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.82f else 1f,
-        animationSpec = if (
-            ci.kz.kotiya.midiplayer.ui2.ui2MotionEnabled()
-        ) {
-            spring(dampingRatio = 0.6f, stiffness = 600f)
-        } else {
-            snap()
-        },
-        label = "trafficScale",
-    )
-    // 布局宽 20、可见圆点 13dp、中心距 22dp、点间隙 9dp，
-    // Mac 式成簇。严禁为凑触控宽把布局宽拉大：夜间批曾
-    // 拉到 36，三颗中心距变 38dp 直接散开（用户真机指出），
-    // 已回退定版。热区扩到满 pitch 22x48（高已 ≥44；宽受
-    // 22dp 中心距封顶，再宽必压邻钮中心抢点，故 44 宽不
-    // 可达）：内层 offset −1 扩宽、布局/视觉/中心全不变，
-    // 相邻热区在中点相接不重叠。
-    Box(
-        Modifier.size(width = 20.dp, height = 48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-      Box(
-        Modifier
-            .offset(x = (-1).dp)
-            .size(width = 22.dp, height = 48.dp)
-            .hoverable(interaction)
-            .semantics(mergeDescendants = true) {
-                contentDescription = description
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-            ) { onClick() },
-        contentAlignment = Alignment.Center,
-      ) {
-        Box(
-            Modifier
-                .size(13.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .clip(MochiCapsule)
-                .background(if (pressed) color.copy(alpha = 0.72f) else color),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (showSymbol || hovered || pressed) {
-                Text(
-                    symbol,
-                    color = Color.Black.copy(alpha = 0.62f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-      }
-    }
-}
-
 private enum class ResizeEdge {
     LEFT, RIGHT, TOP, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
 }
 
 /**
- * 窗口拖动手势：slop 内不激活（点按/双击/红绿灯不受扰），
+ * 窗口拖动手势：slop 内不激活（点按/双击不受扰），
  * 过 slop 时把已累积位移整段补给 onDrag（不丢 slop 距离、
  * 不滞后手指）；之后逐帧增量。回调经 rememberUpdatedState
  * 恒为最新（桌面尺寸/几何变化不吃 stale 闭包跳变）。
- * 子级已消费的 down（如红绿灯）不接管。
+ * 子级已消费的 down（如标题栏内按钮）不接管。
+ * [slopDp] null = 系统 touchSlop（缩放手柄保持原灵敏度）；
+ * 标题栏传极小值直接拖、跟手，不用长按。
  */
 @Composable
 private fun Modifier.windowDragGesture(
+    slopDp: Float? = null,
     onStart: () -> Unit,
     onDrag: (Offset) -> Unit,
     onEnd: (Boolean) -> Unit,
@@ -706,7 +593,7 @@ private fun Modifier.windowDragGesture(
     val startNow by rememberUpdatedState(onStart)
     val dragNow by rememberUpdatedState(onDrag)
     val endNow by rememberUpdatedState(onEnd)
-    return this.pointerInput(Unit) {
+    return this.pointerInput(slopDp) {
         awaitPointerEventScope {
             while (true) {
                 val down = awaitPointerEvent().changes
@@ -738,9 +625,9 @@ private fun Modifier.windowDragGesture(
                         val delta = change.positionChange()
                         if (!activated) {
                             total += delta
-                            if (total.getDistance() >
-                                viewConfiguration.touchSlop
-                            ) {
+                            val slopPx = slopDp?.dp?.toPx()
+                                ?: viewConfiguration.touchSlop
+                            if (total.getDistance() > slopPx) {
                                 activated = true
                                 startNow()
                                 change.consume()

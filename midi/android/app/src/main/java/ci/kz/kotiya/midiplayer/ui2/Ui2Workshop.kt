@@ -758,6 +758,9 @@ internal fun Ui2WorkshopPanel(
     var tab by rememberSaveable(key = "ws_tab") {
         mutableIntStateOf(0)
     } // 0流水线 1记录
+    // 恢复值钳制：旧版/损坏存档 tab 越界时分段控件
+    // selectedIndex 裸传会首帧崩；使用处亦钳制兜底。
+    LaunchedEffect(Unit) { tab = tab.coerceIn(0, 1) }
     // expanded 不恢复：恢复到 05 模拟器步会在首帧就
     // 构建模拟器（解析/估算未完叠三份拷贝闪退）。
     // 进面板恒落 01，用户点开模拟器才构建。
@@ -780,6 +783,17 @@ internal fun Ui2WorkshopPanel(
     // 解析/估算/预览不启动（methodChosen 门）。
     var showMethodPicker by remember {
         mutableStateOf(true)
+    }
+    // 首帧不叠弹窗：窗口入场（Genie+模糊）先走完，
+    // 约 400ms 后再挂方式弹窗，避免首帧三重叠加
+    // 卡死/闪退；延时期间 methodChosen 仍为 false，
+    // 解析/估算/预览不启动。手动重开已 armed 即时弹。
+    var methodPickerArmed by remember {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(Unit) {
+        delay(400)
+        methodPickerArmed = true
     }
     var methodChosen by remember { mutableStateOf(false) }
     // 勾多首自动切批量前的方式：勾回1首回切它，
@@ -849,7 +863,7 @@ internal fun Ui2WorkshopPanel(
         mutableStateOf(
             context.getSharedPreferences(
                 "workshop", Context.MODE_PRIVATE,
-            ).getBoolean("bucketLineCapManual", false),
+            ).wsBoolean("bucketLineCapManual", false),
         )
     }
     fun setBucketLineCap(
@@ -3710,7 +3724,7 @@ internal fun Ui2WorkshopPanel(
 
     // 开局选方式卡：每种实际方式一行，选后只显
     // 该方式卡片组（堆叠保留），状态隔离不串。
-    if (showMethodPicker && tab == 0) {
+    if (showMethodPicker && methodPickerArmed && tab == 0) {
         MochiDialog(
             visible = true,
             onDismissRequest = {
@@ -4977,16 +4991,24 @@ internal fun Ui2WorkshopPanel(
                             .maxOfOrNull {
                                 (it.duration * 20).toInt()
                             } ?: 0
-                        val batchRecommendation =
+                        val batchRecommendation = remember(
+                            batchNotes, batchTicks,
+                        ) {
                             McPlaysoundScan.recommendedSplit(
                                 batchNotes, batchTicks,
                             )
+                        }
+                        // 无歌不自动应用建议落盘（空曲库
+                        // 误荐档位曾被写进 prefs 污染默认）
                         LaunchedEffect(
                             batchRecommendation.cap,
+                            batchNotes,
                         ) {
-                            applyRecommendedBucketLineCap(
-                                batchRecommendation.cap,
-                            )
+                            if (batchNotes > 0) {
+                                applyRecommendedBucketLineCap(
+                                    batchRecommendation.cap,
+                                )
+                            }
                         }
                         Row(
                             verticalAlignment =
@@ -5032,16 +5054,23 @@ internal fun Ui2WorkshopPanel(
                             horizontalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
-                            for (option in McPlaysoundScan
-                                .BUCKET_LINE_CAP_OPTIONS) {
-                                val optionSplit =
-                                    McPlaysoundScan
-                                        .splitEstimate(
-                                            batchNotes,
-                                            batchTicks,
-                                            bucketLineCap =
-                                                option,
-                                        )
+                            val batchOptionSplits = remember(
+                                batchNotes, batchTicks,
+                            ) {
+                                McPlaysoundScan
+                                    .BUCKET_LINE_CAP_OPTIONS
+                                    .map { option ->
+                                        option to McPlaysoundScan
+                                            .splitEstimate(
+                                                batchNotes,
+                                                batchTicks,
+                                                bucketLineCap =
+                                                    option,
+                                            )
+                                    }
+                            }
+                            for ((option, optionSplit) in
+                                batchOptionSplits) {
                                 Ui2Chip(
                                     McPlaysoundScan
                                         .bucketLineCapLabel(
@@ -6175,10 +6204,15 @@ internal fun Ui2WorkshopPanel(
                                 splitNotes, splitTicks,
                             )
                         }
-                        LaunchedEffect(recommendation.cap) {
-                            applyRecommendedBucketLineCap(
-                                recommendation.cap,
-                            )
+                        // 无歌不自动应用建议落盘（同批量）
+                        LaunchedEffect(
+                            recommendation.cap, splitNotes,
+                        ) {
+                            if (splitNotes > 0) {
+                                applyRecommendedBucketLineCap(
+                                    recommendation.cap,
+                                )
+                            }
                         }
                         Column(
                             Modifier.fillMaxWidth()
@@ -6241,10 +6275,10 @@ internal fun Ui2WorkshopPanel(
                                     onValueChange = {
                                         setBucketLineCap(
                                             maxOf(
-                                                100,
-                                                (it / 100)
+                                                10,
+                                                (it / 10)
                                                     .roundToInt() *
-                                                    100,
+                                                    10,
                                             ),
                                         )
                                     },
@@ -6271,16 +6305,24 @@ internal fun Ui2WorkshopPanel(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(8.dp),
                             ) {
-                                for (option in McPlaysoundScan
-                                    .BUCKET_LINE_CAP_OPTIONS) {
-                                    val optionSplit =
-                                        McPlaysoundScan
-                                            .splitEstimate(
-                                                splitNotes,
-                                                splitTicks,
-                                                bucketLineCap =
-                                                    option,
-                                            )
+                                val optionSplits = remember(
+                                    splitNotes, splitTicks,
+                                ) {
+                                    McPlaysoundScan
+                                        .BUCKET_LINE_CAP_OPTIONS
+                                        .map { option ->
+                                            option to
+                                                McPlaysoundScan
+                                                    .splitEstimate(
+                                                        splitNotes,
+                                                        splitTicks,
+                                                        bucketLineCap =
+                                                            option,
+                                                    )
+                                        }
+                                }
+                                for ((option, optionSplit) in
+                                    optionSplits) {
                                     Ui2Chip(
                                         McPlaysoundScan
                                             .bucketLineCapLabel(
@@ -7071,8 +7113,8 @@ internal fun Ui2WorkshopPanel(
                         if (compactBar && hugeFont) "步骤" else "流水线",
                         if (compactBar) "记录" else "导出记录",
                     ),
-                    selectedIndex = tab,
-                    onSelect = { tab = it },
+                    selectedIndex = tab.coerceIn(0, 1),
+                    onSelect = { tab = it.coerceIn(0, 1) },
                 )
                 Spacer(Modifier.width(8.dp))
                 // 快速导出圆钮：MochiIconButton 按压形变+
@@ -7170,7 +7212,7 @@ internal fun Ui2WorkshopPanel(
             // 页签按左右位置横滑：记录在右、流水线在左
             val motionTab = ui2MotionEnabled()
             AnimatedContent(
-                targetState = tab,
+                targetState = tab.coerceIn(0, 1),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 transitionSpec = {
                     if (!motionTab) {
@@ -7307,11 +7349,10 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
             } else {
-                // 堆叠卡组：负间距层叠露出边缘/编号/标题，
-                // 点哪张展开哪张、可全部折叠（回归 Wallet）。
-                // 重叠只 8dp（<卡底内边距 10+行内边距 4）：
-                // 折叠卡标题/副标题整行露出，下一张（含 07
-                // 后的状态行）不压字；旧 -22 会盖住文字下半。
+                // 步骤模块卡组保持层叠 -8（27.8.28
+                // 定版，手机同口径）：模块头编号+
+                // 标题+摘要整行露出，点哪张展开哪张
+                // 可全部折叠。
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())

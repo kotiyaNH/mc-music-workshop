@@ -64,13 +64,6 @@ private enum UI2CollectionMode: String, CaseIterable {
         case .albums: return "专辑"
         }
     }
-    var tickLabel: String {
-        switch self {
-        case .tracks: return "单曲与 EP"
-        case .playlists: return "歌单"
-        case .albums: return "专辑"
-        }
-    }
 }
 
 /// 滚动中 palette 暂存盒（非观察）：新卡滑入时
@@ -90,10 +83,9 @@ struct UI2ExploreView: View {
     @EnvironmentObject private var engine: CorePlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var exploreScheme
+    @Environment(\.ui2PhoneForm) private var phoneForm
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
-    @Environment(\.ui2InTabletWindow)
-    private var inTabletWindow
 
     /// iPhone 横屏紧凑（高约 390pt）：顶栏/头像行
     /// 横向并排、转盘压扁、大卡按可用高钳制；
@@ -114,36 +106,14 @@ struct UI2ExploreView: View {
                 landscape: isLandscape) + DesignTokens.gap
     }
     private var chromeTopInset: CGFloat { topBarClearance }
-    /// 转盘底距（安全区坐标）：即末行避让，
-    /// 转盘底与 Dock 顶间隙恒 16（不同组档，
-    /// 不再人为压 4 破坏档位）。
-    private var dialBottomInset: CGFloat {
-        // 平板窗口内无 Dock：只留 16 呼吸，
-        // 旧口径含 Dock 避让悬空约 68 压末行
-        inTabletWindow ? 16
-            : DesignTokens.bottomClearancePadding(
-                landscape: isLandscape)
-    }
-    /// 大卡底部避让 = 筛选底距 + 筛选高
-    /// （竖两行 80 / 横一行 44）+ 不同组
-    /// 间隙 16，逐项推导不再手算。
-    private var chromeBottomInset: CGFloat {
-        // 内容侧只算转盘本体高+间隙+16 呼吸：
-        // Dock 那份已由根 safeAreaInset 承载，
-        // 不再把 dialBottomInset（含 Dock 避让）
-        // 整份叠进内容底距双重避让。
-        if chromeHidden {
-            return 16
-        }
-        return 16 + (isLandscape ? 44 : 80)
-            + DesignTokens.gap
-    }
+    /// 内容底距只留 16 呼吸：筛选栏走本页底部
+    /// safeAreaInset、Dock 走根 safeAreaInset，
+    /// 大卡/列表安全区自动抬到两栏之上。
+    /// 旧版 overlay 手算筛选高（竖写 80 实 88、
+    /// 横写 44 实 48）再叠 Dock 避让，卡底与
+    /// 筛选栏重叠且高估占位，大卡白白缩一截。
+    private var chromeBottomInset: CGFloat { 16 }
     private var gridTopInset: CGFloat { topBarClearance }
-    /// 滚动内容底距只留 16 呼吸：Dock 避让已由
-    /// 根 safeAreaInset 承载（视口底边在 Dock
-    /// 上方），再垫 dockClearance 是双重避让。
-    /// 转盘 overlay 定位走 dialBottomInset 不动
-    /// （overlay 贴物理底，属单份避让）。
     private var gridBottomInset: CGFloat { 16 }
     private var chromeButtonSize: CGFloat {
         DesignTokens.scaled(
@@ -440,13 +410,18 @@ struct UI2ExploreView: View {
                 .padding(.top, DesignTokens.topBarInset)
                 .zIndex(1)
         }
-        .overlay(alignment: .bottom) {
+        // 筛选栏走底部 safeAreaInset（非 overlay）：
+        // 大卡/列表/空卡自动避让筛选栏与根 Dock，
+        // 栏高变化（横竖/沉浸隐藏）不用改任何
+        // contentMargins 魔法数。
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !chromeHidden, collectionMode == .tracks {
                 compactFilterBar
                     .padding(.horizontal, DesignTokens.margin)
-                    .padding(.bottom, dialBottomInset)
-                .ui2StaggerAppear(3, key: "explore-dial")
-                .transition(.gradientBlurPop)
+                    .padding(.top, DesignTokens.titleGap)
+                    .padding(.bottom, DesignTokens.gap)
+                    .ui2StaggerAppear(3, key: "explore-dial")
+                    .transition(.gradientBlurPop)
             }
         }
         .animation(UI2Motion.resolve(
@@ -1334,6 +1309,18 @@ extension UI2ExploreView {
 extension UI2ExploreView {
     private var trackList: some View {
         List {
+            // 手机模块头：曲目模块一行标题（筛选
+            // 状态已在底栏分段，不重复计数）
+            if phoneForm {
+                PhoneModuleHeader(title: "曲目")
+                    .listRowInsets(EdgeInsets(
+                        top: DesignTokens.titleGap,
+                        leading: DesignTokens.margin,
+                        bottom: 0,
+                        trailing: DesignTokens.margin))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(filtered) { track in
                 listRow(track)
                     .ui2CardScrollTransition()
@@ -1684,6 +1671,8 @@ extension UI2ExploreView {
                         style: .continuous))
         .onChange(of: recommendation.cap,
                   initial: true) { _, cap in
+            // 0 音曲目不自动应用建议档（同工坊门）
+            guard track.noteCount > 0 else { return }
             workshopSession
                 .applyRecommendedBucketLineCap(cap)
         }
@@ -1694,27 +1683,20 @@ extension UI2ExploreView {
 
 extension UI2ExploreView {
     /// 底部筛选：竖屏两行胶囊（分类 / 导出状态），
-    /// 横屏一行。旧刻度行+双层拨盘占 130pt 且
-    /// 两侧大片空白，回收给列表（kotiya 截图）。
+    /// 横屏一行。集合名与顶栏分段同义、工具钮与
+    /// 顶栏左菜单「歌单 · 工具」同动作，旧版两处
+    /// 双份占宽挤芯片，现只留筛选本体，功能不丢。
     private var compactFilterBar: some View {
         Group {
             if isLandscape {
                 HStack(spacing: 8) {
-                    collectionLabel
                     filterChips
                     exportChips
-                    toolsButton
                 }
             } else {
                 VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        collectionLabel
-                        filterChips
-                    }
-                    HStack(spacing: 8) {
-                        exportChips
-                        toolsButton
-                    }
+                    filterChips
+                    exportChips
                 }
             }
         }
@@ -1736,20 +1718,6 @@ extension UI2ExploreView {
             UI2Motion.sliderCurve), value: exportFilter)
         .sensoryFeedback(.selection, trigger: filter)
         .sensoryFeedback(.selection, trigger: exportFilter)
-    }
-
-    private var collectionLabel: some View {
-        HStack(spacing: DesignTokens.iconGap) {
-            Image(systemName: "square.stack.3d.up")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DesignTokens.accent)
-            Text(collectionMode.tickLabel)
-                .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
-                .foregroundStyle(DesignTokens.ink)
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .padding(.horizontal, 8)
     }
 
     private var filterChips: some View {
@@ -1804,20 +1772,6 @@ extension UI2ExploreView {
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var toolsButton: some View {
-        Button { showFeatures = true } label: {
-            Image(systemName: "music.note.list")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(DesignTokens.ink)
-                .frame(width: 36, height: 32)
-                .contentShape(Rectangle())
-                .expandedTouchTarget(horizontal: 4,
-                                     vertical: 6)
-        }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel("歌单与工具")
     }
 
     private func selectFilter(_ item: UI2ExploreFilter) {
@@ -2233,10 +2187,7 @@ extension UI2ExploreView {
                     playlistID: matchedPlaylistID)
             } else {
                 ZStack {
-                    LinearGradient(
-                        colors: [DesignTokens.cardStrong,
-                                 DesignTokens.canvas],
-                        startPoint: .top, endPoint: .bottom)
+                    DesignTokens.cardStrong
                     Image(systemName: "music.note.list")
                         .font(.system(size: 40,
                                       weight: .light))
@@ -2788,13 +2739,7 @@ extension UI2ExploreView {
             let base = exploreScheme == .light
                 ? DesignTokens.warmCard
                 : DesignTokens.themed(melt)
-            LinearGradient(
-                stops: [
-                    .init(color: base.opacity(0.45), location: 0),
-                    .init(color: base.opacity(0.96), location: 0.18),
-                    .init(color: base.opacity(0.96), location: 1),
-                ],
-                startPoint: .top, endPoint: .bottom)
+            base.opacity(0.96)
             .allowsHitTesting(false)
         }
         .background {

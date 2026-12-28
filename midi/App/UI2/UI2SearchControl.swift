@@ -21,35 +21,22 @@ private struct SearchRowMenuModifier<MenuContent: View>:
 /// 搜索为玻璃搜索框 + 干净列表，点播即 load autoplay；
 /// 音色段复用现成 SoundFontView 只换挂载。
 struct UI2SearchSoundView: View {
+    @Environment(\.ui2PhoneForm) private var phoneForm
     @Environment(\.accessibilityReduceMotion)
     private var searchReduceMotion
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
-    @Environment(\.ui2InTabletWindow)
-    private var inTabletWindow
 
-    /// iPhone 横屏紧凑：双段+搜索框并排一行、
-    /// 列表双列、Dock 避让缩小；竖屏零变化。
+    /// iPhone 横屏紧凑：列表双列；顶栏恒两行
+    /// （分段行 + 搜索行），横竖同构只缩放行高。
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
     }
-    private var dockClearance: CGFloat {
-        isLandscape ? UI2Landscape.dockClearance
-            : DesignTokens.dockClearance
-    }
-    /// B3：批量栏悬浮时列表底边距 = Dock 避让 +
-    /// 批量栏高（竖 52/横 46）+ 其底距 10 + 呼吸 8，
-    /// 末行滚得到批量栏上方，不被盖住点不着。
-    /// 键盘升起批量栏隐藏时不加（结果区不留空带）。
-    private var listBottomMargin: CGFloat {
-        // Dock 避让只走根 safeAreaInset，列表底
-        // 只留 16 呼吸；批量栏悬浮时再加栏高
-        // +2（栏底在 Dock 顶上方 10、末行留 8，
-        // 见 batchBar overlay 定位不动）。
-        16 + (selecting && segment == .search
-               && !searchFocused
-               ? (isLandscape ? 46 : 52) + 2 : 0)
-    }
+    /// 列表底只留 16 呼吸：Dock 走根
+    /// safeAreaInset、批量栏走本页底部
+    /// safeAreaInset，末行自动避让两栏，
+    /// 不再手算栏高叠进 contentMargins。
+    private var listBottomMargin: CGFloat { 16 }
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
 
@@ -151,46 +138,49 @@ struct UI2SearchSoundView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
+            // 色雾只罩两行顶栏本体（旧三行大卡
+            // 220 高，栏外一大截白雾压列表首行）
             GradientBlurScrim(
                 edge: .top,
-                height: isLandscape ? 180 : 220,
+                height: isLandscape ? 132 : 176,
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            // 悬浮顶栏（首页口径）：左圆钮 + 中间
-            // 玻璃胶囊分段 + 右圆钮，无整宽实底、
-            // 无分割线；搜索框与筛选胶囊同为悬浮
-            // 玻璃，内容从栏下色雾里透出。
-            VStack(spacing: 8) {
-                // 单层 HStack（同曲库顶栏根治）：
-                // 旧 ZStack 整宽 HStack+Spacer 压在
-                // 分段上层盖住点按；两侧圆钮等宽
-                // （隐藏占位同宽），分段天然真居中。
-                HStack(spacing: 0) {
-                    multiSelectCircle
-                    Spacer(minLength: 0)
-                        .allowsHitTesting(false)
+            // 顶栏最多两行、无大卡套胶囊：
+            // 第一行分段 + 多选/排序圆钮，第二行
+            // 搜索框 + 筛选菜单 pill。旧版三行
+            // （分段/搜索/筛选胶囊）塞进暖卡，
+            // 两颗分段胶囊上下双份、卡内距再吃
+            // 一圈，列表被压掉近 80pt。控件各自
+            // 悬浮玻璃，内容从栏下色雾透出。
+            VStack(spacing: DesignTokens.titleGap) {
+                HStack(spacing: DesignTokens.titleGap) {
                     FloatingTopSegmented(
                         options: [
                             (Segment.search, "曲库搜索"),
                             (Segment.soundFonts, "音色库")],
                         selection: $segment,
-                        // 窄宽反算：320 分屏段约 67，
-                        // 正常宽仍 92 不变
+                        // 窄宽反算：内宽减双圆钮
+                        // 112+组距 16+胶囊内距 12
+                        // 均分两段，正常宽仍 92
                         segmentWidth: topBarWidth > 0
                             ? min(92, max(52,
-                                (topBarWidth - 112 - 10) / 2))
+                                (topBarWidth - 140) / 2))
                             : 92,
                         fontSize: 15,
                         landscape: isLandscape)
                     Spacer(minLength: 0)
                         .allowsHitTesting(false)
-                    sortCircle
+                    // 多选/排序只属搜索段：音色段
+                    // 直接不渲染，不留透明占位圆钮
+                    // 冒充双份元素，分段靠左不跳位
+                    if segment == .search {
+                        multiSelectCircle
+                        sortCircle
+                    }
                 }
-                // 顶栏行高与内容同源（胶囊/圆钮高
-                // 56，横 ×0.85=48）；旧写 40/44 小于
-                // 内容，靠溢出容纳、与下行重叠 4~6pt
                 .frame(height: DesignTokens.scaled(
                     DesignTokens.barHeight,
                     landscape: isLandscape))
@@ -204,24 +194,15 @@ struct UI2SearchSoundView: View {
                         }
                 })
                 if segment == .search {
-                    searchField
-                        .transition(.gradientBlurPop)
-                    filterCapsule
-                        .transition(.gradientBlurPop)
+                    HStack(spacing: DesignTokens.titleGap) {
+                        searchField
+                        filterMenu
+                    }
+                    .transition(.gradientBlurPop)
                 }
             }
-            .padding(8)
-            .background(DesignTokens.warmCard,
-                        in: RoundedRectangle(
-                            cornerRadius: DesignTokens.cardRadius,
-                            style: .continuous))
-            .overlay(RoundedRectangle(
-                cornerRadius: DesignTokens.cardRadius,
-                style: .continuous)
-                .stroke(DesignTokens.glassStroke,
-                        lineWidth: DesignTokens.glassStrokeWidth))
             .padding(.top, DesignTokens.topBarInset)
-            .padding(.bottom, 8)
+            .padding(.bottom, DesignTokens.titleGap)
             .padding(.horizontal, DesignTokens.margin)
             .frame(maxWidth: .infinity)
             .animation(UI2Motion.resolve(
@@ -237,18 +218,18 @@ struct UI2SearchSoundView: View {
         // D7：键盘上方「完成」条（Theme.keyboardDoneBar
         // 此前零调用），收键盘不靠猜下滑手势。
         .keyboardDoneBar()
-        .overlay(alignment: .bottom) {
-            // D7：搜索键盘升起时批量栏让位隐藏，键盘
-            // 不盖批量栏、批量栏不压搜索结果；点
-            // 「完成」收键盘后批量栏原样回来，选中不丢。
-            if selecting, segment == .search, !searchFocused {
+        // 批量栏走底部 safeAreaInset：列表/空态
+        // 安全区自动抬到栏顶之上，末行恒可滚出
+        // 可点，不再 overlay 手算 Dock 避让双叠。
+        // D7：键盘升起时批量栏让位隐藏，收键盘
+        // 后原样回来，选中不丢。
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if selecting, segment == .search,
+               !searchFocused {
                 batchBar
                     .padding(.horizontal, DesignTokens.margin)
-                    // 批量栏底 = Dock 顶 + 10（物理）：
-                    // 末行避让含 16 间隙，减 6 即 10；
-                    // 平板窗口内无 Dock 只留 16
-                    .padding(.bottom, inTabletWindow
-                        ? 16 : dockClearance - 6)
+                    .padding(.top, DesignTokens.titleGap)
+                    .padding(.bottom, DesignTokens.gap)
                     .transition(.gradientBlurPop)
             }
         }
@@ -347,13 +328,16 @@ struct UI2SearchSoundView: View {
         // 内距 16；高 44 不低于最小热区（横屏旧 40
         // 与注释矛盾且清除钮扩 44 溢出容器，夜审抬齐）
         .padding(.horizontal, 16)
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, minHeight: 44)
         .background(DesignTokens.canvas.opacity(0.65),
                     in: Capsule())
+        .overlay(Capsule().stroke(
+            DesignTokens.glassStroke,
+            lineWidth: DesignTokens.glassStrokeWidth)
+            .allowsHitTesting(false))
     }
 
-    /// 左圆钮：多选开关（音色段隐藏占位保
-    /// 左右对等，分段居中位置不跳）。
+    /// 多选开关圆钮（仅搜索段渲染）。
     private var multiSelectCircle: some View {
         Button {
             selecting.toggle()
@@ -366,13 +350,10 @@ struct UI2SearchSoundView: View {
                 filled: selecting)
         }
         .buttonStyle(PressScaleButtonStyle())
-        .opacity(segment == .search ? 1 : 0)
-        .allowsHitTesting(segment == .search)
         .accessibilityLabel(selecting ? "完成多选" : "多选")
-        .accessibilityHidden(segment != .search)
     }
 
-    /// 右圆钮：排序菜单（音色段隐藏占位）。
+    /// 排序菜单圆钮（仅搜索段渲染）。
     private var sortCircle: some View {
         Menu {
             Picker("排序", selection: Binding(
@@ -395,28 +376,51 @@ struct UI2SearchSoundView: View {
                 systemImage: "arrow.up.arrow.down",
                 landscape: isLandscape)
         }
-        .opacity(segment == .search ? 1 : 0)
-        .allowsHitTesting(segment == .search)
         .accessibilityLabel(
             "排序，当前\(sortKey.label)"
             + (sortAscending ? "升序" : "降序"))
-        .accessibilityHidden(segment != .search)
     }
 
-    /// 筛选胶囊组：全部/收藏/未命名收进一颗
-    /// 悬浮玻璃胶囊（同首页分段），不再一排
-    /// 实底 chip 占死一行。
-    private var filterCapsule: some View {
-        FloatingTopSegmented(
-            options: FilterKind.allCases.map {
-                (value: $0, title: $0.label)
-            },
-            selection: Binding(
+    /// 筛选菜单 pill：与搜索框同行（顶栏第二行），
+    /// 当前筛选名恒显，点开选全部/收藏/未命名。
+    /// 旧版独立一行分段胶囊与第一行分段双份同形，
+    /// 三行顶栏压列表；收进搜索行后恒两行。
+    private var filterMenu: some View {
+        Menu {
+            Picker("筛选", selection: Binding(
                 get: { filterKind },
-                set: { filterRaw = $0.rawValue }),
-            segmentWidth: 62,
-            fontSize: 15,
-            landscape: isLandscape)
+                set: { filterRaw = $0.rawValue })) {
+                ForEach(FilterKind.allCases, id: \.self) {
+                    Text($0.label).tag($0)
+                }
+            }
+        } label: {
+            HStack(spacing: DesignTokens.iconGap) {
+                Image(systemName:
+                    "line.3.horizontal.decrease")
+                    .font(.system(size: 13,
+                                  weight: .semibold))
+                Text(filterKind.label)
+                    .scaledFont(size: 14, weight: .semibold,
+                                relativeTo: .subheadline)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10,
+                                  weight: .bold))
+                    .foregroundStyle(
+                        DesignTokens.inkSecondary)
+            }
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+            .liquidGlassSurface(in: Capsule(),
+                                interactive: true)
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(
+            "筛选，当前\(filterKind.label)")
     }
 
     // MARK: 干净列表（46pt 封面 + displayTitle）
@@ -734,6 +738,18 @@ struct UI2SearchSoundView: View {
             // 原生 List 承载官方 swipeActions 左滑删除/
             // 右滑收藏，不自绘手势与滚动打架
             List {
+                // 手机模块头：有关键词才显「搜索结果」
+                // （分段/计数已在顶栏，不重复）
+                if phoneForm, !query.isEmpty {
+                    PhoneModuleHeader(title: "搜索结果")
+                        .listRowInsets(EdgeInsets(
+                            top: DesignTokens.titleGap,
+                            leading: DesignTokens.margin,
+                            bottom: 0,
+                            trailing: DesignTokens.margin))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 ForEach(rows, id: \.track.id) { row in
                     resultRow(row.track, title: row.title)
                         .id(row.track.id)
@@ -960,7 +976,7 @@ struct UI2SearchSoundView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, DesignTokens.margin)
-        .padding(.bottom, 16)
+        .padding(.bottom, listBottomMargin)
     }
 
     private func emptyMessage(searching: Bool,
@@ -1016,6 +1032,7 @@ struct UI2ControlView: View {
     private var reduceMotion
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
+    @Environment(\.ui2PhoneForm) private var phoneForm
 
     /// iPhone 横屏紧凑：统计与近期横向并排、
     /// Bento 一行四格；竖屏零变化。
@@ -1033,7 +1050,10 @@ struct UI2ControlView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading,
-                   spacing: isLandscape ? 14 : 22) {
+                   // 手机模块组卡间 16；平板原档
+                   spacing: phoneForm
+                       ? DesignTokens.gap
+                       : (isLandscape ? 14 : 22)) {
                 if isLandscape {
                     // 横屏：大数字与近期条横向并排，
                     // 不再纵向叠高挤 Bento 出屏
@@ -1050,6 +1070,17 @@ struct UI2ControlView: View {
                                        alignment: .leading)
                         }
                     }
+                } else if phoneForm {
+                    // 手机模块卡：曲库概览（裸大数字
+                    // 进模块卡，头一行标题）
+                    PhoneModule(title: "曲库概览") {
+                        statsBlock
+                    }
+                    if !recentTracks.isEmpty {
+                        recentStrip
+                    } else {
+                        recentEmptyStrip
+                    }
                 } else {
                     statsBlock
                     if !recentTracks.isEmpty {
@@ -1062,7 +1093,15 @@ struct UI2ControlView: View {
                 WhiteCapsuleButton(title: "进入 MC 工坊") {
                     onOpenWorkshop()
                 }
-                bentoGrid
+                if phoneForm {
+                    VStack(alignment: .leading,
+                           spacing: DesignTokens.titleGap) {
+                        PhoneModuleHeader(title: "快捷入口")
+                        bentoGrid
+                    }
+                } else {
+                    bentoGrid
+                }
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.topBarInset)
@@ -1133,7 +1172,8 @@ struct UI2ControlView: View {
     /// 无近期占位：与 recentStrip 同高（标题+
     /// 缩略条），页面节奏不塌、不留空白带。
     private var recentEmptyStrip: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading,
+               spacing: phoneForm ? DesignTokens.titleGap : 10) {
             Text("最近播放")
                 .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
             HStack(spacing: 10) {
@@ -1168,7 +1208,8 @@ struct UI2ControlView: View {
     }
 
     private var recentStrip: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading,
+               spacing: phoneForm ? DesignTokens.titleGap : 10) {
             Text("最近播放")
                 .scaledFont(size: 17, weight: .bold, relativeTo: .headline)
             ScrollView(.horizontal) {
@@ -1280,8 +1321,8 @@ struct UI2ControlView: View {
         LazyVGrid(
             columns: [GridItem(
                 .adaptive(minimum: 160, maximum: 220),
-                spacing: 12)],
-            spacing: 12) {
+                spacing: phoneForm ? DesignTokens.gap : 12)],
+            spacing: phoneForm ? DesignTokens.gap : 12) {
             BentoGlassTile(icon: "pencil.and.list.clipboard",
                            title: "MIDI 编辑") {
                 onOpenEditor()

@@ -122,7 +122,7 @@ struct UI2RootContainer: View {
                 .zIndex(9)
             }
             if !onboardingSeen {
-                UI2OnboardingView(onFinish: {
+                UI2OnboardingScreen(onFinish: {
                     onboardingSeen = true
                 })
                 .transition(.gradientBlurPop)
@@ -150,6 +150,11 @@ struct UI2RootContainer: View {
                 onOpenSoundFont: { openTab(.searchSound) },
                 onOpenHelp: nil,
                 anchor: settingsAnchor)
+                // 设置 Sheet 不在根单页环境内：手机
+                // 形态按设备注入（iPad 恒平板排布）
+                .environment(
+                    \.ui2PhoneForm,
+                    UIDevice.current.userInterfaceIdiom != .pad)
                 // 横屏高只有约 390pt，恒大 detent 占满
                 .presentationDetents([.large])
                 .gradientBlurAppear()

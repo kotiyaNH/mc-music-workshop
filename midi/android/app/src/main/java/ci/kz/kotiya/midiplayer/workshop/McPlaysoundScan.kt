@@ -2460,6 +2460,28 @@ object McPlaysoundScan {
         durationTicks: Int,
         tickCounts: List<Int> = emptyList(),
     ): SplitRecommendation {
+        // 无歌零值早返回默认档：旧版 (0,0) 全档同成本，
+        // <= tie-break 一路取到 9000 极粗档并被自动
+        // 应用落盘，空曲库点开工坊就污染默认拆分。
+        if (noteCount <= 0 && durationTicks <= 0) {
+            val empty = splitEstimate(
+                0, 0,
+                bucketLineCap = RECOMMENDED_BUCKET_LINE_CAP,
+            )
+            return SplitRecommendation(
+                cap = RECOMMENDED_BUCKET_LINE_CAP,
+                totalLines = empty.totalLines,
+                avgNotesPerTick = 0.0,
+                peakNotesPerTick = 0,
+                evalPerTick = empty.maxBucketLines +
+                    empty.bucketCount,
+                bucketCount = empty.bucketCount,
+                fileCount = empty.fileCount,
+                reason = "暂无歌曲数据，自动建议先用默认" +
+                    "每桶 $RECOMMENDED_BUCKET_LINE_CAP 行；" +
+                    "选好歌后按播放复杂度重新建议。",
+            )
+        }
         val duration = maxOf(durationTicks, 1)
         val avg = maxOf(noteCount, 0).toDouble() /
             duration
@@ -2469,6 +2491,9 @@ object McPlaysoundScan {
         var bestSplit: SplitEstimate? = null
         var bestCost = Double.MAX_VALUE
         for (cap in BUCKET_LINE_CAP_OPTIONS) {
+            // 极小歌（≤100 音）自动档下限 100：一桶装得下
+            // 就不荐极细档白拆文件（手动仍可选 10/25/50）
+            if (noteCount in 1..100 && cap < 100) continue
             val split = splitEstimate(
                 noteCount, durationTicks, tickCounts,
                 bucketLineCap = cap,
@@ -2477,7 +2502,13 @@ object McPlaysoundScan {
                 (split.maxBucketLines +
                     split.bucketCount) +
                 3000.0 * split.fileCount
-            if (cost <= bestCost) {
+            // 同成本仅文件更少才取大档：极小歌全档同
+            // 文件数时不再一路 tie 到 9000 极粗档
+            if (cost < bestCost ||
+                (cost == bestCost &&
+                    split.fileCount <
+                    (bestSplit?.fileCount ?: Int.MAX_VALUE))
+            ) {
                 bestCost = cost
                 bestCap = cap
                 bestSplit = split
@@ -4675,6 +4706,14 @@ object McPlaysoundScanSelfCheck {
                     McPlaysoundScan
                         .BUCKET_LINE_CAP_OPTIONS,
             ) { "密集曲自动建议不在档位表：$recDense" }
+            // 无歌零值回默认 4000，不误荐 9000 落盘
+            val recEmpty = McPlaysoundScan
+                .recommendedSplit(0, 0)
+            expect(
+                recEmpty.cap ==
+                    McPlaysoundScan
+                        .RECOMMENDED_BUCKET_LINE_CAP,
+            ) { "无歌自动建议不对：$recEmpty" }
             passed.add("拆分自动建议")
             // 极限档（27.8.33）：极细 10 文件多带
             // 极细警告，极粗 9000 文件最少带极粗

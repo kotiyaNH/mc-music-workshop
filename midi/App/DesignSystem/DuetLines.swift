@@ -102,6 +102,12 @@ struct DuetMultiLinesView: View {
         Canvas { context, size in
             // 4 线 = 4 条单路径 = 4 次描边/帧；
             // 粗细/alpha 全程恒定，线连续无间隙。
+            // 平板短边 >=600pt 线宽随短边放大封顶
+            // 1.25 倍，大屏不显细；手机恒 1 倍原样，
+            // 轨迹/减动效静态帧不变。
+            let widthFactor = min(
+                max(min(size.width, size.height) / 600, 1),
+                1.25)
             for spec in specs {
                 var path = Path()
                 path.move(to: point(
@@ -120,7 +126,7 @@ struct DuetMultiLinesView: View {
                         spec.alpha
                             * min(max(intensity, 0), 1))),
                     style: StrokeStyle(
-                        lineWidth: spec.baseWidth,
+                        lineWidth: spec.baseWidth * widthFactor,
                         lineCap: .round,
                         lineJoin: .round))
             }

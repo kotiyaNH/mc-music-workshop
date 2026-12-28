@@ -3100,6 +3100,29 @@ enum WCMcFolder {
         noteCount: Int, durationTicks: Int,
         tickCounts: [Int] = []
     ) -> SplitRecommendation {
+        // 无歌零值（0 音 0 时长）恒默认 4000：
+        // 旧版各档成本全等、<= 取最后一档，
+        // 没选歌先误荐 9000 极粗并被自动应用。
+        // 与安卓同口径，选歌后才按复杂度荐档。
+        if max(noteCount, 0) == 0,
+           max(durationTicks, 0) == 0,
+           tickCounts.allSatisfy({ $0 <= 0 }) {
+            let split = splitEstimate(
+                noteCount: 0, durationTicks: 0,
+                bucketLineCap: recommendedBucketLineCap)
+            return SplitRecommendation(
+                cap: recommendedBucketLineCap,
+                totalLines: split.totalLines,
+                avgNotesPerTick: 0,
+                peakNotesPerTick: 0,
+                evalPerTick: split.maxBucketLines
+                    + split.bucketCount,
+                bucketCount: split.bucketCount,
+                fileCount: split.fileCount,
+                reason: "还没选歌，先按默认每桶 "
+                    + "\(recommendedBucketLineCap) 行；"
+                    + "选歌后按这首歌的复杂度自动建议。")
+        }
         let duration = max(durationTicks, 1)
         let avg = Double(max(noteCount, 0))
             / Double(duration)
@@ -3108,6 +3131,10 @@ enum WCMcFolder {
         var best: (cap: Int, split: SplitEstimate,
                    cost: Double)?
         for cap in bucketLineCapOptions {
+            // 极小歌（≤100 音）自动档下限 100，与安卓同口径
+            if noteCount >= 1, noteCount <= 100, cap < 100 {
+                continue
+            }
             let split = splitEstimate(
                 noteCount: noteCount,
                 durationTicks: durationTicks,
@@ -3117,7 +3144,13 @@ enum WCMcFolder {
                 * Double(split.maxBucketLines
                     + split.bucketCount)
                 + 3000 * Double(split.fileCount)
-            if best == nil || cost <= best!.cost {
+            // 同成本仅文件更少才取大档：极小歌
+            // 全档同文件数时不再一路 tie 到
+            // 9000 极粗（与安卓同口径）
+            if best == nil || cost < best!.cost
+                || (cost == best!.cost
+                    && split.fileCount
+                        < best!.split.fileCount) {
                 best = (cap, split, cost)
             }
         }

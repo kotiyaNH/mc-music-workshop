@@ -589,10 +589,8 @@ struct ModuleCard<Content: View, Trailing: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color.white.opacity(pal.isDark ? 0.14 : 0.42),
-                             Color.white.opacity(pal.isDark ? 0.05 : 0.22)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .fill(Color.white.opacity(
+                    pal.isDark ? 0.10 : 0.32))
         }
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
             .stroke(Color.white.opacity(pal.isDark ? 0.22 : 0.55),
@@ -771,14 +769,8 @@ struct BentoTile: View {
             .background {
                 RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                  style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [
-                            Color.white.opacity(
-                                pal.isDark ? 0.16 : 0.45),
-                            Color.white.opacity(
-                                pal.isDark ? 0.05 : 0.22)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing))
+                    .fill(Color.white.opacity(
+                        pal.isDark ? 0.11 : 0.34))
             }
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                       style: .continuous)

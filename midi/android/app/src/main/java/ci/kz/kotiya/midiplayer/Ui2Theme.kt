@@ -1,5 +1,6 @@
 package ci.kz.kotiya.midiplayer
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -179,11 +181,317 @@ internal val WinLightPalette = WinPalette(
     greenSoft = Color.Black.copy(alpha = 0.16f),
 )
 
+
+/**
+ * 莫奈套装（双端同套同名同色值，iOS DesignTokens.swift
+ * MonetSuite 表逐字对应；仅 duet.panelDarkHex 安卓取
+ * 标题栏现值 241D18 保默认无感，iOS 取 2A221C）：
+ * 每套含强调色（深/浅双值）+ 次强调（深/浅）+ 底色
+ * 倾向（深画布/浅画布/浅卡/浅强卡/深面板），点选
+ * 整套生效。默认陶土橙即现行暖黑/奶油纸。
+ * 对比度实算：六套强调压各自画布深 6.9~10.6:1、
+ * 浅 4.7~6.9:1；次强调深 6.8~10.6:1、浅
+ * 4.6~5.6:1；墨字压画布深 ≥15.5:1、浅 ≥13.8:1；
+ * 强调底配字 onAccent 按亮度自动黑/白（深值配黑
+ * ≥8.0:1、浅值配白 ≥5.0:1）。
+ */
+internal data class MonetSuite(
+    val id: String,
+    val name: String,
+    val accentDarkHex: Int,
+    val accentLightHex: Int,
+    val secondaryDarkHex: Int,
+    val secondaryLightHex: Int,
+    val canvasDarkHex: Int,
+    val canvasLightHex: Int,
+    val cardLightHex: Int,
+    val cardStrongLightHex: Int,
+    val panelDarkHex: Int,
+    /** 游荡线主色（默认套装恒 D97757 不随深浅变） */
+    val lineHex: Int,
+) {
+    companion object {
+        val all: List<MonetSuite> = listOf(
+            MonetSuite(
+                "duet", "陶土橙",
+                0xE08A6B, 0xB44A24, 0xC9A227, 0x8A5F0E,
+                0x1A1613, 0xFAF9F5, 0xEFE6D8, 0xE7D9C4,
+                0x241D18, 0xD97757,
+            ),
+            MonetSuite(
+                "lily", "睡莲紫蓝",
+                0xA9A3E3, 0x5548A0, 0x5EC8B8, 0x147D6E,
+                0x17171F, 0xF7F5FA, 0xE9E6F2, 0xDDD8EC,
+                0x22222E, 0x8B84D6,
+            ),
+            MonetSuite(
+                "rose", "雾粉",
+                0xE8A9C9, 0xA83E72, 0xF0B48C, 0xA85A32,
+                0x1D1618, 0xFAF5F3, 0xF2E4E2, 0xEAD3D2,
+                0x2C2124, 0xD98AB0,
+            ),
+            MonetSuite(
+                "willow", "鼠尾草绿",
+                0xA8C686, 0x466E2D, 0xD8C98A, 0x77662A,
+                0x161A15, 0xF6F8F2, 0xE6ECDC, 0xD9E2C9,
+                0x21271F, 0x8FB573,
+            ),
+            MonetSuite(
+                "cobalt", "雾蓝灰",
+                0x9FB6CC, 0x3E5C76, 0xC4B5A5, 0x6E6053,
+                0x15191D, 0xF4F6F8, 0xE2E8EE, 0xD2DCE5,
+                0x20262C, 0x7E9DB8,
+            ),
+            MonetSuite(
+                "wheat", "暖金",
+                0xE8C46A, 0x8A5F0E, 0xE08A6B, 0xB44A24,
+                0x1B1811, 0xFAF7EE, 0xF0E7D2, 0xE7D9BC,
+                0x2A2519, 0xD9AE4A,
+            ),
+        )
+        val fallback: MonetSuite = all[0]
+
+        /** 旧单色板 id 迁移（iOS 同口径）：鸢尾紫→
+         * 睡莲紫蓝、日出橘→陶土橙、中性黑白→雾蓝灰。 */
+        fun migratedID(saved: String?): String = when (saved) {
+            "iris" -> "lily"
+            "sunrise" -> "duet"
+            "neutral" -> "cobalt"
+            "custom" -> "custom"
+            else -> if (all.any { it.id == saved }) {
+                saved ?: fallback.id
+            } else {
+                fallback.id
+            }
+        }
+    }
+}
+
+/**
+ * 自定义色对比兜底（双端同一算法，iOS AccentContrast
+ * 逐字对应）：用户选的原色只作种子，生效色按模式
+ * 钳制——浅色向黑缩放至压奶油纸 ≥4.5:1（过浅自动
+ * 压深），深色向白混合至压暖黑 ≥4.5:1（过深自动
+ * 提亮），色相不变。强调底配字黑/白取对比高者，
+ * 数学下限 √21≈4.58:1 恒达 AA。
+ */
+internal object AccentContrast {
+    fun luminance(hex: Int): Double {
+        fun lin(v: Int): Double {
+            val c = v / 255.0
+            return if (c <= 0.04045) {
+                c / 12.92
+            } else {
+                Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+        }
+        return 0.2126 * lin((hex shr 16) and 0xFF) +
+            0.7152 * lin((hex shr 8) and 0xFF) +
+            0.0722 * lin(hex and 0xFF)
+    }
+
+    fun ratio(a: Int, b: Int): Double {
+        val x = luminance(a)
+        val y = luminance(b)
+        return (maxOf(x, y) + 0.05) / (minOf(x, y) + 0.05)
+    }
+
+    /** dark=true 产深色模式生效值，false 产浅色值。 */
+    fun variant(seed: Int, dark: Boolean): Int {
+        val canvas = if (dark) 0x1A1613 else 0xFAF9F5
+        if (ratio(seed, canvas) >= 4.5) return seed
+        var r = ((seed shr 16) and 0xFF).toDouble()
+        var g = ((seed shr 8) and 0xFF).toDouble()
+        var b = (seed and 0xFF).toDouble()
+        repeat(40) {
+            if (dark) {
+                r += (255 - r) * 0.08
+                g += (255 - g) * 0.08
+                b += (255 - b) * 0.08
+            } else {
+                r *= 0.92; g *= 0.92; b *= 0.92
+            }
+            val hex = (Math.round(r).toInt() shl 16) or
+                (Math.round(g).toInt() shl 8) or
+                Math.round(b).toInt()
+            if (ratio(hex, canvas) >= 4.5) return hex
+        }
+        return if (dark) 0xF5F0E9 else 0x2D2520
+    }
+
+    /** 强调底上的字：黑/白取对比高者（恒 ≥4.58:1）。 */
+    fun onAccentHex(bg: Int): Int =
+        if (ratio(bg, 0x000000) >= ratio(bg, 0xFFFFFF)) {
+            0x000000
+        } else {
+            0xFFFFFF
+        }
+}
+
+internal fun hexColor(hex: Int): Color =
+    Color(0xFF000000.toInt() or (hex and 0xFFFFFF))
+
+/**
+ * 强调色中枢：套装/自定义色状态 + 持久化，Win 与
+ * Mochi ThemeController keyColor 读此处即时生效。
+ * 持久化键双端同名同义（SharedPreferences
+ * `midi_player`）：ui2AccentV1 存套装 id 或
+ * "custom"，ui2CustomAccentV1 存自定义种子色
+ * 0xRRGGBB 整数。MainActivity 冷启动 ensureInit。
+ */
+internal object Ui2AccentStore {
+    const val CUSTOM_ID = "custom"
+    /** 自定义种子默认陶土橙 D97757（生效值经钳制） */
+    const val DEFAULT_CUSTOM_HEX = 0xD97757
+
+    var accentID by mutableStateOf(MonetSuite.fallback.id)
+        private set
+    var customHex by mutableStateOf(DEFAULT_CUSTOM_HEX)
+        private set
+    private var appContext: Context? = null
+
+    fun ensureInit(context: Context) {
+        if (appContext != null) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val prefs = ctx.getSharedPreferences(
+            "midi_player", Context.MODE_PRIVATE,
+        )
+        accentID = MonetSuite.migratedID(
+            prefs.getString("ui2AccentV1", null),
+        )
+        customHex = if (prefs.contains("ui2CustomAccentV1")) {
+            prefs.getInt(
+                "ui2CustomAccentV1", DEFAULT_CUSTOM_HEX,
+            ) and 0xFFFFFF
+        } else {
+            DEFAULT_CUSTOM_HEX
+        }
+    }
+
+    private fun persist() {
+        appContext?.getSharedPreferences(
+            "midi_player", Context.MODE_PRIVATE,
+        )?.edit()
+            ?.putString("ui2AccentV1", accentID)
+            ?.putInt("ui2CustomAccentV1", customHex)
+            ?.apply()
+    }
+
+    fun select(id: String) {
+        accentID = MonetSuite.migratedID(id)
+        persist()
+    }
+
+    fun setCustom(hex: Int) {
+        customHex = hex and 0xFFFFFF
+        accentID = CUSTOM_ID
+        persist()
+    }
+
+    /** 恢复默认：陶土橙套装（自定义种子保留）。 */
+    fun reset() = select(MonetSuite.fallback.id)
+
+    val isCustom: Boolean get() = accentID == CUSTOM_ID
+
+    /** 当前套装（自定义时底色倾向回默认套装，
+     * 自定义只换强调色、不动奶油纸/暖黑底）。 */
+    val suite: MonetSuite
+        get() = MonetSuite.all.firstOrNull { it.id == accentID }
+            ?: MonetSuite.fallback
+
+    val accentDarkHex: Int
+        get() = if (isCustom) {
+            AccentContrast.variant(customHex, dark = true)
+        } else {
+            suite.accentDarkHex
+        }
+    val accentLightHex: Int
+        get() = if (isCustom) {
+            AccentContrast.variant(customHex, dark = false)
+        } else {
+            suite.accentLightHex
+        }
+
+    fun accent(dark: Boolean): Color =
+        hexColor(if (dark) accentDarkHex else accentLightHex)
+
+    /** 次强调（套装配套；自定义时同强调）。 */
+    fun secondary(dark: Boolean): Color = if (isCustom) {
+        accent(dark)
+    } else {
+        hexColor(
+            if (dark) {
+                suite.secondaryDarkHex
+            } else {
+                suite.secondaryLightHex
+            },
+        )
+    }
+
+    fun onAccent(dark: Boolean): Color = hexColor(
+        AccentContrast.onAccentHex(
+            if (dark) accentDarkHex else accentLightHex,
+        ),
+    )
+
+    fun onSecondary(dark: Boolean): Color = hexColor(
+        AccentContrast.onAccentHex(
+            if (isCustom) {
+                if (dark) accentDarkHex else accentLightHex
+            } else if (dark) {
+                suite.secondaryDarkHex
+            } else {
+                suite.secondaryLightHex
+            },
+        ),
+    )
+
+    /** Mochi ThemeController 种子：浅色生效值
+     * （默认恒 B44A24，与 27.8.30 断 Monet 种子一致；
+     * Neutral 中性色阶不变，只换种子色相）。 */
+    val keyColor: Color get() = accent(dark = false)
+
+    /** 游荡线主色：套装 lineHex / 自定义钳制深值。 */
+    val lineColor: Color
+        get() = if (isCustom) {
+            hexColor(
+                AccentContrast.variant(customHex, dark = true),
+            )
+        } else {
+            hexColor(suite.lineHex)
+        }
+
+    /** 次线色（套装次强调深值，默认恒金 C9A227）。 */
+    val lineSecondaryColor: Color
+        get() = if (isCustom) {
+            lineColor
+        } else {
+            hexColor(suite.secondaryDarkHex)
+        }
+
+    fun canvas(dark: Boolean): Color = hexColor(
+        if (dark) suite.canvasDarkHex else suite.canvasLightHex,
+    )
+}
+
 internal object Win {
     var palette by mutableStateOf(WinDarkPalette)
     val isDark: Boolean get() = palette.isDark
-    val TitleBar: Color get() = palette.titleBar
-    val MenuBar: Color get() = palette.menuBar
+    // 标题/菜单/工具栏底随套装底色倾向（默认与
+    // palette 现值一致：深 241D18 / 浅画布与浅卡）
+    val TitleBar: Color
+        get() = if (isDark) {
+            hexColor(Ui2AccentStore.suite.panelDarkHex)
+        } else {
+            Ui2AccentStore.canvas(dark = false)
+        }
+    val MenuBar: Color
+        get() = if (isDark) {
+            hexColor(Ui2AccentStore.suite.panelDarkHex)
+        } else {
+            hexColor(Ui2AccentStore.suite.cardLightHex)
+        }
     val ToolBar: Color get() = palette.toolBar
     val Panel: Color get() = palette.panel
     val PanelHigh: Color get() = palette.panelHigh
@@ -193,10 +501,22 @@ internal object Win {
     val TextMain: Color get() = palette.textMain
     val TextDim: Color get() = palette.textDim
     val TextDisabled: Color get() = palette.textDisabled
-    val DisplayBg: Color get() = palette.displayBg
+    /** 画布底随套装倾向（自定义恒默认暖黑/奶油纸） */
+    val DisplayBg: Color get() = Ui2AccentStore.canvas(isDark)
     val DisplayText: Color get() = palette.displayText
-    val Accent: Color get() = palette.accent
-    val AccentBright: Color get() = palette.accentBright
+    /** 生效强调色（套装/自定义钳制值，深浅双值） */
+    val Accent: Color get() = Ui2AccentStore.accent(isDark)
+    /** 旧名保留：原白/黑中性强调，现与 Accent 同源
+     * 跟随套装（选中/指示/光标随强调色走）；配字
+     * 一律 OnAccent 自动黑/白，不再假设白底黑字。 */
+    val AccentBright: Color get() = Accent
+    /** 次强调色（套装配套色） */
+    val AccentSecondary: Color
+        get() = Ui2AccentStore.secondary(isDark)
+    val OnAccentSecondary: Color
+        get() = Ui2AccentStore.onSecondary(isDark)
+    /** 游荡线主色（默认恒陶土橙 D97757） */
+    val LineColor: Color get() = Ui2AccentStore.lineColor
     val SelectedBg: Color get() = palette.selectedBg
     val SelectedFg: Color get() = palette.selectedFg
     val LyricBg: Color get() = palette.lyricBg
@@ -240,8 +560,12 @@ internal object Win {
                     0.88f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
                 else -> 0.92f
             }
-            return if (isDark) Color(0xFF241D18).copy(alpha = a)
-            else Color.White.copy(alpha = a)
+            return if (isDark) {
+                hexColor(Ui2AccentStore.suite.panelDarkHex)
+                    .copy(alpha = a)
+            } else {
+                Color.White.copy(alpha = a)
+            }
         }
     /** 模块卡填充：60% 不透明，与 ≥85% 窗口底叠加后
      *  约 94% 覆盖，卡内文字对比保可读，卡间隙仍透出
@@ -277,8 +601,10 @@ internal object Win {
             return if (isDark) Color(0xFF2B231D).copy(alpha = a)
             else Color.White.copy(alpha = a)
         }
-    /** 主操作底上的文字：深色近白底配近黑字、浅色近黑底配白字。 */
-    val OnAccent: Color get() = if (isDark) Color(0xFF2D2520) else Color.White
+    /** 强调底配字：按生效强调色相对亮度自动黑/白，
+     * 深/浅各算各的，恒 ≥4.58:1（默认深值配黑
+     * 8.0:1、浅值配白 5.3:1）。 */
+    val OnAccent: Color get() = Ui2AccentStore.onAccent(isDark)
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
     val Danger: Color get() = if (isDark) Color(0xFFF2A9B8) else palette.closeHover
 }
@@ -490,15 +816,9 @@ internal fun TitleBarButton(
     }
 }
 
-/** 标题栏中性微渐变：聚焦略亮一档，无彩色光晕。 */
+/** 标题栏纯色实底（渐变已撤）：聚焦略亮一档。 */
 internal fun winTitleBarBrush(focused: Boolean): Brush =
-    Brush.horizontalGradient(
-        if (focused) {
-            listOf(Win.CardFill, Win.WindowGlass)
-        } else {
-            listOf(Win.WindowGlass, Win.WindowGlass)
-        },
-    )
+    SolidColor(if (focused) Win.CardFill else Win.WindowGlass)
 
 
 internal data class MenuEntry(

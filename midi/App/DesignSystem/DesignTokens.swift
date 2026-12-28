@@ -23,9 +23,15 @@ enum DesignTokens {
 
     /// 全局底层画布：深纯黑 OLED #000000（像素熄灭省电，
     /// 环境色只做氛围光晕不抬底色）/ 浅近白 #F2F3F5
-    static let canvas = adaptive(
-        dark: UIColor(rgb: 0x1A1613),
-        light: UIColor(rgb: 0xFAF9F5))
+    /// 画布底色倾向随莫奈套装（默认陶土橙恒
+    /// 暖黑 #1A1613 / 奶油纸 #FAF9F5，老用户无感；
+    /// 其余套装只微偏色相，墨字对比仍 ≥13.8:1，
+    /// 见 MonetSuite 表注）。单色/自定义恒默认底。
+    static var canvas: Color {
+        let suite = UI2ThemeStore.shared.suiteCanvas
+        return adaptive(dark: UIColor(rgb: suite.dark),
+                        light: UIColor(rgb: suite.light))
+    }
     /// 主文字/图标：深白 / 浅近黑
     static let ink = adaptive(
         dark: UIColor(rgb: 0xF5F0E9),
@@ -57,30 +63,44 @@ enum DesignTokens {
     /// 卡片面（27.8.30 抬一档分层）：深暖白 9% /
     /// 浅 #EFE6D8（对画布 1.16:1，旧 1.11:1
     /// 卡边几乎看不见、与描边一起糊）。
-    static let card = adaptive(
-        dark: UIColor(rgb: 0xF5F0E9)
-            .withAlphaComponent(0.09),
-        light: UIColor(rgb: 0xEFE6D8))
+    static var card: Color {
+        adaptive(
+            dark: UIColor(rgb: 0xF5F0E9)
+                .withAlphaComponent(0.09),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCardLight))
+    }
     /// 卡片面（更实）：深暖白 15% / 浅 #E7D9C4
     /// （对画布 1.27:1），与 card 拉开一档。
-    static let cardStrong = adaptive(
-        dark: UIColor(rgb: 0xF5F0E9)
-            .withAlphaComponent(0.15),
-        light: UIColor(rgb: 0xE7D9C4))
+    static var cardStrong: Color {
+        adaptive(
+            dark: UIColor(rgb: 0xF5F0E9)
+                .withAlphaComponent(0.15),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCardStrongLight))
+    }
     /// 暖卡面：浅 EFE6D8 / 深 2A221C（对画布
     /// 1.16/1.15:1），内容卡统一（禁彩虹深卡、
     /// 灰褐渐变压浅底）。
-    static let warmCard = adaptive(
-        dark: UIColor(rgb: 0x2A221C),
-        light: UIColor(rgb: 0xEFE6D8))
+    static var warmCard: Color {
+        adaptive(
+            dark: UIColor(
+                rgb: UI2ThemeStore.shared.suitePanelDark),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCardLight))
+    }
     /// 面板不透明底（真机修复）：cardStrong 深色
     /// 仅白 12%，叠在封面环境光上大面积透出、
     /// 文字与封面叠读。工作室面板内容区先铺此
     /// 不透明底（深 #17181C / 浅同 cardStrong），
     /// 再叠 cardStrong 提亮，封面零透出。
-    static let panelOpaque = adaptive(
-        dark: UIColor(rgb: 0x2A221C),
-        light: UIColor(rgb: 0xEFE6D8))
+    static var panelOpaque: Color {
+        adaptive(
+            dark: UIColor(
+                rgb: UI2ThemeStore.shared.suitePanelDark),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCardLight))
+    }
     /// 玻璃/卡面描边（27.8.30 抬一档+暖色）：
     /// 深暖白 24% / 浅暖墨 18%（对画布约
     /// 2.1/1.5:1）；旧白18%/黑12% 浅色卡边
@@ -98,9 +118,13 @@ enum DesignTokens {
                                      light: .white)
     /// 环境光遮罩：深黑 35%（底已纯黑、光晕已降强，
     /// 只压氛围不糊底）/ 浅白 55% 提亮保黑字
-    static let ambientVeil = adaptive(
-        dark: UIColor.black.withAlphaComponent(0.35),
-        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.55))
+    static var ambientVeil: Color {
+        adaptive(
+            dark: UIColor.black.withAlphaComponent(0.35),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCanvas.light)
+                .withAlphaComponent(0.55))
+    }
     /// 自定义壁纸专用遮罩：壁纸亮度不可控，不能再
     /// 降遮罩。极端反亮度实算：浅色黑壁纸上奶油
     /// 85% 合成约 #D4D4D0，ink 约 10.1:1、次级字
@@ -108,18 +132,13 @@ enum DesignTokens {
     /// 深色白壁纸上黑 78% 合成约 #383838，ink
     /// 约 10.3:1、次级字约 5.6:1。壁纸仍透出轮廓，
     /// 但不再把正文打到不可读。
-    static let wallpaperVeil = adaptive(
-        dark: UIColor.black.withAlphaComponent(0.78),
-        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.85))
-    /// 选中滑块渐变两端（27.8.21 黑滑块）：
-    /// 顶 #2A2A2E 微光→底纯黑，液态反光不灰；
-    /// 深浅同黑，字走 barSelectedInk 白。
-    static let selectionTop = adaptive(
-        dark: UIColor(red: 42 / 255, green: 42 / 255,
-                      blue: 46 / 255, alpha: 1),
-        light: UIColor(rgb: 0x3A302A))
-    static let selectionBottom = adaptive(
-        dark: .black, light: UIColor(rgb: 0x2D2520))
+    static var wallpaperVeil: Color {
+        adaptive(
+            dark: UIColor.black.withAlphaComponent(0.78),
+            light: UIColor(
+                rgb: UI2ThemeStore.shared.suiteCanvas.light)
+                .withAlphaComponent(0.85))
+    }
     /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
     /// 同透明同材质——圆钮是纯 glassEffect 无底色，
     /// 胶囊旧垫深#1C1C1E@88%太不透（真机截图）。
@@ -128,10 +147,9 @@ enum DesignTokens {
     static let barGlassTint = adaptive(
         dark: UIColor.white.withAlphaComponent(0.06),
         light: UIColor.white.withAlphaComponent(0.10))
-    /// 顶/底栏选中块（27.8.21，27.8.30 与
-    /// liquidSelectionSlider 渐变统一为一套：
-    /// 底端恒本色、顶端 selectionTop 微光，
-    /// 分段条不再另走纯实心）：纯黑 + 白字
+    /// 顶/底栏选中块（纯色实底，渐变已撤；
+    /// liquidSelectionSlider 同源此色，
+    /// 只留玻璃高光描边）：纯黑 + 白字
     /// （对比 21:1），深浅同黑；旧灰 #66666B
     /// 真机嫌灰。黑块靠 0.5 高光描边在黑底
     /// 分界。与 primaryFill 分开，顶底同源。
@@ -145,17 +163,20 @@ enum DesignTokens {
     /// 对比：暖墨 #2D2520/奶油 #FAF9F5 ≈14.5:1，
     /// 暖白 #F5F0E9/暖黑 #1A1613 ≈14.8:1，
     /// 次级暖灰双态均 ≥7:1，橙线为图形元素 ≥3:1。
-    static let duetOrange = Color(hex: 0xD97757)
+    /// 游荡线主色：默认套装恒陶土橙 #D97757，
+    /// 换套装/自定义色后线条点缀跟随强调色
+    /// （单色恒中性墨，见 UI2ThemeStore.lineColor）。
+    static var duetOrange: Color {
+        UI2ThemeStore.shared.lineColor
+    }
     /// 橙作选中/焦点/页码等非文本指示时用深一档：
     /// #D97757 浅色压奶油纸仅约 2.96:1、压浅暖卡
     /// 约 2.68:1，低于非文本 3:1；浅色 #B44A24
     /// 约 5.05/4.57:1。装饰橙线仍用 duetOrange。
-    static let duetOrangeIndicator = adaptive(
-        dark: UIColor(rgb: 0xD97757),
-        light: UIColor(rgb: 0xB44A24))
-    static let duetCanvas = adaptive(
-        dark: UIColor(rgb: 0x1A1613),
-        light: UIColor(rgb: 0xFAF9F5))
+    static var duetOrangeIndicator: Color {
+        UI2ThemeStore.shared.accentColor
+    }
+    static var duetCanvas: Color { canvas }
     static let duetInk = adaptive(
         dark: UIColor(rgb: 0xF5F0E9),
         light: UIColor(rgb: 0x2D2520))
@@ -166,9 +187,14 @@ enum DesignTokens {
         light: UIColor(rgb: 0x5C4F43))
     /// 浮动顶栏防压字背衬：画布色渐隐，滚动内容
     /// 从栏下过时标题不与分段叠读（不吃触摸）。
-    static let topBarScrim = adaptive(
-        dark: UIColor(rgb: 0x1A1613).withAlphaComponent(0.82),
-        light: UIColor(rgb: 0xFAF9F5).withAlphaComponent(0.82))
+    static var topBarScrim: Color {
+        let suite = UI2ThemeStore.shared.suiteCanvas
+        return adaptive(
+            dark: UIColor(rgb: suite.dark)
+                .withAlphaComponent(0.82),
+            light: UIColor(rgb: suite.light)
+                .withAlphaComponent(0.82))
+    }
     /// 玻璃描边渐变高光端
     static let glassHighlight = adaptive(
         dark: UIColor.white.withAlphaComponent(0.20),
@@ -324,41 +350,185 @@ enum UI2ThemeStyle: String, CaseIterable, Identifiable {
     }
 }
 
-/// 莫奈强调色（策展色，深/浅双值保对比度；
-/// 去蓝色写死：全 App tint/强调统一走此选择）。
-struct MonetAccent: Identifiable, Hashable {
+/// 莫奈套装（双端同套同名同色值，安卓 Ui2Theme.kt
+/// MonetSuite 表逐字对应）：每套含强调色（深/浅双值）
+/// + 次强调（深/浅）+ 底色倾向（深画布/浅画布/浅卡/
+/// 浅强卡/深面板），点选整套生效。默认陶土橙即现行
+/// 暖黑/奶油纸，老用户无感。
+/// 对比度实算（WCAG 相对亮度）：六套强调色压各自
+/// 画布深 6.9~10.6:1、浅 4.7~6.9:1；次强调深
+/// 6.8~10.6:1、浅 4.6~5.6:1；墨字压画布深
+/// ≥15.5:1、浅 ≥13.8:1。强调底配字走 onAccent
+/// 按亮度自动黑/白（六套深值配黑 ≥8.0:1、
+/// 浅值配白 ≥5.0:1）。
+struct MonetSuite: Identifiable, Hashable {
     let id: String
     let name: String
-    let darkHex: UInt32
-    let lightHex: UInt32
+    let accentDarkHex: UInt32
+    let accentLightHex: UInt32
+    let secondaryDarkHex: UInt32
+    let secondaryLightHex: UInt32
+    let canvasDarkHex: UInt32
+    let canvasLightHex: UInt32
+    let cardLightHex: UInt32
+    let cardStrongLightHex: UInt32
+    let panelDarkHex: UInt32
+    /// 游荡线主色（默认套装恒 #D97757 不随深浅变）
+    let lineHex: UInt32
 
     var color: Color {
         DesignTokens.adaptive(
-            dark: UIColor(rgb: darkHex),
-            light: UIColor(rgb: lightHex))
+            dark: UIColor(rgb: accentDarkHex),
+            light: UIColor(rgb: accentLightHex))
+    }
+    var secondaryColor: Color {
+        DesignTokens.adaptive(
+            dark: UIColor(rgb: secondaryDarkHex),
+            light: UIColor(rgb: secondaryLightHex))
     }
 
-    static let all: [MonetAccent] = [
+    static let all: [MonetSuite] = [
         .init(id: "duet", name: "陶土橙",
-              darkHex: 0xE08A6B, lightHex: 0xB44A24),
-        .init(id: "lily", name: "睡莲青",
-              darkHex: 0x5EC8B8, lightHex: 0x147D6E),
-        .init(id: "iris", name: "鸢尾紫",
-              darkHex: 0xB3A6E0, lightHex: 0x5B4B9E),
-        .init(id: "sunrise", name: "日出橘",
-              darkHex: 0xF2A488, lightHex: 0xB44A24),
-        .init(id: "rose", name: "玫瑰粉",
-              darkHex: 0xE8A9C9, lightHex: 0xB04A7E),
-        .init(id: "willow", name: "柳绿",
-              darkHex: 0xA8C686, lightHex: 0x4F7A33),
-        .init(id: "wheat", name: "麦金",
-              darkHex: 0xE8C46A, lightHex: 0x8A5F0E),
-        .init(id: "cobalt", name: "钴蓝",
-              darkHex: 0x8FB0DC, lightHex: 0x33527E),
-        .init(id: "neutral", name: "中性黑白",
-              darkHex: 0xF2F2F2, lightHex: 0x111318),
+              accentDarkHex: 0xE08A6B,
+              accentLightHex: 0xB44A24,
+              secondaryDarkHex: 0xC9A227,
+              secondaryLightHex: 0x8A5F0E,
+              canvasDarkHex: 0x1A1613,
+              canvasLightHex: 0xFAF9F5,
+              cardLightHex: 0xEFE6D8,
+              cardStrongLightHex: 0xE7D9C4,
+              panelDarkHex: 0x2A221C,
+              lineHex: 0xD97757),
+        .init(id: "lily", name: "睡莲紫蓝",
+              accentDarkHex: 0xA9A3E3,
+              accentLightHex: 0x5548A0,
+              secondaryDarkHex: 0x5EC8B8,
+              secondaryLightHex: 0x147D6E,
+              canvasDarkHex: 0x17171F,
+              canvasLightHex: 0xF7F5FA,
+              cardLightHex: 0xE9E6F2,
+              cardStrongLightHex: 0xDDD8EC,
+              panelDarkHex: 0x22222E,
+              lineHex: 0x8B84D6),
+        .init(id: "rose", name: "雾粉",
+              accentDarkHex: 0xE8A9C9,
+              accentLightHex: 0xA83E72,
+              secondaryDarkHex: 0xF0B48C,
+              secondaryLightHex: 0xA85A32,
+              canvasDarkHex: 0x1D1618,
+              canvasLightHex: 0xFAF5F3,
+              cardLightHex: 0xF2E4E2,
+              cardStrongLightHex: 0xEAD3D2,
+              panelDarkHex: 0x2C2124,
+              lineHex: 0xD98AB0),
+        .init(id: "willow", name: "鼠尾草绿",
+              accentDarkHex: 0xA8C686,
+              accentLightHex: 0x466E2D,
+              secondaryDarkHex: 0xD8C98A,
+              secondaryLightHex: 0x77662A,
+              canvasDarkHex: 0x161A15,
+              canvasLightHex: 0xF6F8F2,
+              cardLightHex: 0xE6ECDC,
+              cardStrongLightHex: 0xD9E2C9,
+              panelDarkHex: 0x21271F,
+              lineHex: 0x8FB573),
+        .init(id: "cobalt", name: "雾蓝灰",
+              accentDarkHex: 0x9FB6CC,
+              accentLightHex: 0x3E5C76,
+              secondaryDarkHex: 0xC4B5A5,
+              secondaryLightHex: 0x6E6053,
+              canvasDarkHex: 0x15191D,
+              canvasLightHex: 0xF4F6F8,
+              cardLightHex: 0xE2E8EE,
+              cardStrongLightHex: 0xD2DCE5,
+              panelDarkHex: 0x20262C,
+              lineHex: 0x7E9DB8),
+        .init(id: "wheat", name: "暖金",
+              accentDarkHex: 0xE8C46A,
+              accentLightHex: 0x8A5F0E,
+              secondaryDarkHex: 0xE08A6B,
+              secondaryLightHex: 0xB44A24,
+              canvasDarkHex: 0x1B1811,
+              canvasLightHex: 0xFAF7EE,
+              cardLightHex: 0xF0E7D2,
+              cardStrongLightHex: 0xE7D9BC,
+              panelDarkHex: 0x2A2519,
+              lineHex: 0xD9AE4A),
     ]
     static let fallback = all[0]
+
+    /// 旧单色板 id 迁移（27.8.33 前九色）：
+    /// 鸢尾紫→睡莲紫蓝、日出橘→陶土橙、
+    /// 中性黑白→雾蓝灰，其余同 id 归入同名套装。
+    static func migratedID(_ saved: String?) -> String {
+        switch saved {
+        case "iris": return "lily"
+        case "sunrise": return "duet"
+        case "neutral": return "cobalt"
+        case "custom": return "custom"
+        default:
+            return all.contains { $0.id == saved }
+                ? (saved ?? fallback.id) : fallback.id
+        }
+    }
+}
+
+/// 自定义色对比兜底（双端同一算法，安卓
+/// Ui2Theme.kt accentVariantFor 逐字对应）：
+/// 用户选的原色只作种子，生效色按模式钳制——
+/// 浅色模式向黑缩放至压奶油纸 ≥4.5:1（过浅色
+/// 自动压深），深色模式向白混合至压暖黑
+/// ≥4.5:1（过深色自动提亮）；色相不变。
+/// 强调底配字 onAccent 按相对亮度在黑/白中取
+/// 对比高者，数学下限 √21≈4.58:1 恒达 AA。
+enum AccentContrast {
+    static func luminance(_ hex: UInt32) -> Double {
+        func lin(_ v: UInt32) -> Double {
+            let c = Double(v) / 255
+            return c <= 0.04045 ? c / 12.92
+                : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin((hex >> 16) & 0xFF)
+            + 0.7152 * lin((hex >> 8) & 0xFF)
+            + 0.0722 * lin(hex & 0xFF)
+    }
+
+    static func ratio(_ a: UInt32, _ b: UInt32) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    /// dark=true 产深色模式生效值，false 产浅色值。
+    static func variant(seed: UInt32, dark: Bool) -> UInt32 {
+        let canvas: UInt32 = dark ? 0x1A1613 : 0xFAF9F5
+        if ratio(seed, canvas) >= 4.5 { return seed }
+        var r = Double((seed >> 16) & 0xFF)
+        var g = Double((seed >> 8) & 0xFF)
+        var b = Double(seed & 0xFF)
+        // 40 步二分式逼近：浅色乘 0.92 向黑、
+        // 深色向白靠 8%，任一色最多 40 步必过线
+        // （纯白→近黑、纯黑→近白），循环有界。
+        for _ in 0..<40 {
+            if dark {
+                r += (255 - r) * 0.08
+                g += (255 - g) * 0.08
+                b += (255 - b) * 0.08
+            } else {
+                r *= 0.92; g *= 0.92; b *= 0.92
+            }
+            let hex = (UInt32(r.rounded()) << 16)
+                | (UInt32(g.rounded()) << 8)
+                | UInt32(b.rounded())
+            if ratio(hex, canvas) >= 4.5 { return hex }
+        }
+        return dark ? 0xF5F0E9 : 0x2D2520
+    }
+
+    /// 强调底上的字：黑/白取对比高者（恒 ≥4.58:1）。
+    static func onAccentHex(_ bg: UInt32) -> UInt32 {
+        ratio(bg, 0x000000) >= ratio(bg, 0xFFFFFF)
+            ? 0x000000 : 0xFFFFFF
+    }
 }
 
 extension UIColor {
@@ -369,11 +539,17 @@ extension UIColor {
     }
 }
 
-/// 主题中枢：风格/强调色/封面灰度持久化，
-/// 根视图观察本 store 后以 .tint + environment
-/// 下发，设置页可视化选择写回此处即时生效。
+/// 主题中枢：风格/莫奈套装/自定义色/封面灰度
+/// 持久化，根视图观察本 store 后以 .tint +
+/// environment 下发，设置页选择写回即时生效。
+/// 持久化键双端同名同义：ui2AccentV1 存套装 id
+/// 或 "custom"，ui2CustomAccentV1 存自定义种子
+/// 色 0xRRGGBB 整数（安卓 SharedPreferences 同键）。
 final class UI2ThemeStore: ObservableObject {
     static let shared = UI2ThemeStore()
+    static let customID = "custom"
+    /// 自定义种子默认陶土橙 D97757（生效值经钳制）
+    static let defaultCustomHex: UInt32 = 0xD97757
 
     @Published var style: UI2ThemeStyle {
         didSet {
@@ -385,6 +561,12 @@ final class UI2ThemeStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(
                 accentID, forKey: "ui2AccentV1")
+        }
+    }
+    @Published var customHex: UInt32 {
+        didSet {
+            UserDefaults.standard.set(
+                Int(customHex), forKey: "ui2CustomAccentV1")
         }
     }
     /// 黑白模式下封面是否灰度（关 = 封面保留彩色）
@@ -400,28 +582,96 @@ final class UI2ThemeStore: ObservableObject {
         style = UI2ThemeStyle(
             rawValue: d.string(forKey: "ui2ThemeStyleV1")
                 ?? "") ?? .monet
-        let savedAccent = d.string(forKey: "ui2AccentV1")
-        // 落盘值失效（旧版本色板）归一到默认，
-        // 防设置页无一色板选中、强调色却已回退
-        accentID = MonetAccent.all.contains {
-            $0.id == savedAccent
-        } ? (savedAccent ?? MonetAccent.fallback.id)
-            : MonetAccent.fallback.id
+        accentID = MonetSuite.migratedID(
+            d.string(forKey: "ui2AccentV1"))
+        let savedCustom = d.object(
+            forKey: "ui2CustomAccentV1") as? Int
+        customHex = savedCustom.map {
+            UInt32(clamping: $0) & 0xFFFFFF
+        } ?? Self.defaultCustomHex
         monoCoverGray = d.object(forKey: "ui2MonoCoverGray")
             as? Bool ?? true
     }
 
     var isMono: Bool { style == .mono }
+    var isCustom: Bool { accentID == Self.customID }
 
-    var accent: MonetAccent {
-        MonetAccent.all.first { $0.id == accentID }
-            ?? MonetAccent.fallback
+    /// 当前套装（自定义/单色时底色倾向回默认套装，
+    /// 自定义只换强调色、不动奶油纸/暖黑底）。
+    var suite: MonetSuite {
+        MonetSuite.all.first { $0.id == accentID }
+            ?? MonetSuite.fallback
+    }
+
+    /// 生效强调色深/浅双值（自定义经对比钳制）。
+    var accentDarkHex: UInt32 {
+        isCustom
+            ? AccentContrast.variant(seed: customHex,
+                                     dark: true)
+            : suite.accentDarkHex
+    }
+    var accentLightHex: UInt32 {
+        isCustom
+            ? AccentContrast.variant(seed: customHex,
+                                     dark: false)
+            : suite.accentLightHex
     }
 
     /// 生效强调色：单色模式恒中性黑白
     var accentColor: Color {
-        isMono ? DesignTokens.ink : accent.color
+        if isMono { return DesignTokens.ink }
+        return DesignTokens.adaptive(
+            dark: UIColor(rgb: accentDarkHex),
+            light: UIColor(rgb: accentLightHex))
     }
+
+    /// 次强调色（套装配套；自定义时取种子钳制值
+    /// 同强调，单色恒次级墨）。
+    var secondaryColor: Color {
+        if isMono { return DesignTokens.inkSecondary }
+        if isCustom { return accentColor }
+        return suite.secondaryColor
+    }
+
+    /// 强调底配字：按生效强调色亮度自动黑/白，
+    /// 深/浅模式各算各的（双值分别判定）。
+    var onAccentColor: Color {
+        if isMono { return DesignTokens.primaryInk }
+        return DesignTokens.adaptive(
+            dark: UIColor(rgb: AccentContrast.onAccentHex(
+                accentDarkHex)),
+            light: UIColor(rgb: AccentContrast.onAccentHex(
+                accentLightHex)))
+    }
+
+    /// 游荡线主色：套装 lineHex / 自定义种子钳制
+    /// 深值（线为图形元素，压双底均可辨）/
+    /// 单色中性墨。
+    var lineColor: Color {
+        if isMono { return DesignTokens.ink }
+        if isCustom {
+            return Color(hex: AccentContrast.variant(
+                seed: customHex, dark: true))
+        }
+        return Color(hex: suite.lineHex)
+    }
+
+    // 底色倾向（单色/自定义恒默认陶土橙底）
+    private var tintSuite: MonetSuite {
+        (isMono || isCustom) ? MonetSuite.fallback : suite
+    }
+    var suiteCanvas: (dark: UInt32, light: UInt32) {
+        (tintSuite.canvasDarkHex, tintSuite.canvasLightHex)
+    }
+    var suiteCardLight: UInt32 { tintSuite.cardLightHex }
+    var suiteCardStrongLight: UInt32 {
+        tintSuite.cardStrongLightHex
+    }
+    var suitePanelDark: UInt32 { tintSuite.panelDarkHex }
+
+    /// 恢复默认：陶土橙套装（自定义种子保留，
+    /// 再切回自定义仍是上次选的颜色）。
+    func resetAccent() { accentID = MonetSuite.fallback.id }
 }
 
 extension DesignTokens {
@@ -430,11 +680,19 @@ extension DesignTokens {
         UI2ThemeStore.shared.accentColor
     }
     static var isMono: Bool { UI2ThemeStore.shared.isMono }
+    /// 次强调色（套装配套色，自定义/单色见 store 注）
+    static var accentSecondary: Color {
+        UI2ThemeStore.shared.secondaryColor
+    }
+    /// 强调底配字（亮度自动黑/白，恒 AA）
+    static var onAccent: Color {
+        UI2ThemeStore.shared.onAccentColor
+    }
     /// 深色面（工坊彩卡/封面）上的强调色：恒取深色值，
     /// 浅色模式 accent 的深值压深卡对比不足故分开。
     static var accentOnDark: Color {
         isMono ? .white
-            : Color(hex: UI2ThemeStore.shared.accent.darkHex)
+            : Color(hex: UI2ThemeStore.shared.accentDarkHex)
     }
 
     /// 彩色转主题色：单色模式取同明度灰阶，

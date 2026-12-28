@@ -124,7 +124,12 @@ class MainActivity : ComponentActivity() {
         // 并关闭系统对比度遮罩，图标深浅交 MochiTheme。
         mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // 崩溃日志冷启动即接入（install 幂等，设置页
+        // 重复调用无-op）：旧版只在设置页 install，
+        // 工坊首帧崩溃无日志可查。
+        AppLog.install(applicationContext)
         DesktopStore.init(applicationContext)
+        Ui2AccentStore.ensureInit(applicationContext)
         // 窗口模糊默认 25 在 DesktopConfig，启动不再强制
         // 写回（否则设置滑杆 0~100 重启即被冲掉）
         Ui2WallpaperStore.ensureInit(applicationContext)
@@ -209,19 +214,22 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
     // Mochi 组件走下方非 Monet 橙种子主题，此处只保
     // 存量 Material 表面与 Win 深浅一致。
     val scheme = winMaterialScheme(dark)
-    // 断 Monet：非 Monet Light/Dark/System + 橙种子
-    // B44A24 + Neutral 中性色阶（Mochi 0.7.0 枚举
-    // ColorSchemeMode.System/Light/Dark、PaletteStyle.Neutral，
-    // 源码核对）。壁纸取色不再冲掉橙线/暖纸对比度；
-    // 桥接层组件另显式绑 Win token 双保险。
-    val mochiController = remember(themeMode) {
+    // 断 Monet：非 Monet Light/Dark/System + 套装/
+    // 自定义种子（默认陶土橙 B44A24）+ Neutral 中性
+    // 色阶（Mochi 0.7.0 枚举 ColorSchemeMode.System/
+    // Light/Dark、PaletteStyle.Neutral，源码核对）。
+    // 壁纸取色不参与，种子只来自用户套装/自定义色；
+    // 换色重建 controller 即时生效，桥接层组件另
+    // 显式绑 Win token 双保险。
+    val accentSeed = Ui2AccentStore.keyColor
+    val mochiController = remember(themeMode, accentSeed) {
         ThemeController(
             colorSchemeMode = when (themeMode) {
                 ThemeMode.SYSTEM -> ColorSchemeMode.System
                 ThemeMode.LIGHT -> ColorSchemeMode.Light
                 ThemeMode.DARK -> ColorSchemeMode.Dark
             },
-            keyColor = Color(0xFFB44A24),
+            keyColor = accentSeed,
             paletteStyle = PaletteStyle.Neutral,
         )
     }
@@ -261,8 +269,8 @@ private fun winMaterialScheme(dark: Boolean): ColorScheme {
     val onPrimary = Win.OnAccent
     val primaryContainer = Win.SelectedBg
     val onPrimaryContainer = Win.SelectedFg
-    val secondary = Win.TextDim
-    val onSecondary = Win.OnAccent
+    val secondary = Win.AccentSecondary
+    val onSecondary = Win.OnAccentSecondary
     val secondaryContainer = Win.SelectedSoft
     val onSecondaryContainer = Win.TextMain
     val tertiary = Win.Green

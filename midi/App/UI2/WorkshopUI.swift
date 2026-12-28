@@ -364,6 +364,7 @@ struct UI2WorkshopView: View {
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.ui2PhoneForm) private var phoneForm
     /// 工坊卡内字色：浅色浅暖卡深字、深色暖黑卡白字。
     /// 旧版卡恒深彩虹+白字，浅色下整页深卡割裂
     /// （kotiya 真机截图），卡面与内层同源切换。
@@ -1684,6 +1685,11 @@ struct UI2WorkshopView: View {
                         style: .continuous))
         .onChange(of: recommendation.cap,
                   initial: true) { _, cap in
+            // 无歌（0 音）不自动应用建议档，
+            // 与安卓 splitNotes>0 门同口径；
+            // 默认 4000 由 recommendedSplit 保底
+            guard estimate.functionEvents > 0
+            else { return }
             session.applyRecommendedBucketLineCap(cap)
         }
     }
@@ -2197,8 +2203,12 @@ struct UI2WorkshopView: View {
             // 展开成巨卡。展开卡额外底距 16（净距
             // +8）不压下一卡，zIndex 展开恒顶层；
             // 末卡 07 底距呼吸 16 完整可滚可见。
-            VStack(spacing: 12) {
+            VStack(spacing: phoneForm
+                   ? DesignTokens.gap : 12) {
                 methodBar
+                // 步骤模块卡组保持 Wallet 层叠 -8
+                // （27.8.28 定版，手机同口径；模块头
+                // 编号+标题+摘要整行露出可折叠）
                 VStack(spacing: -8) {
                     ForEach(Array(visibleSteps
                         .enumerated()), id: \.element.id) {
@@ -2339,10 +2349,7 @@ struct UI2WorkshopView: View {
                 if isOpen {
                     RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: cardColors(step),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing))
+                        .fill(cardColor(step))
                 } else {
                     RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius, style: .continuous)
@@ -2449,19 +2456,15 @@ struct UI2WorkshopView: View {
             // 无罩无融底，深字直接读。
             RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                              style: .continuous)
-                .fill(LinearGradient(colors: cardColors(step),
-                                     startPoint: .topLeading,
-                                     endPoint: .bottomTrailing))
+                .fill(cardColor(step))
                 .overlay(RoundedRectangle(
                     cornerRadius: DesignTokens.cardRadius,
                     style: .continuous)
-                    .fill(LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [.black.opacity(0.38),
-                               .black.opacity(0.24)]
-                            : [.clear, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom)))
+                    // 深色实底压暗保白字（纯色罩，
+                    // 不再渐变）；浅色无罩
+                    .fill(colorScheme == .dark
+                          ? Color.black.opacity(0.32)
+                          : Color.clear))
                 .overlay {
                     // 工坊卡底部渐变模糊融进全局环境色
                     GradientBlurMelt(
@@ -2494,10 +2497,15 @@ struct UI2WorkshopView: View {
     /// F7F1E8→E7D9C4 同 cardStrong，深字），
     /// 不再每步一深色
     /// 彩虹；深色保留暖棕卡白字。编号橙点缀。
-    private func cardColors(_ step: UI2WorkshopStep) -> [Color] {
-        guard colorScheme == .light else { return step.colors }
-        return [DesignTokens.themed(hex: 0xF7F1E8),
-                DesignTokens.themed(hex: 0xE7D9C4)]
+    /// 步骤卡纯色实底（渐变已撤）：浅色浅暖卡
+    /// #F7F1E8 深字；深色取原渐变深端暖棕
+    /// （step.colors 末色）+ 纯色黑罩保白字，
+    /// 对比不低于原渐变最亮端。
+    private func cardColor(_ step: UI2WorkshopStep) -> Color {
+        guard colorScheme == .light else {
+            return step.colors.last ?? DesignTokens.card
+        }
+        return DesignTokens.themed(hex: 0xF7F1E8)
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
@@ -3977,6 +3985,10 @@ struct UI2WorkshopView: View {
                 }
                 .onChange(of: batchRecommendation.cap,
                           initial: true) { _, cap in
+                    // 勾选总音数 0 不自动应用（同上门）
+                    guard batchSelectedTracks
+                        .reduce(0, { $0 + $1.noteCount })
+                        > 0 else { return }
                     session
                         .applyRecommendedBucketLineCap(cap)
                 }

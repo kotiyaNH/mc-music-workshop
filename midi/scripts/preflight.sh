@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.33}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-131}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-97}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.34}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-132}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-98}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -548,9 +548,13 @@ grep -q "MochiFilterSegmented" midi/android/app/src/main/java/ci/kz/kotiya/midip
   || bad "曲库 Mochi 分段丢失"
 grep -q "回收站" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt \
   || bad "回收站动作钮丢失（功能一项不少）"
-# 窗口系统保留原实现（主打卖点，库组件不许碰）
-grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
-  || bad "红绿灯窗口系统被动"
+# 窗口系统保留原实现（主打卖点，库组件不许碰）；
+# 27.8.34 kotiya 定安卓红绿灯去掉、其它图标留，关/最小化走任务栏与长按菜单
+if grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt; then
+  bad "安卓红绿灯回归（27.8.34 已摘除）"
+fi
+grep -q "windowDragGesture" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt \
+  || bad "窗口拖动系统被动"
 echo "Mochi 重构门通过"
 
 say "6g. 残留全拆门 (安卓旧UI清零/窗口隐藏区/导出来源, 27.8.9)"
@@ -724,7 +728,7 @@ echo "批量结构门通过"
 
 say "6p. 开屏引导门 (27.8.28 Duet橙线，只首次一遍)"
 # 双端入口+口号+设置重播+橙线不挡触摸
-for f in midi/App/UI2/SettingsUI.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt; do
+for f in midi/App/UI2/UI2Onboarding.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt; do
   grep -q "为解决问题的人打造的移动端应用" "$f" || bad "$f 缺主题口号"
   grep -q "开始使用" "$f" || bad "$f 缺开始使用"
   grep -q "跳过" "$f" || bad "$f 缺跳过"
@@ -815,7 +819,7 @@ grep -q "drawPath" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Du
 # iOS 多线条只开屏引导，内容页背景/工坊禁铺
 ! grep -q "DuetMultiLinesView" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊内容页多线条回归"
 ! grep -q "DuetMultiLinesView" midi/App/UI2/UI2Shell.swift || bad "iOS根背景多线条回归"
-grep -q "DuetMultiLinesView" midi/App/UI2/SettingsUI.swift || bad "iOS开屏引导缺多线条"
+grep -q "DuetMultiLinesView" midi/App/UI2/UI2Onboarding.swift || bad "iOS开屏引导缺多线条"
 ! grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊内容页多线条回归"
 ! grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓根背景多线条回归"
 grep -q "DuetMultiLines" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "安卓开屏缺多线条"
@@ -861,7 +865,7 @@ grep -q "\-0.18" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Duet
 # 口号第一页 + 不规则排字双端
 python3 - <<'PYEOF' || bad "口号不在第一页/缺不规则排字"
 import sys
-ios=open("midi/App/UI2/SettingsUI.swift").read()
+ios=open("midi/App/UI2/UI2Onboarding.swift").read()
 and_=open("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt").read()
 ios_pages = ios[ios.find("private let pages"):]
 and_pages = and_[and_.find("private val onboardingPages"):]
@@ -871,7 +875,7 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.33.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+head -1 docs/release-27.8.34.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -918,7 +922,7 @@ PYEOF
 # 链接导入文案 + 开屏无障碍模态
 ! grep -q "在线曲库" midi/App/UI2/UI2Features.swift || bad "iOS在线曲库旧文案残留(应链接导入)"
 grep -q "链接导入" midi/App/UI2/UI2Features.swift || bad "iOS缺链接导入文案"
-grep -q "accessibilityAddTraits(.isModal)" midi/App/UI2/SettingsUI.swift || bad "iOS开屏缺isModal"
+grep -q "accessibilityAddTraits(.isModal)" midi/App/UI2/UI2Onboarding.swift || bad "iOS开屏缺isModal"
 grep -q "accessibilityHidden(!onboardingSeen)" midi/App/UI2/UI2RootContainer.swift || bad "iOS开屏底层未accessibilityHidden"
 # README 旧文案
 ! grep -q "光点上浮\|漂移网格" README.md || bad "README光点网格旧文案残留"
@@ -1005,7 +1009,8 @@ grep -q 'Color(hex: 0xF5F0E9)' midi/App/UI2/WorkshopUI.swift || bad "iOS深棕�
 # 安卓: 橙字双态/OnAccent双态/封面罩0.62/Dock深墨音符/hero白副文
 grep -q 'WsOrangeText' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓橙字双态token丢失"
 ! grep -q 'color = DuetTokens.Orange.copy(alpha = 0.9f)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓橙字压卡残留"
-grep -q 'if (isDark) Color(0xFF2D2520) else Color.White' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓OnAccent未双态(白字压橙3.1:1)"
+# OnAccent 现按生效强调色亮度自动黑/白（套装/自定义，恒≥4.58:1），锁自动口径不回写死双态
+grep -q 'Ui2AccentStore.onAccent(isDark)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓OnAccent未走亮度自动黑/白"
 grep -q 'alpha = 0.62f' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓封面罩未保AA"
 grep -q 'tint = Color(0xFF2D2520)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓Dock音符未深墨(白压亮accent)"
 python3 - <<'PYEOF' || bad "对比度数值模拟失败"
@@ -1301,6 +1306,35 @@ grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midipl
 grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库默认自动丢失"
 ! grep -rn "100\.\.\.8000\|100f\.\.8000f\|coerceIn(100, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分旧范围100-8000残留极限档被钳"
 echo "拆分极限档+默认自动门通过"
+
+say "6al. 平板闪退/顶栏两行/莫奈套装/开屏平板门 (27.8.34)"
+# 平板空曲库点工坊闪退:裸prefs读清零入口、tab钳制、NaN兜底、AppLog冷启动
+! grep -q 'getBoolean("bucketLineCapManual"' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊裸读bucketLineCapManual回归首帧闪退"
+grep -q "AppLog.install" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "AppLog冷启动安装丢失崩溃无日志"
+grep -q "isFinite" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "窗口几何NaN兜底丢失"
+# 安卓红绿灯摘除、标题栏直接拖小slop
+! grep -q "TrafficLights" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓红绿灯回归"
+grep -q "slopDp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "标题栏直接拖小slop丢失"
+# 申请全部文件用途窗置顶:确认窗在选择器Dialog之后组合
+python3 - <<'PYEOF' || bad "申请全部文件用途窗被选择器覆盖回归"
+import pathlib
+t=pathlib.Path("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/FilePicker.kt").read_text()
+assert t.rfind("MochiConfirmationDialog(") > t.find("    Dialog(")
+PYEOF
+# 拆分无歌不误荐9000双端
+grep -q "暂无歌曲数据" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓无歌拆分默认档丢失"
+grep -q "还没选歌" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS无歌拆分默认档丢失"
+# 莫奈套装双端同名
+for id in duet lily rose willow cobalt wheat; do
+  grep -q "\"$id\"" midi/App/DesignSystem/DesignTokens.swift || bad "iOS莫奈套装$id丢失"
+  grep -q "\"$id\"" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓莫奈套装$id丢失"
+done
+grep -q "ui2AccentV1" midi/App/DesignSystem/DesignTokens.swift || bad "iOS外观色持久化键丢失"
+grep -q "ui2AccentV1" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓外观色持久化键丢失"
+# 开屏平板独立文件、旧双份删
+test -f midi/App/UI2/UI2Onboarding.swift || bad "iOS开屏平板文件丢失"
+! grep -rq "UI2OnboardingView" midi/App --include='*.swift' || bad "iOS旧开屏双份回归"
+echo "平板闪退/顶栏/莫奈/开屏门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

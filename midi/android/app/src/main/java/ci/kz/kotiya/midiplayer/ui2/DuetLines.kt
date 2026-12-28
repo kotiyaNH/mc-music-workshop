@@ -139,6 +139,12 @@ internal fun DuetMultiLines(
             )
         }
         val alphaScale = intensity.coerceIn(0f, 1f)
+        // 线宽按 dp 口径（同 iOS pt 数值）：旧版直接
+        // 把 6.4 当 px，高密度屏只剩约 2.5dp 细线；
+        // 平板短边 >=600dp 再随短边放大封顶 1.25 倍，
+        // 大屏上线条不显细。只改粗细，轨迹/静态帧不变。
+        val shortDp = size.minDimension / density
+        val widthFactor = (shortDp / 600f).coerceIn(1f, 1.25f)
         specs.forEachIndexed { index, spec ->
             // 轨迹时间跨度与旧版同口径（点数减少、步距加大
             // 补齐），整线拼一条 Path 一次画完：连续实线。
@@ -157,7 +163,7 @@ internal fun DuetMultiLines(
                 path = path,
                 color = spec.color.copy(alpha = spec.alpha * alphaScale),
                 style = Stroke(
-                    width = spec.width,
+                    width = spec.width * density * widthFactor,
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round,
                 ),
@@ -172,7 +178,7 @@ private data class DuetLineSpec(
     val freqX: Double,
     val freqY: Double,
     val amp: Double,
-    /** 恒定粗细（px），不沿线变化。 */
+    /** 恒定粗细（dp 口径，绘制时乘 density），不沿线变化。 */
     val width: Float,
     /** 采样点数，<=64。 */
     val points: Int,

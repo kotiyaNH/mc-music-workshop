@@ -585,34 +585,6 @@ internal fun WinFilePickerDialog(
         }
     }
 
-    // 跳转前用途说明：Mochi 玻璃确认框，文案与动作与
-    // 旧确认框逐字一致；点了先执行 onClick 再回调关框。
-    MochiConfirmationDialog(
-        visible = showAccessPurpose,
-        onDismissRequest = { showAccessPurpose = false },
-        title = "需要「所有文件访问」权限",
-        message = "用途：只在本机浏览目录，读取你选中的 " +
-            "MIDI、音色库、存档或同步包文件" +
-            "（保存时写入你选的位置），" +
-            "只在本机读取处理，不上传。\n\n" +
-            "不给也能用：可从系统文件管理器把文件" +
-            "分享/打开到本应用逐个导入，也可浏览" +
-            "应用曲库/音色库目录；只是不能在本" +
-            "选择器里浏览全部目录。\n\n" +
-            "点「继续」将跳到系统设置页，打开" +
-            "开关后返回即可浏览。",
-        actions = persistentListOf(
-            MochiDialogAction(
-                label = "继续去系统设置",
-                role = MochiDialogActionRole.Primary,
-                onClick = { doRequestAccess() },
-            ),
-            MochiDialogAction(
-                label = "暂不",
-                role = MochiDialogActionRole.Cancel,
-            ),
-        ),
-    )
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1468,6 +1440,36 @@ internal fun WinFilePickerDialog(
             }
         }
     }
+    // 置顶组合：必须在选择器 Dialog 之后，旧版在
+    // Dialog 之前组合被选择器窗口盖住点不动。
+    // 跳转前用途说明：Mochi 玻璃确认框，文案与动作与
+    // 旧确认框逐字一致；点了先执行 onClick 再回调关框。
+    MochiConfirmationDialog(
+        visible = showAccessPurpose,
+        onDismissRequest = { showAccessPurpose = false },
+        title = "需要「所有文件访问」权限",
+        message = "用途：只在本机浏览目录，读取你选中的 " +
+            "MIDI、音色库、存档或同步包文件" +
+            "（保存时写入你选的位置），" +
+            "只在本机读取处理，不上传。\n\n" +
+            "不给也能用：可从系统文件管理器把文件" +
+            "分享/打开到本应用逐个导入，也可浏览" +
+            "应用曲库/音色库目录；只是不能在本" +
+            "选择器里浏览全部目录。\n\n" +
+            "点「继续」将跳到系统设置页，打开" +
+            "开关后返回即可浏览。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "继续去系统设置",
+                role = MochiDialogActionRole.Primary,
+                onClick = { doRequestAccess() },
+            ),
+            MochiDialogAction(
+                label = "暂不",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
 }
 
 /** 选择器分隔线：1dp Win.Border（无 Mochi 横线组件实证，不编 API）。 */

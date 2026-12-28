@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -79,13 +79,18 @@ import ci.kz.kotiya.midiplayer.SoundMode
 import ci.kz.kotiya.midiplayer.StorageCategory
 import ci.kz.kotiya.midiplayer.StorageItem
 import ci.kz.kotiya.midiplayer.StorageManager
+import ci.kz.kotiya.midiplayer.MonetSuite
 import ci.kz.kotiya.midiplayer.ThemeMode
+import ci.kz.kotiya.midiplayer.Ui2AccentStore
+import ci.kz.kotiya.midiplayer.hexColor
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.WorkshopPrefs
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlayerState
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalPhoneForm
+import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import java.io.File
@@ -108,6 +113,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import ui.feice.mochi.basic.MochiVerticalDivider
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * UI2 编辑器 + 设置（安卓全重建路3）。
@@ -340,7 +346,10 @@ internal fun Ui2SettingsPanel(
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(
+                            horizontal = ShellTokens.PageMargin,
+                            vertical = ShellTokens.TitleGap,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 返回钮：Mochi 实色圆钮（正文不玻璃），触控区 48
@@ -393,8 +402,15 @@ private fun Ui2SettingsCats(
     Column(
         modifier.fillMaxHeight()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            // 手机分类模块组：页边 24 / 卡间 16；
+            // 平板分类轨保持 16/8
+            .padding(
+                if (navigates) ShellTokens.PageMargin
+                else 16.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(
+            if (navigates) ShellTokens.Gap else 8.dp,
+        ),
     ) {
         for (cat in Ui2SettingsCat.entries) {
             val isSel = selected == cat
@@ -421,7 +437,11 @@ private fun Ui2SettingsCats(
                     Modifier.align(Alignment.Center).fillMaxWidth()
                         .padding(
                             horizontal = 16.dp,
-                            vertical = if (large) 16.dp else 8.dp,
+                            vertical = if (large || navigates) {
+                                16.dp
+                            } else {
+                                8.dp
+                            },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -703,10 +723,18 @@ private fun Ui2SettingsDetail(
         },
         label = "settingsCategory",
     ) { cat ->
+    val phoneForm = LocalPhoneForm.current
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Adaptive(320.dp),
         modifier = Modifier.fillMaxSize()
-            .padding(if (columns >= 2) 24.dp else 16.dp),
+            // 手机模块组页边 24；平板窄窗单列保持 16
+            .padding(
+                if (columns >= 2 || phoneForm) {
+                    ShellTokens.PageMargin
+                } else {
+                    16.dp
+                },
+            ),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalItemSpacing = 16.dp,
     ) {
@@ -716,6 +744,8 @@ private fun Ui2SettingsDetail(
                     Ui2SectionHeader("01", "深浅模式")
                     Spacer(Modifier.height(8.dp))
                     Ui2SetThemeGrid(themeMode) { onThemeModeChange(it) }
+                    Spacer(Modifier.height(16.dp))
+                    Ui2SetAccentSection()
                 } }
                 item { Ui2Card(Modifier.fillMaxWidth()) {
                     Ui2SectionHeader("02", "窗口模糊")
@@ -1426,6 +1456,259 @@ private fun Ui2SetPickCard(
     }
 }
 
+/**
+ * 莫奈套装 + 自定义色（外观区，与 iOS 设置同套同名）：
+ * 六套点选整套生效（强调/次强调/底色倾向，写
+ * Ui2AccentStore 即时生效并持久化）；自定义在套装
+ * 之外，色相/饱和/明度三滑杆选种子色，生效值经
+ * AccentContrast 钳制保双模式 AA、底色不动。
+ * 色块一律圆角方形（禁圆点装饰），热区 ≥48。
+ */
+@Composable
+private fun Ui2SetAccentSection() {
+    val accentID = Ui2AccentStore.accentID
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "莫奈套装", color = Win.TextMain, fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        if (accentID != MonetSuite.fallback.id) {
+            Ui2Chip("恢复默认", selected = false) {
+                Ui2AccentStore.reset()
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    for (rowSuites in MonetSuite.all.chunked(2)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (suite in rowSuites) {
+                Ui2SetSuiteCard(
+                    suite,
+                    selected = accentID == suite.id,
+                    modifier = Modifier.weight(1f),
+                ) { Ui2AccentStore.select(suite.id) }
+            }
+            if (rowSuites.size == 1) {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    Ui2SetCustomColor()
+}
+
+@Composable
+private fun Ui2SetSuiteCard(
+    suite: MonetSuite,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val swatches = listOf(
+        hexColor(
+            if (Win.isDark) {
+                suite.accentDarkHex
+            } else {
+                suite.accentLightHex
+            },
+        ),
+        hexColor(
+            if (Win.isDark) {
+                suite.secondaryDarkHex
+            } else {
+                suite.secondaryLightHex
+            },
+        ),
+        hexColor(
+            if (Win.isDark) {
+                suite.canvasDarkHex
+            } else {
+                suite.canvasLightHex
+            },
+        ),
+    )
+    // 选中环走背景内衬（.border 只许既有选中环，
+    // preflight 上限 8 处，本卡不新增描边）
+    Box(
+        modifier
+            .clip(Ui2InnerShape)
+            .background(
+                if (selected) Win.Accent else Color.Transparent,
+            )
+            .padding(if (selected) 2.dp else 0.dp),
+    ) {
+    MochiSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .semantics {
+                contentDescription = "莫奈套装 ${suite.name}"
+                stateDescription = if (selected) {
+                    "已选中"
+                } else {
+                    "未选中"
+                }
+            },
+        shape = Ui2InnerShape,
+        color = Ui2.CardFillSoft,
+        contentColor = Win.TextMain,
+        onClick = onClick,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                horizontalArrangement =
+                    Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (color in swatches) {
+                    // 色块轮廓靠内衬色阶（不新增 .border）
+                    Box(
+                        Modifier.size(28.dp)
+                            .clip(MochiRoundedRectangle(8.dp))
+                            .background(Win.Border),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(26.dp)
+                                .clip(
+                                    MochiRoundedRectangle(7.dp),
+                                )
+                                .background(color),
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (selected) {
+                    Box(
+                        Modifier.size(22.dp)
+                            .clip(MochiRoundedRectangle(7.dp))
+                            .background(Win.Accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "✓", color = Win.OnAccent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            Text(
+                suite.name, color = Win.TextMain,
+                fontSize = 14.sp,
+                fontWeight = if (selected) {
+                    FontWeight.Bold
+                } else {
+                    FontWeight.Medium
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    }
+}
+
+/** 自定义颜色：HSV 三滑杆（现有 Ui2SliderRow 口径，
+ * 不引新依赖）；拖动即切到自定义并持久化，种子色
+ * 过浅/过深由 AccentContrast 钳制生效值。 */
+@Composable
+private fun Ui2SetCustomColor() {
+    val selected = Ui2AccentStore.isCustom
+    val hsv = remember {
+        FloatArray(3).also {
+            android.graphics.Color.colorToHSV(
+                0xFF000000.toInt() or Ui2AccentStore.customHex,
+                it,
+            )
+        }
+    }
+    var hue by remember { mutableFloatStateOf(hsv[0]) }
+    var saturation by remember { mutableFloatStateOf(hsv[1]) }
+    var value by remember { mutableFloatStateOf(hsv[2]) }
+    fun applyCustom() {
+        val argb = android.graphics.Color.HSVToColor(
+            floatArrayOf(hue, saturation, value),
+        )
+        Ui2AccentStore.setCustom(argb and 0xFFFFFF)
+    }
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(Ui2InnerShape)
+            .background(
+                if (selected) Win.Accent else Color.Transparent,
+            )
+            .padding(if (selected) 2.dp else 0.dp),
+    ) {
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(Ui2InnerShape)
+            .background(Ui2.CardFillSoft)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(28.dp)
+                .clip(MochiRoundedRectangle(8.dp))
+                .background(Win.Border),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(26.dp)
+                    .clip(MochiRoundedRectangle(7.dp))
+                    .background(
+                        hexColor(Ui2AccentStore.customHex),
+                    ),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "自定义颜色", color = Win.TextMain,
+                fontSize = 14.sp,
+                fontWeight = if (selected) {
+                    FontWeight.Bold
+                } else {
+                    FontWeight.Medium
+                },
+            )
+            Text(
+                if (selected) "使用中" else "只换强调色",
+                color = Win.TextDim, fontSize = 12.sp,
+            )
+        }
+        if (!selected) {
+            Ui2Chip("使用", selected = false) {
+                Ui2AccentStore.setCustom(
+                    Ui2AccentStore.customHex,
+                )
+            }
+        }
+    }
+    }
+    Ui2SliderRow(
+        "色相", "${hue.toInt()}°", hue, 0f..360f,
+    ) { hue = it; applyCustom() }
+    Ui2SliderRow(
+        "饱和", "${(saturation * 100).toInt()}%",
+        saturation, 0f..1f,
+    ) { saturation = it; applyCustom() }
+    Ui2SliderRow(
+        "明度", "${(value * 100).toInt()}%", value, 0f..1f,
+    ) { value = it; applyCustom() }
+}
+
 /** 主题小窗预览：浅/深实窗，跟随系统左右拼窗。 */
 @Composable
 private fun Ui2SetThemePreview(mode: ThemeMode, modifier: Modifier) {
@@ -1512,14 +1795,9 @@ private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        drawRect(
-            Brush.linearGradient(
-                listOf(
-                    Color(0xFF5B8DB8), Color(0xFF95D5B2),
-                    Color(0xFFE5989B), Color(0xFFF2C94C),
-                ),
-            ),
-        )
+        // 纯色实底模拟下层内容（彩色渐变已撤）：
+        // 磨砂罩厚薄仍靠下方 frost alpha 表达
+        drawRect(Color(0xFF5B8DB8))
         // 下层锐利线条（模拟桌面文字）
         val lineAlpha = 0.85f * (1f - t * 0.85f)
         for (i in 0 until 3) {
@@ -1552,13 +1830,7 @@ private fun Ui2SetBlurPreview(percent: Float) {
             val barH = 8f
             val top = (size.height - barH) / 2
             drawRoundRect(
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFF5B8DB8).copy(alpha = 0.25f),
-                        Color(0xFF95D5B2).copy(alpha = 0.7f),
-                        Color(0xFFE5989B),
-                    ),
-                ),
+                Color(0xFF5B8DB8).copy(alpha = 0.45f),
                 Offset(0f, top), Size(w, barH), CornerRadius(4f, 4f),
             )
             val t = (percent / 100f).coerceIn(0f, 1f)

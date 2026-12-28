@@ -111,10 +111,7 @@ extension View {
     func liquidSelectionSlider() -> some View {
         self.background {
             Capsule()
-                .fill(LinearGradient(
-                    colors: [DesignTokens.selectionTop,
-                             DesignTokens.selectionBottom],
-                    startPoint: .top, endPoint: .bottom))
+                .fill(DesignTokens.barSelectedFill)
                 .overlay(Capsule().stroke(
                     LinearGradient(
                         colors: [DesignTokens.glassHighlight,

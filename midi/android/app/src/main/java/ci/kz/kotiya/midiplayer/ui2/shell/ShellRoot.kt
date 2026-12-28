@@ -193,6 +193,7 @@ fun ShellRoot(
             else -> 1f
         }
         CompositionLocalProvider(
+            LocalPhoneForm provides isPhone,
             LocalWin2Manager provides manager,
             LocalDensity provides Density(
                 density = baseDensity.density,

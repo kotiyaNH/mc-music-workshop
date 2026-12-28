@@ -67,21 +67,37 @@ data class Win2Rect(val x: Float, val y: Float, val w: Float, val h: Float) {
         keepY: Float = 0f,
         minY: Float = 0f,
     ): Win2Rect {
-        val bottom = maxBottom.coerceIn(0.2f, 1f)
-        val kx = keepX.coerceIn(0f, 0.5f)
-        val ky = keepY.coerceIn(0f, 0.5f)
+        // 非有限兜底：NaN/Infinity 进 coerceIn 原样放行，
+        // 窗口几何变 NaN 后布局/命中全坏且落盘污染；
+        // 入口先净化（位置回 0、尺寸回最小档再钳）。
+        val bottom = (maxBottom.takeIf { it.isFinite() } ?: 1f)
+            .coerceIn(0.2f, 1f)
+        val kx = (keepX.takeIf { it.isFinite() } ?: 0f)
+            .coerceIn(0f, 0.5f)
+        val ky = (keepY.takeIf { it.isFinite() } ?: 0f)
+            .coerceIn(0f, 0.5f)
+        val safeMinY = minY.takeIf { it.isFinite() } ?: 0f
         val maxW = 2f - 2f * kx
         // 高上限与缩放底边虚拟界（bottom+1-ky）减标题下限同源
-        val maxH = 1f + bottom - ky - minY
-        val cw = w.coerceIn(minW.coerceIn(0.05f, maxW), maxW)
-        val ch = h.coerceIn(minH.coerceIn(0.05f, maxH), maxH)
+        val maxH = (1f + bottom - ky - safeMinY)
+            .coerceAtLeast(0.05f)
+        val safeMinW = (minW.takeIf { it.isFinite() } ?: 0.05f)
+            .coerceIn(0.05f, maxW)
+        val safeMinH = (minH.takeIf { it.isFinite() } ?: 0.05f)
+            .coerceIn(0.05f, maxH)
+        val cw = (w.takeIf { it.isFinite() } ?: safeMinW)
+            .coerceIn(safeMinW, maxW)
+        val ch = (h.takeIf { it.isFinite() } ?: safeMinH)
+            .coerceIn(safeMinH, maxH)
         val xLo = kx - cw
         val xHi = (1f - kx).coerceAtLeast(xLo)
-        val yLo = maxOf(minY, ky - ch)
+        val yLo = maxOf(safeMinY, ky - ch)
         val yHi = (bottom - ky).coerceAtLeast(yLo)
         return Win2Rect(
-            x.coerceIn(xLo, xHi),
-            y.coerceIn(yLo, yHi),
+            (x.takeIf { it.isFinite() } ?: 0f)
+                .coerceIn(xLo, xHi),
+            (y.takeIf { it.isFinite() } ?: 0f)
+                .coerceIn(yLo, yHi),
             cw, ch,
         )
     }
@@ -209,7 +225,9 @@ class Win2Manager(context: Context) {
      * 已变的窗口，用户拖过的原样保留。
      */
     fun updateDesktopSize(widthDp: Float, heightDp: Float) {
-        if (widthDp <= 0f || heightDp <= 0f) return
+        if (!widthDp.isFinite() || !heightDp.isFinite() ||
+            widthDp <= 0f || heightDp <= 0f
+        ) return
         val newLandscape = widthDp >= heightDp
         fun nearDefault(
             rect: Win2Rect,

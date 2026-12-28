@@ -5,20 +5,29 @@ import android.os.Build
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.compositionLocalOf
 
 /**
  * ui2 壳设计 token（与 iOS 27 同口径）：OLED 黑底、封面环境光、
  * 一屏一层玻璃、白键黑字。窗口背景模糊固定 25（用户定版），
  * 半径语义与旧版一致：dp = percent * 1.2，25 -> 30dp。
  */
+/** 手机形态（短边 <600，单栏无窗口）：ShellRoot
+ *  按 isPhone 提供；各页只在此为 true 时走手机
+ *  模块化排布，平板多窗口恒 false 不受影响。
+ *  窄平板窗口不误判手机（看设备短边不看窗宽）。 */
+val LocalPhoneForm = compositionLocalOf { false }
+
 object ShellTokens {
     // 深浅双态（Win.palette 为唯一主题源，设置页 themeModeV2 驱动）：
     // 深色 OLED 黑底白字；浅色近白桌面黑字，玻璃改白 tint 靠色阶区分，
     // 否则浅色下黑桌面+深玻璃窗+浅卡片割裂、状态栏黑图标压黑底不可见。
+    /** 桌面底随莫奈套装底色倾向（默认暖黑/奶油纸，
+     * 自定义恒默认；Win.DisplayBg 同源）。 */
     val OledBase: Color
-        get() = if (Win.isDark) Color(0xFF1A1613) else Color(0xFFFAF9F5)
+        get() = Win.DisplayBg
     val GlassTint: Color
-        get() = if (Win.isDark) Color(0xFF241D18) else Color(0xFFFAF9F5)
+        get() = if (Win.isDark) Win.TitleBar else Win.DisplayBg
     // 零装饰描边（Mochi 规范）：玻璃边 token 已删，
     // Dock/开始菜单/窗口/桌面件一律靠 tint 色阶区分。
     // 次级字统一绑 Win.TextDim（单源）：旧 alpha 0.62 压

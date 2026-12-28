@@ -763,6 +763,60 @@ internal fun Ui2SectionHeader(
     }
 }
 
+/** 手机模块头一行：标题 + 右侧动作/摘要（同组
+ *  间距 TitleGap 8）。列表页模块分组用，不套卡
+ *  避免容器套容器；卡组页用 [PhoneModule]。 */
+@Composable
+internal fun PhoneModuleHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title, color = Win.TextMain, fontSize = 16.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (summary != null) {
+            Spacer(Modifier.width(ShellTokens.TitleGap))
+            Text(
+                summary, color = Win.TextDim, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (action != null) {
+            Spacer(Modifier.width(ShellTokens.TitleGap))
+            action()
+        }
+    }
+}
+
+/** 手机模块卡：模块头一行（标题+动作）+ 内容区，
+ *  内距 CardPadding 16、头与内容 TitleGap 8；
+ *  页边 24 / 卡间 16 由页面骨架给。纯色实底
+ *  （Ui2Card，深色顶部高光保留）。只包裸内容，
+ *  已是卡片组的内容用 [PhoneModuleHeader] 分组。 */
+@Composable
+internal fun PhoneModule(
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Ui2Card(modifier.fillMaxWidth()) {
+        PhoneModuleHeader(title, summary = summary, action = action)
+        Spacer(Modifier.height(ShellTokens.TitleGap))
+        content()
+    }
+}
+
 /** 展开/收起动画容器（步骤卡内容）。 */
 @Composable
 internal fun Ui2Expand(expanded: Boolean, content: @Composable () -> Unit) {

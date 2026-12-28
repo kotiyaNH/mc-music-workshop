@@ -359,7 +359,8 @@ struct UI2StudioView: View {
         return ZStack {
             DesignTokens.canvas
             UI2WallpaperBackdropLayer()
-            if desktop.config.blurPercent > 0.5 {
+            if desktop.config.blurPercent > 0.5,
+               colorScheme == .dark {
                 Group {
             RadialGradient(
                 colors: [glow.opacity(0.65 * glowScale),

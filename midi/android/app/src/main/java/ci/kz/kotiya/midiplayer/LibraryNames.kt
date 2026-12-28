@@ -75,7 +75,11 @@ internal fun loadLibraryAliasesOrNull(
     context: Context,
 ): Map<String, String>? = synchronized(aliasLock) {
     val prefs = context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
-    val raw = prefs.getString(ALIAS_KEY, null)
+    // 裸读防 ClassCast：键被旧版/损坏数据存成别类型时
+    // getString 抛异常进工坊首帧闪退；读不出按损坏处理
+    // 返回 null，调用方跳过对账不扩散墓碑。
+    val raw = runCatching { prefs.getString(ALIAS_KEY, null) }
+        .getOrElse { return@synchronized null }
     if (raw.isNullOrBlank()) return@synchronized emptyMap()
     try {
         val obj = JSONObject(raw)
@@ -96,7 +100,10 @@ private fun loadLibraryAliasesLocked(
     context: Context,
 ): Map<String, String> {
     val prefs = context.getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
-    val raw = prefs.getString(ALIAS_KEY, null)
+    // 同上防 ClassCast 裸读闪退；类型损坏无原文可备份，
+    // 回空表，下次写入即覆盖修复该键。
+    val raw = runCatching { prefs.getString(ALIAS_KEY, null) }
+        .getOrNull()
     if (raw.isNullOrBlank()) return emptyMap()
     return try {
         val obj = JSONObject(raw)

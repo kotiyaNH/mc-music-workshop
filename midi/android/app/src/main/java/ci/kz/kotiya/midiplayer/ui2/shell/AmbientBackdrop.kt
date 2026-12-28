@@ -165,10 +165,12 @@ fun AmbientBackdrop(
                         },
                     )
                 }
-                drawCircle(
+                // 环境彩光只深色（深色高光保留）；
+                // 浅色撤彩色径向渐变
+                if (Win.isDark) drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            glow.copy(alpha = if (Win.isDark) 0.32f else 0.18f),
+                            glow.copy(alpha = 0.32f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.28f, size.height * 0.16f),
@@ -177,10 +179,10 @@ fun AmbientBackdrop(
                     radius = size.maxDimension * 0.62f,
                     center = Offset(size.width * 0.28f, size.height * 0.16f),
                 )
-                drawCircle(
+                if (Win.isDark) drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            glow.copy(alpha = if (Win.isDark) 0.18f else 0.10f),
+                            glow.copy(alpha = 0.18f),
                             Color.Transparent,
                         ),
                         center = Offset(size.width * 0.86f, size.height * 0.78f),
