@@ -5,7 +5,6 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -2297,16 +2296,13 @@ object McPlaysoundScan {
 
     internal const val OWNER_OBJECTIVE = "mcw_owner"
 
-    /** packIdentity 上次发出的版本秒（进程内单调守卫）。 */
-    private val lastPackVersionSecond = AtomicLong(0L)
-
     internal fun ownerId(base: String): Int =
         shortHash(base).toInt(16).takeIf { it != 0 } ?: 1
 
     /**
      * 包内容身份：函数条目（manifest 除外）FNV-1a 64
      * 得 contentHash，UUID 随函数名派生，版本为
-     * 秒级时间单调版（见下）；manifest header/module
+     * 哈希小版本（见下）；manifest header/module
      * 与双注册三处必须用同一份返回值。
      */
     internal fun packIdentity(
@@ -2328,31 +2324,25 @@ object McPlaysoundScan {
             mix(byteArrayOf(0xFF.toByte()))
         }
         val contentHash = "%016x".format(hash.toLong())
-        // 行为包抬 version：时间单调版，主段 300
-        // 高于旧哈希版上限 256，后两段为 2020 年起
-        // 秒数高低 16 位。旧分钟级同分钟内改内容
-        // 重生成版本不变，游戏当旧包忽略；秒级后
-        // 同分钟必抬升，且秒数高段（现约 3365）远
-        // 高于旧分钟级高段（现约 56），新版恒高于
-        // 已装旧版。进程内再加单调守卫：同秒连生成
-        // （批量/改完立刻重导）逐次 +1 秒不撞版，
-        // 墙钟追上前版本只超前数秒不回退。
-        val wallSecond = maxOf(
-            0L, System.currentTimeMillis() / 1_000L -
-                1_577_836_800L,
+        // 版本字节安全单调版（27.8.43 P0 a6 未找到）：
+        // 27.8.38 起 [300,秒高,秒低] 大版本从未在
+        // 网易真机验证，注入后游戏找不到函数；
+        // 改分钟三字节每段≤255逐分钟单调（现约
+        // [56,28,x]），UUID 换 v2 种子逃已装大版本
+        // 降级忽略，旧种子在注入注销清单内。
+        val minutes = maxOf(
+            0L, System.currentTimeMillis() / 60_000L -
+                26_297_280L,
         )
-        val seconds = lastPackVersionSecond.updateAndGet {
-            previous -> maxOf(previous + 1L, wallSecond)
-        }
         val version = listOf(
-            300,
-            (seconds shr 16).toInt(),
-            (seconds and 0xFFFFL).toInt(),
+            ((minutes shr 16) and 0xFFL).toInt(),
+            ((minutes shr 8) and 0xFFL).toInt(),
+            (minutes and 0xFFL).toInt(),
         )
         return Triple(
             contentHash,
-            stableUUID("header:$base") to
-                stableUUID("module:$base"),
+            stableUUID("header:v2:$base") to
+                stableUUID("module:v2:$base"),
             version,
         )
     }
@@ -3914,6 +3904,7 @@ object McPlaysoundScan {
             packUuids[worldRoot + packDir],
             stableUUID("header:$base"),
             stableUUID("header:$sanitized"),
+            stableUUID("header:v2:$base"),
         )
         val regText = mergeRegistration(
             registration, uuid, receipt.packVersion,
@@ -4664,29 +4655,9 @@ object McPlaysoundScanSelfCheck {
                     CommandSyntax.INTERNATIONAL,
                 )
             expect(
-                receiptA.packUuid != receiptB.packUuid &&
-                    receiptA.packVersion !=
-                    receiptB.packVersion,
-            ) { "UUID/版本应随内容哈希变" }
-            // 版本秒级：主段 300，后两段解出 2020
-            // 年起秒数应贴近当前墙钟（单调守卫最多
-            // 超前数秒），且高段远高于旧分钟级高段，
-            // 同分钟改内容重生成必抬升不撞版
-            val versionSecondB =
-                (receiptB.packVersion[1].toLong() shl 16) or
-                    receiptB.packVersion[2].toLong()
-            val wallSecondNow =
-                System.currentTimeMillis() / 1_000L -
-                    1_577_836_800L
-            expect(
-                receiptB.packVersion[0] == 300 &&
-                    versionSecondB >= wallSecondNow - 5L &&
-                    versionSecondB <= wallSecondNow + 60L &&
-                    receiptB.packVersion[1] > 1_000,
-            ) {
-                "packVersion 应为秒级单调版：" +
-                    "${receiptB.packVersion}"
-            }
+                receiptA.packUuid == receiptB.packUuid &&
+                    receiptB.packVersion.all { it in 0..255 },
+            ) { "UUID稳定v2/版本字节安全：${receiptB.packVersion}" }
             passed.add("内容哈希包身份")
 
             // worldRoot 以 db/CURRENT 定根（同 iOS）：

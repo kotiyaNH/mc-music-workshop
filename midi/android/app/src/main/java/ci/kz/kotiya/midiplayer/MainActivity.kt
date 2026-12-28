@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.background
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -258,7 +259,13 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
                 controller = mochiController,
                 materials = mochiGlassMaterials(),
                 content = {
-                    ProvideMochiOverscroll(content = content)
+                    // 未设色 Text 继承主题正文色，防 Mochi
+                    // 默认黑字压深底（27.8.43 黑字根治）
+                    CompositionLocalProvider(
+                        LocalContentColor provides Win.TextMain,
+                    ) {
+                        ProvideMochiOverscroll(content = content)
+                    }
                 },
             )
         }

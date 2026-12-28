@@ -1,6 +1,7 @@
 package ci.kz.kotiya.midiplayer.ui2.shell
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -27,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +47,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -148,6 +151,9 @@ fun Win2Frame(
         )
     }
     var dragging by remember(kind) { mutableStateOf(false) }
+    // 松手初速（分数/秒）：拖动直跟手不挂弹簧，松手
+    // 吸附动画带手指速度（kotiya 拖动弹簧规格）
+    var releaseVel by remember(kind) { mutableStateOf(Offset.Zero) }
     var resizing by remember(kind) { mutableStateOf(false) }
     // 拖动/缩放当前基准 rect：抓取时冻结 displayRect，
     // 每帧增量加到已钳制的基准上（过冲丢弃、反向即动）
@@ -193,12 +199,28 @@ fun Win2Frame(
     } else {
         snap<Float>()
     }
-    val animX by animateFloatAsState(
-        targetRect.x, animationSpec = geometrySpec, label = "winX",
-    )
-    val animY by animateFloatAsState(
-        targetRect.y, animationSpec = geometrySpec, label = "winY",
-    )
+    val animXState = remember(kind) { Animatable(targetRect.x) }
+    val animYState = remember(kind) { Animatable(targetRect.y) }
+    LaunchedEffect(targetRect.x, targetRect.y, dragging, resizing, motionEnabled) {
+        if (dragging || resizing || !motionEnabled) {
+            // 拖动中直接赋值跟手，绝不挂弹簧拖尾
+            animXState.snapTo(targetRect.x)
+            animYState.snapTo(targetRect.y)
+        } else {
+            // 松手/吸附/最大化：弹簧带初速。初速=手指
+            // 速度（分数/秒），无拖动时为零自然起步
+            val vx = releaseVel.x
+            val vy = releaseVel.y
+            releaseVel = Offset.Zero
+            val spec = spring<Float>(dampingRatio = 0.9f, stiffness = 380f)
+            kotlinx.coroutines.coroutineScope {
+                launch { animXState.animateTo(targetRect.x, spec, initialVelocity = vx) }
+                launch { animYState.animateTo(targetRect.y, spec, initialVelocity = vy) }
+            }
+        }
+    }
+    val animX = animXState.value
+    val animY = animYState.value
     val animW by animateFloatAsState(
         targetRect.w, animationSpec = geometrySpec, label = "winW",
     )
@@ -426,7 +448,12 @@ fun Win2Frame(
                                     )
                                 }
                             },
-                            onEnd = { released ->
+                            onEnd = { released, velPx ->
+                                // px/秒 -> 分数/秒作松手初速
+                                releaseVel = Offset(
+                                    if (desktopWidthDp > 0f) velPx.x / density.density / desktopWidthDp else 0f,
+                                    if (desktopHeightDp > 0f) velPx.y / density.density / desktopHeightDp else 0f,
+                                )
                                 dragging = false
                                 if (released) {
                                     manager.snapWindow(kind)
@@ -580,7 +607,7 @@ fun Win2Frame(
                                 manager.commitLayout()
                             }
                         },
-                        onEnd = { released ->
+                        onEnd = { released, _ ->
                             if (released) {
                                 gestureRect = snappedResizeRect(
                                     rect = gestureRect,
@@ -742,7 +769,7 @@ private fun Modifier.windowDragGesture(
     onDoubleTap: (() -> Unit)? = null,
     onStart: () -> Unit,
     onDrag: (Offset) -> Unit,
-    onEnd: (Boolean) -> Unit,
+    onEnd: (Boolean, Offset) -> Unit,
 ): Modifier {
     val doubleTapNow by rememberUpdatedState(onDoubleTap)
     val startNow by rememberUpdatedState(onStart)
@@ -761,13 +788,15 @@ private fun Modifier.windowDragGesture(
                 val downPos = down.position
                 var total = Offset.Zero
                 var activated = false
+                val tracker = VelocityTracker()
+                var accPos = Offset.Zero
                 var done = false
                 while (!done) {
                     val event = awaitPointerEvent()
                     val change = event.changes
                         .firstOrNull { it.id == down.id }
                     if (change == null) {
-                        if (activated) endNow(false)
+                        if (activated) endNow(false, Offset.Zero)
                         done = true
                     } else if (!change.pressed) {
                         if (activated) {
@@ -775,6 +804,8 @@ private fun Modifier.windowDragGesture(
                             endNow(
                                 event.type ==
                                     PointerEventType.Release,
+                                tracker.calculateVelocity()
+                                    .let { Offset(it.x, it.y) },
                             )
                             lastTapTime = 0L
                         } else if (
@@ -811,6 +842,9 @@ private fun Modifier.windowDragGesture(
                         // positionChange 以当前布局帧变换
                         // 前后位置，窗口跟随移动不抵消位移
                         val delta = change.positionChange()
+                        // 窗口跟手移动，局部坐标近静止：喂累积位移才有真速度
+                        accPos += delta
+                        tracker.addPosition(change.uptimeMillis, accPos)
                         if (!activated) {
                             total += delta
                             val slopPx = slopDp?.dp?.toPx()
@@ -839,7 +873,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     bottomInsetDp: Float = 0f,
     onStart: () -> Unit,
     onDrag: (Float, Float) -> Unit,
-    onEnd: (Boolean) -> Unit,
+    onEnd: (Boolean, Offset) -> Unit,
     onStep: (Int) -> Unit = {},
 ) {
     val baseModifier = when (edge) {

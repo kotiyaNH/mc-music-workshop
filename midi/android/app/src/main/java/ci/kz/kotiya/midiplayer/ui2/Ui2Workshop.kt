@@ -456,7 +456,7 @@ private enum class Ui2PipelineMethod(
  * 工坊步骤卡内墨色双态：深色暖黑卡白字、浅色浅暖卡
  * 深字 2D2520。卡内一切正文/次级/输入框/未选内层底
  * 走这里，不再硬编码白字黑底（浅色会白字压浅卡）。
- * 语义色（方块/音色/导出格式色带/回执纸）不走这里。
+ * 语义色（方块/音色/导出格式色带）不走这里。
  */
 private val WsInk: Color
     get() = Ui2AccentStore.monoOr(
@@ -5815,6 +5815,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                             Text(
                                 "实时预览",
+                                color = WsInk,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -5975,6 +5976,7 @@ internal fun Ui2WorkshopPanel(
                                     } else {
                                         "▶"
                                     },
+                                    color = WsInk,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -5986,6 +5988,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     previewTitle,
+                                    color = WsInk,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -6604,13 +6607,10 @@ internal fun Ui2WorkshopPanel(
                         MochiSurface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = Ui2InnerShape,
-                            // 回执纸：深色白纸、浅色近白暖纸，深字
-                            color = if (Win.isDark) {
-                                Color.White
-                            } else {
-                                Ui2AccentStore.monoOr(Color(0xFFFFFCF7), Color(0xFFF7F7F7))
-                            },
-                            contentColor = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                            // 回执跟主题：深色深卡浅字、浅色浅卡深字，
+                            // 不再白纸突兀（kotiya 27.8.43）
+                            color = WsInnerFill,
+                            contentColor = WsInk,
                         ) {
                             Column(
                                 Modifier.fillMaxWidth()
@@ -6620,7 +6620,7 @@ internal fun Ui2WorkshopPanel(
                             ) {
                                 Text(
                                     done.headline,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                    color = WsInk,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                 )
@@ -6630,7 +6630,7 @@ internal fun Ui2WorkshopPanel(
                                             "下面是生成时实况，" +
                                             "重新点主按钮才按" +
                                             "新参数生成。",
-                                        color = Color(0xFF8A5A00),
+                                        color = WsWarn,
                                         fontSize = 12.sp,
                                         fontWeight =
                                             FontWeight.Bold,
@@ -6640,20 +6640,18 @@ internal fun Ui2WorkshopPanel(
                                     "文件已生成；保存/分享成功" +
                                         "才算落到你手里，取消后" +
                                         "可用下方再次保存/分享。",
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.72f),
+                                    color = wsInk(0.72f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
                                     "方式：${done.method}",
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                    color = WsInk,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
                                     "进游戏表现：${done.inGame}",
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.85f),
+                                    color = wsInk(0.85f),
                                     fontSize = 12.sp,
                                 )
                                 Text(
@@ -6662,37 +6660,33 @@ internal fun Ui2WorkshopPanel(
                                         (done.durationText?.let {
                                             " · 时长 $it"
                                         } ?: ""),
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.75f),
+                                    color = wsInk(0.75f),
                                     fontSize = 12.sp,
                                 )
                                 done.playCommand?.let { cmd ->
                                     Text(
                                         "播放指令：$cmd",
-                                        color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                        color = WsInk,
                                         fontSize = 13.sp,
                                         fontWeight =
                                             FontWeight.SemiBold,
                                     )
                                     Text(
                                         "停止指令：${cmd}_stop",
-                                        color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                            .copy(alpha = 0.75f),
+                                        color = wsInk(0.75f),
                                         fontSize = 12.sp,
                                     )
                                 }
                                 Text(
                                     "导出了什么文件：" +
                                         done.exportedWhat,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.85f),
+                                    color = wsInk(0.85f),
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "注入了什么内容：" +
                                         done.injectedWhat,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.85f),
+                                    color = wsInk(0.85f),
                                     fontSize = 12.sp,
                                 )
                                 Text(
@@ -6700,29 +6694,27 @@ internal fun Ui2WorkshopPanel(
                                         (done.sizeText?.let {
                                             " · $it"
                                         } ?: ""),
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.72f),
+                                    color = wsInk(0.72f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
                                     "导出形式：" + done.form,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                    color = WsInk,
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "导出位置：" + done.location,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                    color = WsInk,
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     "加解密：" + done.encryption,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)),
+                                    color = WsInk,
                                     fontSize = 12.sp,
                                 )
                                 Text(
                                     done.detail,
-                                    color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.72f),
+                                    color = wsInk(0.72f),
                                     fontSize = 11.sp,
                                 )
                                 visibleLastExport?.let {

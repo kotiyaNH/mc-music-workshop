@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.43 安卓单端（a6未找到P0+黑字/任务栏/回执/拖动，本地待批准）
+- kotiya真机：注入幻想市后游戏找不到a6函数。彻查注入全链：functions/tick/路径/命名干净；头号嫌疑27.8.38引入的行为包大版本[300,秒高,秒低]从未网易验证（此前能播为哈希小版本），回退哈希小版本口径，manifest与双注册同值，UUID稳定不变。iOS同坑（WorkshopMcFolder packIdentity同300大版本+双注册），按kotiya令苹果不动只报告。
+- 黑字：未设色Text继承Mochi默认黑压深底，根部LocalContentColor=Win.TextMain+预览卡WsInk。任务栏改回27.8.41原样（选中实底白字/无玻璃描边/Tonal，保留安全区命中44边缘渐变）。回执纸白底改WsInnerFill+WsInk跟主题。拖动：窗口拖动直跟手snap、松手弹簧带VelocityTracker初速。
+- 安卓升27.8.43/vc107，iOS冻结27.8.42/build140不构建。preflight 6ba门。未验：CI编译、真机a6、界面观感。
+
 ## 2026-12-28 · v27.8.42 P0批（对比/声部/拆分/渐变/玻璃/指令/注入）
 - kotiya定性P0：显示对比、声部卡挤左大空白、拆分滑杆无用、上下硬切无渐变、Dock及所有按钮非液态玻璃、自定义指令删空恢复/重名不拦/填名不生效、注入不生效。双端逐项修：对比真问题全修（徽章/SelectedSoft/封面罩/选中勾/自定义钳制/壁纸veil）；声部网格铺满等分；拆分三档智能（更少文件/均衡/更轻每tick约束法）+文本框10-9000，滑杆chips退场；边缘渐变对齐视口裁切边只可滚显；全按钮玻璃单源内容卡不玻璃；指令删空持久化、重名禁用生成、曲库填名生成前重读单源、packIdentity秒级版本、安卓worldRoot认db/CURRENT。preflight 6ay门。未验真机/网易。
 - kotiya安卓平板截图：点自定义指令之类闪退回选择方式页。根因：ShellRoot形态判定用BoxWithConstraints可用高，键盘IME inset压高后平板横屏跌破600dp误判手机，窗口树切手机单页重建，Ui2WorkshopPanel的showMethodPicker(remember初值true)重置弹回。非进程崩溃、非空指针。
