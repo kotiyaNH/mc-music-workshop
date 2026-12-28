@@ -33,6 +33,28 @@ data class InventoryPreset(
     val count: Int = 1,
     val structureName: String = "",
 ) {
+    companion object {
+        /** 白名单回退：恢复态/落盘的坏 blockId 不许让组合期
+         * optionsFor 撞 require 闪退，回退结构方块。 */
+        fun sanitizedBlockId(blockId: String?): String =
+            blockId?.takeIf { id ->
+                HIDDEN_BLOCK_PRESETS.any { it.first == id }
+            } ?: "minecraft:structure_block"
+
+        /** 全字段钳制构造：恢复态越界值一律钳回合法域。 */
+        fun sanitized(
+            enabled: Boolean,
+            blockId: String?,
+            slot: Int,
+            count: Int,
+        ): InventoryPreset = InventoryPreset(
+            enabled = enabled,
+            blockId = sanitizedBlockId(blockId),
+            slot = slot.coerceIn(0, 35),
+            count = count.coerceIn(1, 64),
+        )
+    }
+
     init {
         require(slot in 0..35) { "预置格位异常（$slot）" }
         require(count in 1..64) { "预置数量异常（$count）" }

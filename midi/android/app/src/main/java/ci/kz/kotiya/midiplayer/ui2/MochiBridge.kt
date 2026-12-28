@@ -34,8 +34,10 @@ import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiChip
+import ui.feice.mochi.basic.MochiChipColors
 import ui.feice.mochi.basic.MochiSegmentedControl
 import ui.feice.mochi.basic.MochiSegmentedDefaults
 import ui.feice.mochi.shape.MochiCapsule
@@ -63,6 +65,43 @@ internal val Ui2CardShape = MochiRoundedRectangle(ShellTokens.CornerMedium)
 internal val Ui2InnerShape = MochiRoundedRectangle(ShellTokens.CornerSmall)
 internal val Ui2CapsuleShape = MochiCapsule
 
+/**
+ * 桥接层显式配色（断 Monet 后不吃库默认种子色）：主按钮
+ * 橙底 OnAccent、次按钮 CardFillSoft+TextMain、chip 选中
+ * 黑底白字、禁用与次级字拉开档差，全部绑 Win token，
+ * 深浅切换随 Win.palette 自动重组。
+ */
+internal fun ui2PrimaryButtonColors(): MochiButtonColors =
+    MochiButtonColors(
+        container = Win.Accent,
+        content = Win.OnAccent,
+        outline = Color.Transparent,
+        pressedContainer = Win.Accent.copy(alpha = 0.72f),
+        disabledContainer = Win.SelectedSoft,
+        disabledContent = Win.TextDisabled,
+        glow = Color.White.copy(alpha = 0.12f),
+    )
+
+internal fun ui2SecondaryButtonColors(): MochiButtonColors =
+    MochiButtonColors(
+        container = Ui2.CardFillSoft,
+        content = Win.TextMain,
+        outline = Win.ButtonBorder,
+        pressedContainer = Win.SelectedSoft,
+        disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
+        disabledContent = Win.TextDisabled,
+        glow = Color.White.copy(alpha = 0.12f),
+    )
+
+internal fun ui2ChipColors(): MochiChipColors = MochiChipColors(
+    container = Ui2.CardFillSoft,
+    content = Win.TextMain,
+    selectedContainer = Win.SelectedBg,
+    selectedContent = Win.SelectedFg,
+    disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
+    disabledContent = Win.TextDisabled,
+)
+
 /** 按钮核心：守卫+高度档位+语义统一，样式与文案色由调用方定。
  *  [textColor] 为 null 时不写色、走库内容色（主/入口钮原样）。 */
 @Composable
@@ -77,11 +116,13 @@ internal fun MochiBridgeButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     textColor: Color? = null,
+    colors: MochiButtonColors? = null,
     onClick: () -> Unit,
 ) {
     val guard = remember(guardMs) { Ui2ClickGuard(guardMs) }
     MochiButton(
         onClick = { if (guard.tryAcquire()) onClick() },
+        colors = colors ?: ui2SecondaryButtonColors(),
         modifier = modifier
             .heightIn(min = minHeight)
             .widthIn(min = ShellTokens.TouchTarget)
@@ -140,6 +181,7 @@ internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
         fontSize = 14.sp,
         fontWeight = FontWeight.Bold,
         textColor = Win.OnAccent,
+        colors = ui2PrimaryButtonColors(),
         onClick = onClick,
     )
 }
@@ -156,6 +198,7 @@ internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
         fontSize = 14.sp,
         fontWeight = FontWeight.SemiBold,
         textColor = Win.TextMain,
+        colors = ui2SecondaryButtonColors(),
         onClick = onClick,
     )
 }
@@ -171,6 +214,8 @@ internal fun MochiEntryButton(text: String, onClick: () -> Unit) {
         horizontalPadding = 16.dp,
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
+        textColor = Win.TextMain,
+        colors = ui2SecondaryButtonColors(),
         onClick = onClick,
     )
 }
@@ -192,6 +237,13 @@ internal fun MochiFilterSegmented(
         selectedIndex = selectedIndex,
         onSelect = onSelect,
         items = persistentListOf(*labels.toTypedArray()),
+        colors = MochiSegmentedDefaults.colors(
+            track = Ui2.CardFillSoft,
+            thumb = Win.SelectedBg,
+            selectedContent = Win.SelectedFg,
+            content = Win.TextMain,
+            shadow = Color.Transparent,
+        ),
         behavior = MochiSegmentedDefaults.behavior(
             height = 48.dp,
             segmentPadding = 10.dp,
@@ -222,6 +274,7 @@ internal fun MochiActionChip(text: String, onClick: () -> Unit) {
             label = text,
             selected = false,
             onClick = { if (guard.tryAcquire()) onClick() },
+            colors = ui2ChipColors(),
         )
     }
 }
@@ -242,7 +295,8 @@ internal fun DuetTextButton(
             .semantics(mergeDescendants = true) {
                 contentDescription = text
             },
-        style = MochiButtonStyle.Glass,
+        style = MochiButtonStyle.Tonal,
+        colors = ui2SecondaryButtonColors(),
         minHeight = 44.dp,
         contentPadding = PaddingValues(
             horizontal = 12.dp, vertical = 0.dp,
@@ -288,7 +342,8 @@ internal fun DuetCheckToggle(
                 if (enabled) onCheckedChange(it)
             },
             colors = ui.feice.mochi.basic.MochiCheckboxDefaults.colors(
-                checked = DuetTokens.Orange,
+                checked = Win.Accent,
+                checkmark = Win.OnAccent,
                 ring = Win.TextDim,
             ),
         )

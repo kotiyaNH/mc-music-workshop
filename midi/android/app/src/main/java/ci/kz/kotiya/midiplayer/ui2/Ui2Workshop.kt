@@ -6,6 +6,7 @@ import androidx.compose.animation.EnterTransition
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.core.content.FileProvider
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
+import ci.kz.kotiya.midiplayer.ParsedMidi
 import ci.kz.kotiya.midiplayer.McSimulator3DModule
 import ci.kz.kotiya.midiplayer.McSimulatorModule
 import ci.kz.kotiya.midiplayer.Song
@@ -139,7 +141,6 @@ import ui.feice.mochi.basic.MochiSelectionCheck
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiTextFieldDefaults
-import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
 /**
@@ -338,14 +339,16 @@ private data class Ui2Step(
     val lightColor: Color,
 )
 
+// 步骤卡 7 色原为彼此难分（深卡差 <1.2:1、浅卡
+// 微差），统一一色：靠编号/标题/橙环分步，不靠色差。
 private val Ui2Steps = listOf(
     Ui2Step("01", "选曲", Color(0xFF4A3226), Color(0xFFF3EDE3)),
-    Ui2Step("02", "命令语法", Color(0xFF54402A), Color(0xFFF1E9DC)),
-    Ui2Step("03", "声部", Color(0xFF3E3428), Color(0xFFF5EFE6)),
-    Ui2Step("04", "布局占地", Color(0xFF46362B), Color(0xFFF3EAE0)),
-    Ui2Step("05", "模拟器预览", Color(0xFF503A2C), Color(0xFFF1E8DA)),
-    Ui2Step("06", "函数注入", Color(0xFF5A3A28), Color(0xFFF6EDE2)),
-    Ui2Step("07", "导出", Color(0xFF423126), Color(0xFFF2E9DD)),
+    Ui2Step("02", "命令语法", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("03", "声部", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("04", "布局占地", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("05", "模拟器预览", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("06", "函数注入", Color(0xFF4A3226), Color(0xFFF3EDE3)),
+    Ui2Step("07", "导出", Color(0xFF4A3226), Color(0xFFF3EDE3)),
 )
 
 /**
@@ -423,18 +426,54 @@ private val WsInnerFill: Color
         Color(0xFFE9DFD0)
     }
 
-/** 卡内选中底/字：深色白底黑字、浅色黑底白字（同全站选中）。 */
+/** 卡内选中底/字：双态黑底白字，与全站选中一致
+ * （深色旧白底黑字与全站反着）。黑底压深卡与未选
+ * 内层底差小，选中面另带橙环/勾补差。 */
 private val WsSelectedFill: Color
-    get() = if (Win.isDark) Color.White else Color(0xFF2D2520)
+    get() = if (Win.isDark) Color.Black else Color(0xFF2D2520)
 private val WsOnSelected: Color
-    get() = if (Win.isDark) Color.Black else Color.White
+    get() = Color.White
 
-/** 挑选卡（方块/布局/音色/语法）选中底：深色白罩、浅色橙罩。 */
+/** 挑选卡（方块/布局/音色/语法）选中底：与未选内层
+ * 底的填充差须 ≥1.6:1。深色白罩 0.30（压深卡+压暗
+ * 罩后对未选约 2.9:1，白字约 6.8:1）；浅色旧橙罩
+ * 0.20 对未选仅约 1.1:1，改深橙 B44A24 0.55
+ * （对未选约 1.9:1，深字约 5.9:1）。 */
 private val WsPickSelectedFill: Color
     get() = if (Win.isDark) {
-        Color.White.copy(alpha = 0.22f)
+        Color.White.copy(alpha = 0.30f)
     } else {
-        Color(0xFFD97757).copy(alpha = 0.20f)
+        Color(0xFFB44A24).copy(alpha = 0.55f)
+    }
+
+/** 工坊 prefs 类型化安全读：键被旧版/损坏数据存成
+ * 别类型时裸读抛 ClassCast 进面板首帧闪退，
+ * runCatching 回退默认值。 */
+private fun SharedPreferences.wsString(
+    key: String,
+    default: String?,
+): String? = runCatching { getString(key, default) }
+    .getOrDefault(default)
+
+private fun SharedPreferences.wsInt(
+    key: String,
+    default: Int,
+): Int = runCatching { getInt(key, default) }
+    .getOrDefault(default)
+
+private fun SharedPreferences.wsBoolean(
+    key: String,
+    default: Boolean,
+): Boolean = runCatching { getBoolean(key, default) }
+    .getOrDefault(default)
+
+/** 重活失败文案：OOM 明示内存不足已降级，不报未知错误。 */
+private fun wsFailureText(e: Throwable): String =
+    if (e is OutOfMemoryError) {
+        "内存不足，已降级停掉这一步（播放不受影响），" +
+            "换一首音符少的歌或关掉叠加再试"
+    } else {
+        e.message ?: "未知错误"
     }
 
 /** 卡内输入框底：深色白罩、浅色近白实色。 */
@@ -474,7 +513,25 @@ internal data class Ui2WsParsed(val song: MidiSong, val warning: String?)
  * MTrk、或时间超出可导出范围被丢弃的音符，同样计数明示。
  */
 /** 批量导出共用此 core2 解析口径，不再走旧 MidiEngine 严格口径。 */
-internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed {
+internal fun parseWorkshopSong(
+    bytes: ByteArray,
+    fileName: String,
+    knownNoteCount: Int = 0,
+): Ui2WsParsed {
+    // 解析前音符门（同编辑器 legacyDegradeReason 口径
+    // 30 万）：进工坊自动解析+估算+预览三份拷贝，
+    // 超限明示不解析，不等 OOM 闪退。已知数来自曲库
+    // 扫描，未知（0）时解析后按实际数再拦下游拷贝。
+    if (knownNoteCount >
+        ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT
+    ) {
+        throw CoreMidiParseException(
+            "本曲 $knownNoteCount 个音符，超过工坊上限 " +
+                "${ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT} 个，" +
+                "工坊已降级不解析以避免解析/估算/预览" +
+                "多份拷贝占满内存；播放不受影响",
+        )
+    }
     if (bytes.size > CoreMidi.MAX_INPUT_BYTES) {
         throw CoreMidiParseException(
             "文件 ${bytes.size / 1024 / 1024}MB 超过上限 " +
@@ -533,7 +590,8 @@ internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed 
         bytes
     }
     val core = try {
-        CoreMidi.parse(parseBytes)
+        // 复用播放同源缓存：正在播的歌命中免重解析
+        CoreMidi.parseCached(parseBytes)
     } catch (e: CoreMidiParseException) {
         // 超限类错误补上限数字，不只说"损坏"
         val msg = e.message ?: "解析失败"
@@ -545,6 +603,16 @@ internal fun parseWorkshopSong(bytes: ByteArray, fileName: String): Ui2WsParsed 
                     "事件超过上限 ${CoreMidi.MAX_EVENTS} 个，未解析（不完整）"
                 else -> msg
             },
+        )
+    }
+    if (core.notes.size >
+        ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT
+    ) {
+        throw CoreMidiParseException(
+            "本曲 ${core.notes.size} 个音符，超过工坊上限 " +
+                "${ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT} 个，" +
+                "工坊已降级不生成估算/预览拷贝以避免" +
+                "占满内存；播放不受影响",
         )
     }
     // program 时间线：音符取其开始时刻的乐器（与旧口径一致）
@@ -686,14 +754,19 @@ internal fun Ui2WorkshopPanel(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableIntStateOf(0) } // 0流水线 1记录
-    var expanded by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable(key = "ws_tab") {
+        mutableIntStateOf(0)
+    } // 0流水线 1记录
+    // expanded 不恢复：恢复到 05 模拟器步会在首帧就
+    // 构建模拟器（解析/估算未完叠三份拷贝闪退）。
+    // 进面板恒落 01，用户点开模拟器才构建。
+    var expanded by remember { mutableIntStateOf(0) }
     // 开局方式：进流水线先弹卡选，持久化上次作预选
-    var methodName by rememberSaveable {
+    var methodName by rememberSaveable(key = "ws_method") {
         mutableStateOf(
             context.getSharedPreferences(
                 "workshop", Context.MODE_PRIVATE,
-            ).getString(
+            ).wsString(
                 "pipelineMethod",
                 Ui2PipelineMethod.FUNCTION_SINGLE.name,
             ) ?: Ui2PipelineMethod.FUNCTION_SINGLE.name,
@@ -702,12 +775,15 @@ internal fun Ui2WorkshopPanel(
     val method = Ui2PipelineMethod.entries.firstOrNull {
         it.name == methodName
     } ?: Ui2PipelineMethod.FUNCTION_SINGLE
-    var showMethodPicker by rememberSaveable {
+    // 方式弹窗不恢复：进面板恒先选方式，选定前
+    // 解析/估算/预览不启动（methodChosen 门）。
+    var showMethodPicker by remember {
         mutableStateOf(true)
     }
+    var methodChosen by remember { mutableStateOf(false) }
     // 勾多首自动切批量前的方式：勾回1首回切它，
     // 行为包意图不被改成注入（夜审P1）
-    var preBatchMethodName by rememberSaveable {
+    var preBatchMethodName by rememberSaveable(key = "ws_pre_batch_method") {
         mutableStateOf(
             Ui2PipelineMethod.FUNCTION_SINGLE.name,
         )
@@ -719,7 +795,9 @@ internal fun Ui2WorkshopPanel(
     }
 
     val wsOptions = remember { WorkshopPrefs.loadOptions(context) }
-    var pickedId by rememberSaveable { mutableStateOf(wsOptions.pickedSongId) }
+    var pickedId by rememberSaveable(key = "ws_picked_id") {
+        mutableStateOf(wsOptions.pickedSongId)
+    }
     val picked = songs.firstOrNull { it.id == pickedId }
     val song = picked ?: currentSong ?: songs.firstOrNull()
     val displayNames = remember(songs) {
@@ -736,7 +814,7 @@ internal fun Ui2WorkshopPanel(
     // 自定义名只有一份，按来源键存（song:<id> /
     // archive:<存档路径>），默认值由当前来源自动填好，
     // 改了立刻进预览/生成/回执；切来源不串名。
-    var sourceKindName by rememberSaveable {
+    var sourceKindName by rememberSaveable(key = "ws_source_kind") {
         mutableStateOf(Ui2SourceKind.SONG.name)
     }
     val sourceKind = Ui2SourceKind.entries.firstOrNull {
@@ -750,14 +828,14 @@ internal fun Ui2WorkshopPanel(
     }
     // 每首歌折叠管理 + 每桶行数（默认推荐最优
     // 4000，滑杆 500..8000，持久化）
-    var songManageExpanded by rememberSaveable {
+    var songManageExpanded by rememberSaveable(key = "ws_song_manage") {
         mutableStateOf(true)
     }
     var bucketLineCap by remember {
         mutableIntStateOf(
             context.getSharedPreferences(
                 "workshop", Context.MODE_PRIVATE,
-            ).getInt(
+            ).wsInt(
                 "bucketLineCap",
                 McPlaysoundScan
                     .RECOMMENDED_BUCKET_LINE_CAP,
@@ -777,7 +855,7 @@ internal fun Ui2WorkshopPanel(
         mutableStateOf(
             context.getSharedPreferences(
                 "workshop", Context.MODE_PRIVATE,
-            ).getString("batchSongIds", "")
+            ).wsString("batchSongIds", "")
                 ?.split("\n")?.filter { it.isNotBlank() }
                 ?.toSet() ?: emptySet(),
         )
@@ -790,8 +868,10 @@ internal fun Ui2WorkshopPanel(
             "batchSongIds", ids.joinToString("\n"),
         ).apply()
     }
-    var batchSearch by rememberSaveable { mutableStateOf("") }
-    var selectedArchivePath by rememberSaveable {
+    var batchSearch by rememberSaveable(key = "ws_batch_search") {
+        mutableStateOf("")
+    }
+    var selectedArchivePath by rememberSaveable(key = "ws_archive_path") {
         mutableStateOf<String?>(null)
     }
     fun songSourceKey(): String = "song:" + (song?.id ?: "none")
@@ -857,46 +937,58 @@ internal fun Ui2WorkshopPanel(
         }
     }
 
-    var layoutName by rememberSaveable { mutableStateOf(wsOptions.layoutName) }
+    var layoutName by rememberSaveable(key = "ws_layout") {
+        mutableStateOf(wsOptions.layoutName)
+    }
     val layout = LayoutKind.entries.firstOrNull { it.name == layoutName }
         ?: LayoutKind.SPIRAL
     var soundOverrides by remember {
         mutableStateOf<Map<Int, Sound>>(emptyMap())
     }
     var mutedVoices by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var layerEnabled by rememberSaveable {
+    var layerEnabled by rememberSaveable(key = "ws_layer_enabled") {
         mutableStateOf(wsOptions.layerEnabled)
     }
-    var layerSoundName by rememberSaveable {
+    var layerSoundName by rememberSaveable(key = "ws_layer_sound") {
         mutableStateOf(wsOptions.layerSoundName)
     }
     val layerSound = Sound.entries.firstOrNull { it.name == layerSoundName }
         ?: Sound.BELL
     // 塔生成坐标（27.8.27）：默认出生点附近，
     // 自定义 XYZ 为占地最小角。
-    var towerOriginCustom by rememberSaveable {
+    var towerOriginCustom by rememberSaveable(key = "ws_tower_custom") {
         mutableStateOf(false)
     }
-    var towerXText by rememberSaveable { mutableStateOf("0") }
-    var towerYText by rememberSaveable { mutableStateOf("10") }
-    var towerZText by rememberSaveable { mutableStateOf("4") }
-    var presetEnabled by rememberSaveable {
+    var towerXText by rememberSaveable(key = "ws_tower_x") {
+        mutableStateOf("0")
+    }
+    var towerYText by rememberSaveable(key = "ws_tower_y") {
+        mutableStateOf("10")
+    }
+    var towerZText by rememberSaveable(key = "ws_tower_z") {
+        mutableStateOf("4")
+    }
+    var presetEnabled by rememberSaveable(key = "ws_preset_enabled") {
         mutableStateOf(wsOptions.presetEnabled)
     }
-    var presetBlockId by rememberSaveable {
+    var presetBlockId by rememberSaveable(key = "ws_preset_block") {
         mutableStateOf(
-            wsOptions.presetBlockId.takeIf { id ->
-                HIDDEN_BLOCK_PRESETS.any { it.first == id }
-            } ?: "minecraft:structure_block",
+            InventoryPreset.sanitizedBlockId(
+                wsOptions.presetBlockId,
+            ),
         )
     }
-    var presetSlot by rememberSaveable { mutableIntStateOf(wsOptions.presetSlot) }
-    var presetCount by rememberSaveable {
-        mutableIntStateOf(wsOptions.presetCount)
+    var presetSlot by rememberSaveable(key = "ws_preset_slot") {
+        mutableIntStateOf(wsOptions.presetSlot.coerceIn(0, 35))
+    }
+    var presetCount by rememberSaveable(key = "ws_preset_count") {
+        mutableIntStateOf(wsOptions.presetCount.coerceIn(1, 64))
     }
     // 导出目的地（选择项，不强制）：只导出文件（默认）/
     // 直接导入 MC（失败回退保存文件）
-    var directImportMc by rememberSaveable { mutableStateOf(false) }
+    var directImportMc by rememberSaveable(key = "ws_direct_import") {
+        mutableStateOf(false)
+    }
     // 存档加密选择：落盘到与 WorkshopPrefs 同一 prefs
     // 文件的独立键，重启/杀进程后仍在。显式标记单独
     // 一键：没点选过（explicit=false）注入副本默认跟随
@@ -912,22 +1004,24 @@ internal fun Ui2WorkshopPanel(
             android.content.Context.MODE_PRIVATE,
         )
     }
-    var saveEncryptionName by rememberSaveable {
+    var saveEncryptionName by rememberSaveable(key = "ws_save_encryption") {
         mutableStateOf(
             encryptionPrefs
-                .getString("workshop_save_encryption", null)
+                .wsString("workshop_save_encryption", null)
                 ?.takeIf { name ->
                     SaveEncryption.entries.any { it.name == name }
                 } ?: SaveEncryption.DECRYPTED.name,
         )
     }
-    var saveEncryptionExplicit by rememberSaveable {
+    var saveEncryptionExplicit by rememberSaveable(
+        key = "ws_save_encryption_explicit",
+    ) {
         mutableStateOf(
             if (encryptionPrefs.contains(
                     "workshop_save_encryption_explicit",
                 )
             ) {
-                encryptionPrefs.getBoolean(
+                encryptionPrefs.wsBoolean(
                     "workshop_save_encryption_explicit", false,
                 )
             } else {
@@ -955,7 +1049,9 @@ internal fun Ui2WorkshopPanel(
             )
             .apply()
     }
-    var applyMixer by rememberSaveable { mutableStateOf(false) }
+    var applyMixer by rememberSaveable(key = "ws_apply_mixer") {
+        mutableStateOf(false)
+    }
     var mixerConfirmed by remember { mutableStateOf(false) }
     // 移调也重置混音警告确认：确认后改移调不再警告
     // 会让整首变调静默进包（夜审P2）
@@ -1030,6 +1126,7 @@ internal fun Ui2WorkshopPanel(
     // 待注入，来源按方式定，展开落 01，其它
     // 方式控件与回执不串进来。
     fun chooseMethod(next: Ui2PipelineMethod) {
+        methodChosen = true
         methodName = next.name
         context.getSharedPreferences(
             "workshop", Context.MODE_PRIVATE,
@@ -1076,7 +1173,10 @@ internal fun Ui2WorkshopPanel(
     }
     // 自动识别单选/多选 + 勾 1 首同步单选：
     // 函数方式内勾多首切批量、勾回 1 首切单首。
-    LaunchedEffect(batchIds, songs) {
+    // 键用 id 集合：songs 列表身份随播放/曲库刷新
+    // 变化时不重跑自动单/多切换（整屏重组连带）
+    val songIds = remember(songs) { songs.map { it.id }.toSet() }
+    LaunchedEffect(batchIds, songIds) {
         // 手选曲被删:清失效 pickedId 并明说,不静默
         // 兜底当前/首曲还显示为已选(夜审P3,与iOS同口径)
         if (pickedId != null && songs.isNotEmpty() &&
@@ -1159,7 +1259,7 @@ internal fun Ui2WorkshopPanel(
         val id = song?.id ?: return@LaunchedEffect
         val saved = context.getSharedPreferences(
             "workshop", Context.MODE_PRIVATE,
-        ).getString("trackCommand:$id", null)
+        ).wsString("trackCommand:$id", null)
         if (saved != null &&
             sourceCommandEdits[songSourceKey()] == null
         ) {
@@ -1200,18 +1300,30 @@ internal fun Ui2WorkshopPanel(
         sourceCommandEdits["song:" + item.id]
             ?: context.getSharedPreferences(
                 "workshop", Context.MODE_PRIVATE,
-            ).getString("trackCommand:" + item.id, null)
+            ).wsString("trackCommand:" + item.id, null)
     fun batchCommand(item: Song): String =
         batchStoredCommand(item)
             ?: McPlaysoundScan.sanitizeOutputName(
                 batchTitle(item), "playsound",
             )
-    fun batchSplit(item: Song) =
-        McPlaysoundScan.splitEstimate(
+    // 批量拆分估算缓存：summaryFor/完成卡/批量卡
+    // 每帧重组反复调用，同一首同参数只算一次
+    val batchSplitCache = remember {
+        mutableMapOf<String, McPlaysoundScan.SplitEstimate>()
+    }
+    fun batchSplit(item: Song): McPlaysoundScan.SplitEstimate {
+        val key = item.id + "|" + item.noteCount + "|" +
+            item.duration + "|" + bucketLineCap
+        batchSplitCache[key]?.let { return it }
+        if (batchSplitCache.size > 512) batchSplitCache.clear()
+        val result = McPlaysoundScan.splitEstimate(
             item.noteCount,
             (item.duration * 20).toInt(),
-            bucketLineCap = bucketLineCap,
+            bucketLineCap = bucketLineCap.coerceIn(500, 8000),
         )
+        batchSplitCache[key] = result
+        return result
+    }
     fun batchTotalFiles(): Int =
         batchSongs().sumOf { batchSplit(it).fileCount }
     fun batchWarning(): String? {
@@ -1347,7 +1459,7 @@ internal fun Ui2WorkshopPanel(
     }
     // 已消费守卫同 savePick：面板重组不重复导入
     // 同一压缩包清掉扫描结果与改名（夜审P2）
-    var consumedArchivePick by rememberSaveable {
+    var consumedArchivePick by rememberSaveable(key = "ws_consumed_archive") {
         mutableStateOf(0L)
     }
     LaunchedEffect(archivePick) {
@@ -1379,9 +1491,9 @@ internal fun Ui2WorkshopPanel(
             statusError = false
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             archiveSaves = emptyList()
-            status = "导入压缩包失败：${e.message ?: "未知错误"}"
+            status = "导入压缩包失败：" + wsFailureText(e)
             statusError = true
         } finally {
             archiveBusy = false
@@ -1479,8 +1591,8 @@ internal fun Ui2WorkshopPanel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                status = "操作失败：${e.message ?: "未知错误"}"
+            } catch (e: Throwable) {
+                status = "操作失败：" + wsFailureText(e)
                 statusError = true
             } finally {
                 archiveBusy = false
@@ -1531,8 +1643,8 @@ internal fun Ui2WorkshopPanel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                status = "识别失败：${e.message ?: "未知错误"}"
+            } catch (e: Throwable) {
+                status = "识别失败：" + wsFailureText(e)
                 statusError = true
             } finally {
                 archiveBusy = false
@@ -1674,8 +1786,8 @@ internal fun Ui2WorkshopPanel(
                 handOffExport(out, out.name)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                status = "生成失败：${e.message ?: "未知错误"}"
+            } catch (e: Throwable) {
+                status = "生成失败：" + wsFailureText(e)
                 statusError = true
             } finally {
                 archiveBusy = false
@@ -1808,9 +1920,8 @@ internal fun Ui2WorkshopPanel(
                 handOffExport(outFile, outFile.name)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                status = "注入导出失败：" +
-                    (e.message ?: "未知错误")
+            } catch (e: Throwable) {
+                status = "注入导出失败：" + wsFailureText(e)
                 statusError = true
             } finally {
                 archiveBusy = false
@@ -1834,7 +1945,9 @@ internal fun Ui2WorkshopPanel(
         song.id == currentSong.id
     val mixerApplies = applyMixer && mixerAvailable
 
-    LaunchedEffect(song?.id) {
+    LaunchedEffect(song?.id, methodChosen) {
+        // 方式未选定前不解析：开局弹窗期间不叠解析拷贝
+        if (!methodChosen) return@LaunchedEffect
         // 代际令牌：本次选曲的解析只认这一代，旧代结果丢弃
         parseGeneration += 1
         val generation = parseGeneration
@@ -1864,9 +1977,23 @@ internal fun Ui2WorkshopPanel(
                 "${CoreMidi.MAX_INPUT_BYTES / 1024 / 1024}MB，未解析"
             return@LaunchedEffect
         }
+        // 解析前音符门：已知音符数超 30 万明示降级，
+        // 不读文件不解析（同编辑器口径）
+        if (target.noteCount >
+            ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT
+        ) {
+            parseError = "本曲 ${target.noteCount} 个音符，超过工坊上限 " +
+                "${ParsedMidi.LEGACY_DUAL_PARSE_NOTE_LIMIT} 个，" +
+                "工坊已降级不解析以避免解析/估算/预览" +
+                "多份拷贝占满内存；播放不受影响"
+            return@LaunchedEffect
+        }
         try {
             val result = withContext(Dispatchers.Default) {
-                parseWorkshopSong(file.readBytes(), file.name)
+                parseWorkshopSong(
+                    file.readBytes(), file.name,
+                    knownNoteCount = target.noteCount,
+                )
             }
             if (generation != parseGeneration) return@LaunchedEffect
             parsed = result.song
@@ -1877,9 +2004,11 @@ internal fun Ui2WorkshopPanel(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // OOM 是 Error 不是 Exception，只 catch
+            // Exception 会直接闪退
             if (generation != parseGeneration) return@LaunchedEffect
-            parseError = "解析失败：${e.message ?: "未知错误"}"
+            parseError = "解析失败：" + wsFailureText(e)
         }
     }
 
@@ -1901,7 +2030,7 @@ internal fun Ui2WorkshopPanel(
                 .trim().take(512).ifBlank { "音乐" },
             structureName = "mystructure:音乐",
             layout = layout,
-            side = sideValue,
+            side = sideValue.coerceIn(2, 2048),
             mutedChannels = (mutedVoices + mixerMuted)
                 .filter { it in 0..15 }.toSet(),
             transpose = if (mixerApplies) {
@@ -1921,7 +2050,7 @@ internal fun Ui2WorkshopPanel(
             layerEnabled = layerEnabled,
             layerSound = layerSound,
             saveEncryption = effectiveSaveEncryption,
-            bucketLineCap = bucketLineCap,
+            bucketLineCap = bucketLineCap.coerceIn(500, 8000),
             towerOriginCustom = towerOriginCustom,
             towerX = towerXText.toIntOrNull()
                 ?.coerceIn(-30_000_000, 30_000_000) ?: 0,
@@ -1930,11 +2059,13 @@ internal fun Ui2WorkshopPanel(
             towerZ = towerZText.toIntOrNull()
                 ?.coerceIn(-30_000_000, 30_000_000) ?: 4,
             syntax = previewSyntax,
-            inventoryPreset = InventoryPreset(
+            // 恢复态 presetBlockId 绕过 init 白名单，
+            // 组合期 optionsFor 必须回退不撞 require
+            inventoryPreset = InventoryPreset.sanitized(
                 enabled = presetEnabled,
                 blockId = presetBlockId,
-                slot = presetSlot.coerceIn(0, 35),
-                count = presetCount.coerceIn(1, 64),
+                slot = presetSlot,
+                count = presetCount,
             ),
         )
     }
@@ -2049,8 +2180,13 @@ internal fun Ui2WorkshopPanel(
         if (applyMixer) soloChannels else emptySet(),
         if (applyMixer) channelUserVolumes else emptyMap(),
         if (applyMixer) transpose else 0, song?.id,
-        currentSong?.id, songExportTitle(),
+        currentSong?.id, songExportTitle(), methodChosen,
     ) {
+        // 方式未选定前不估算
+        if (!methodChosen) {
+            estimating = false
+            return@LaunchedEffect
+        }
         estimateGeneration += 1
         val generation = estimateGeneration
         val current = parsed
@@ -2081,13 +2217,13 @@ internal fun Ui2WorkshopPanel(
             estimating = false
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             if (generation != estimateGeneration) return@LaunchedEffect
             estimate = null
             estimating = false
             samples = emptyList()
             density = emptyList()
-            status = "估算失败：${e.message ?: "未知错误"}"
+            status = "估算失败：" + wsFailureText(e)
             statusError = true
         }
     }
@@ -2189,6 +2325,7 @@ internal fun Ui2WorkshopPanel(
                         progress = index.toFloat() / items.size
                         val parsedSong = parseWorkshopSong(
                             file.readBytes(), file.name,
+                            knownNoteCount = item.noteCount,
                         ).song
                         val opts = optionsFor(16).copy(
                             title = titles[index],
@@ -2333,10 +2470,10 @@ internal fun Ui2WorkshopPanel(
             } catch (e: CancellationException) {
                 pendingFile?.delete()
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 pendingFile?.delete()
                 status = "批量函数注入失败：" +
-                    (e.message ?: "未知错误") +
+                    wsFailureText(e) +
                     "（整批未发布，原存档不动）"
                 statusError = true
             } finally {
@@ -2435,6 +2572,7 @@ internal fun Ui2WorkshopPanel(
                         val parsedSong =
                             parseWorkshopSong(
                                 file.readBytes(), file.name,
+                                knownNoteCount = item.noteCount,
                             ).song
                         val opts = optionsFor(16).copy(
                             title = titles[index],
@@ -2620,10 +2758,10 @@ internal fun Ui2WorkshopPanel(
                 pendingFile?.delete()
                 status = "导出已取消"
                 statusError = false
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 pendingFile?.delete()
                 status = "批量结构导出失败：" +
-                    (e.message ?: "未知错误") +
+                    wsFailureText(e) +
                     "（整批未发布）"
                 statusError = true
             } finally {
@@ -3370,9 +3508,9 @@ internal fun Ui2WorkshopPanel(
                 pendingFile?.delete()
                 status = "导出已取消"
                 statusError = false
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 pendingFile?.delete()
-                status = "导出失败：${e.message ?: "未知错误"}"
+                status = "导出失败：" + wsFailureText(e)
                 statusError = true
             } finally {
                 exporting = false
@@ -3382,7 +3520,9 @@ internal fun Ui2WorkshopPanel(
         return true
     }
 
-    var consumedSavePick by rememberSaveable { mutableStateOf(0L) }
+    var consumedSavePick by rememberSaveable(key = "ws_consumed_save") {
+        mutableStateOf(0L)
+    }
     LaunchedEffect(savePick?.second) {
         val pick = savePick ?: return@LaunchedEffect
         if (pick.second == consumedSavePick) return@LaunchedEffect
@@ -3441,7 +3581,10 @@ internal fun Ui2WorkshopPanel(
     val previewSyntaxForKind = effectiveSyntax(
         Ui2ExportKind.INJECT_FUNCTION,
     )
-    val previewKey = when (sourceKind) {
+    // 方式未选定前不算指令预览
+    val previewKey = if (!methodChosen) {
+        null
+    } else when (sourceKind) {
         Ui2SourceKind.SONG -> if (parsed == null) {
             null
         } else {
@@ -3467,6 +3610,9 @@ internal fun Ui2WorkshopPanel(
         }
     }
     var previewBaseState by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    var previewErrorState by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
     val previewBase = previewBaseState?.takeIf {
@@ -3526,10 +3672,14 @@ internal fun Ui2WorkshopPanel(
                 }
             }
             previewBaseState = key to (base ?: "")
+            previewErrorState = null
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            // 预览算不出不拦生成，回执以实际生成为准
+        } catch (e: Throwable) {
+            // 预览算不出不拦生成，回执以实际生成为准；
+            // OOM 明示降级，不误报没有可生成音符
+            previewBaseState = key to ""
+            previewErrorState = key to wsFailureText(e)
         }
     }
 
@@ -3538,7 +3688,10 @@ internal fun Ui2WorkshopPanel(
     if (showMethodPicker && tab == 0) {
         MochiDialog(
             visible = true,
-            onDismissRequest = { showMethodPicker = false },
+            onDismissRequest = {
+                showMethodPicker = false
+                methodChosen = true
+            },
             title = "选择什么方式？",
             message = "选后流水线只显示该方式的卡片，" +
                 "其它方式不出现。",
@@ -3562,6 +3715,7 @@ internal fun Ui2WorkshopPanel(
                 for (item in Ui2PipelineMethod.entries) {
                     val sel = item == method
                     MochiSurface(
+                        // 黑底选中靠勾+加粗与未选拉开差
                         modifier = Modifier.fillMaxWidth(),
                         shape = Ui2InnerShape,
                         color = if (sel) {
@@ -4205,12 +4359,36 @@ internal fun Ui2WorkshopPanel(
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp),
                         ) {
+                            // key 带下标：曲库出现重复 id
+                            // 时纯 id key 会让 LazyGrid
+                            // 抛重复 key 闪退
                             gridItems(
-                                filteredSongs, key = { it.id },
-                            ) { item ->
+                                filteredSongs.size,
+                                key = { index ->
+                                    filteredSongs[index].id +
+                                        "#" + index
+                                },
+                            ) { index ->
+                                val item = filteredSongs[index]
                                         val sel = item.id == song.id
                                         MochiSurface(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(
+                                                    if (sel) {
+                                                        1.5.dp
+                                                    } else {
+                                                        0.dp
+                                                    },
+                                                    if (sel) {
+                                                        DuetTokens
+                                                            .OrangeIndicator
+                                                    } else {
+                                                        Color
+                                                            .Transparent
+                                                    },
+                                                    Ui2InnerShape,
+                                                ),
                                             enabled = !exporting,
                                             shape = Ui2InnerShape,
                                             color = if (sel) {
@@ -4618,7 +4796,43 @@ internal fun Ui2WorkshopPanel(
                     }
                 }
                 index == 4 -> {
-                    MochiSurface(
+                    // 模拟构建门：估算未完/超限时不构建
+                    // 模拟器，避免解析+估算+双模拟器多份
+                    // 拷贝同帧叠加 OOM；降级明示不闪退。
+                    // 模拟器内部构建在 McSimulator*（非本
+                    // 文件所有权），这里只决定是否挂载。
+                    val simDegrade = when {
+                        parsed == null ->
+                            "先在 01 选曲并等解析完成，" +
+                                "再看模拟器预览"
+                        (parsed?.notes?.size ?: 0) >
+                            ParsedMidi
+                                .LEGACY_DUAL_PARSE_NOTE_LIMIT ->
+                            "本曲音符超过工坊上限，模拟器" +
+                                "已降级关闭以避免占满内存；" +
+                                "播放不受影响"
+                        estimating ->
+                            "估算完成后再构建模拟器，避免" +
+                                "与估算同时占内存"
+                        estimate == null ->
+                            "估算未完成，模拟器已降级不" +
+                                "构建；改设置或换曲后自动重试"
+                        estimate?.overLimit == true ->
+                            "当前设置超限（" +
+                                (estimate?.overLimitReason
+                                    ?: "块数或体积超限") +
+                                "），模拟器已降级不构建；" +
+                                "关叠加、静音声部或换布局" +
+                                "后自动恢复"
+                        else -> null
+                    }
+                    if (simDegrade != null) {
+                        Text(
+                            simDegrade,
+                            color = WsOrangeText,
+                            fontSize = if (wide) 14.sp else 13.sp,
+                        )
+                    } else MochiSurface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = Ui2InnerShape,
                         color = Ui2.CardFill,
@@ -4738,7 +4952,7 @@ internal fun Ui2WorkshopPanel(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            MochiSlider(
+                            Ui2Slider(
                                 value = bucketLineCap.toFloat(),
                                 onValueChange = {
                                     setBucketLineCap(
@@ -5193,7 +5407,12 @@ internal fun Ui2WorkshopPanel(
                     selectedArchiveScan?.title
                         ?: "选存档识别后可预览"
                 }
-                val previewRange = if (
+                // 音域只随解析/移调变：播放重组不全曲扫描
+                val previewRange = remember(
+                    parsed, sourceKind, mixerApplies,
+                    transpose, selectedArchiveScan,
+                ) {
+                if (
                     sourceKind == Ui2SourceKind.SONG
                 ) {
                     val midis = parsed?.notes
@@ -5215,6 +5434,7 @@ internal fun Ui2WorkshopPanel(
                 } else {
                     "来源：存档已有音乐 · " +
                         "${selectedArchiveScan?.playsoundCount ?: 0} 音"
+                }
                 }
                 MochiSurface(
                     modifier = Modifier.fillMaxWidth(),
@@ -5287,7 +5507,10 @@ internal fun Ui2WorkshopPanel(
                                             }
                                         }
                                         else -> {
-                                            val notes = if (
+                                            // 预览构建 OOM 降级
+                                            // 明示，不闪退
+                                            val notes = try {
+                                                if (
                                                 sourceKind ==
                                                     Ui2SourceKind.SONG
                                             ) {
@@ -5364,6 +5587,13 @@ internal fun Ui2WorkshopPanel(
                                                                 isDrums = false,
                                                             )
                                                     }.orEmpty()
+                                                }
+                                            } catch (e: Throwable) {
+                                                status =
+                                                    "实时预览失败：" +
+                                                        wsFailureText(e)
+                                                statusError = true
+                                                emptyList()
                                             }
                                             if (notes.isEmpty()) {
                                                 status = "还没有可预览的音，先选歌或识别存档"
@@ -5403,7 +5633,7 @@ internal fun Ui2WorkshopPanel(
                                     overflow =
                                         TextOverflow.Ellipsis,
                                 )
-                                MochiSlider(
+                                Ui2Slider(
                                     value = previewScrub
                                         ?: previewProgress
                                             .coerceIn(0f, 1f),
@@ -5839,12 +6069,16 @@ internal fun Ui2WorkshopPanel(
                             ?.durationTicks
                             ?: ((song?.duration ?: 0.0)
                                 * 20).toInt()
-                        val split = McPlaysoundScan
-                            .splitEstimate(
+                        val split = remember(
+                            splitNotes, splitTicks,
+                            bucketLineCap,
+                        ) {
+                            McPlaysoundScan.splitEstimate(
                                 splitNotes, splitTicks,
                                 bucketLineCap =
                                     bucketLineCap,
                             )
+                        }
                         Column(
                             Modifier.fillMaxWidth()
                                 .background(
@@ -5895,7 +6129,7 @@ internal fun Ui2WorkshopPanel(
                                     fontWeight =
                                         FontWeight.SemiBold,
                                 )
-                                MochiSlider(
+                                Ui2Slider(
                                     value = bucketLineCap
                                         .toFloat(),
                                     onValueChange = {
@@ -5958,7 +6192,14 @@ internal fun Ui2WorkshopPanel(
                         )
                     } else if (previewBase == null) {
                         Text(
-                            if (previewEmpty) {
+                            if (previewErrorState?.first ==
+                                previewKey &&
+                                previewErrorState != null
+                            ) {
+                                "指令预览已降级：" +
+                                    previewErrorState!!.second +
+                                    "；生成时以回执为准"
+                            } else if (previewEmpty) {
                                 "当前设置没有可生成的音符，" +
                                     "检查声部是否全关了"
                             } else {
@@ -7254,19 +7495,37 @@ private fun ui2WsMix(a: Color, b: Color, t: Float): Color = Color(
     alpha = 1f,
 )
 
+/** 方块语义色双态：深色保持亮色，浅色压深保
+ * 图形对比（屏障/光源旧浅色压浅卡几乎看不见）。 */
 private fun ui2WsBlockBase(blockId: String): Color =
-    when (blockId.substringAfter(':')) {
-        "structure_block" -> Color(0xFF9B8EC4)
-        "command_block" -> Color(0xFFD9822B)
-        "chain_command_block" -> Color(0xFF3FA08A)
-        "repeating_command_block" -> Color(0xFF6C5BB5)
-        "barrier" -> Color(0xFFD8DEE6)
-        "light_block" -> Color(0xFFF2C94C)
-        "structure_void" -> Color(0xFFE5989B)
-        "deny" -> Color(0xFFC0392B)
-        "allow" -> Color(0xFF4C9A5B)
-        "border_block" -> WsWarn
-        else -> Color(0xFF8A94A6)
+    if (Win.isDark) {
+        when (blockId.substringAfter(':')) {
+            "structure_block" -> Color(0xFF9B8EC4)
+            "command_block" -> Color(0xFFD9822B)
+            "chain_command_block" -> Color(0xFF3FA08A)
+            "repeating_command_block" -> Color(0xFF6C5BB5)
+            "barrier" -> Color(0xFFD8DEE6)
+            "light_block" -> Color(0xFFF2C94C)
+            "structure_void" -> Color(0xFFE5989B)
+            "deny" -> Color(0xFFC0392B)
+            "allow" -> Color(0xFF4C9A5B)
+            "border_block" -> WsWarn
+            else -> Color(0xFF8A94A6)
+        }
+    } else {
+        when (blockId.substringAfter(':')) {
+            "structure_block" -> Color(0xFF6B5CA5)
+            "command_block" -> Color(0xFFB85E14)
+            "chain_command_block" -> Color(0xFF247A66)
+            "repeating_command_block" -> Color(0xFF5546A0)
+            "barrier" -> Color(0xFF7E8CA3)
+            "light_block" -> Color(0xFFB8890F)
+            "structure_void" -> Color(0xFFC45B62)
+            "deny" -> Color(0xFFA93226)
+            "allow" -> Color(0xFF357A45)
+            "border_block" -> WsWarn
+            else -> Color(0xFF5F6B7A)
+        }
     }
 
 /** 等距方块小图：三面明暗 + 确定性像素纹理 + 面徽记。 */

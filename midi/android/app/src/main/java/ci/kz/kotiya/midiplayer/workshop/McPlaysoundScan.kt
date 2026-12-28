@@ -2400,69 +2400,188 @@ object McPlaysoundScan {
         val warning: String?,
     )
 
-    /** 文件数预估：与实际分桶同模拟（活动栏+
-     * 同 tick 整组不切），预估=实际。 */
+    /**
+     * 文件数预估：与实际分桶同模拟（活动栏+同 tick 整组
+     * 不切），预估=实际。
+     *
+     * 算术化（闪退修复）：旧版按 durationTicks 逐 tick 建
+     * sortedMap，批量残留/异常时长（duration 极大）时在
+     * 组合期 summaryFor 同步逐 tick 估算直接卡死/OOM。
+     * 现流式贪心打包：均匀分布段是周期 20 的模式
+     * （每 20 tick 一行活动栏），base=0 / base>=cap 走
+     * 公式，长段走状态循环快进，复杂度与时长无关；
+     * 结果与逐 tick 模拟逐项一致（自检含 20 亿 tick
+     * 极端时长与普通曲目对照值）。
+     */
     fun splitEstimate(
         noteCount: Int,
         durationTicks: Int,
         tickCounts: List<Int> = emptyList(),
         bucketLineCap: Int,
     ): SplitEstimate {
-        val cap = bucketLineCap.coerceIn(500, 8000)
-        val duration = durationTicks.coerceAtLeast(0)
-        val perTick = sortedMapOf<Int, Int>()
-        if (tickCounts.isEmpty()) {
-            val span = maxOf(duration + 1, 1)
-            val base = noteCount / span
-            var rest = noteCount % span
-            for (tick in 0..duration) {
-                var count = base
-                if (rest > 0) { count++; rest-- }
-                if (count > 0) perTick[tick] = count
-            }
-        } else {
-            tickCounts.forEachIndexed { tick, count ->
-                if (count > 0) perTick[tick] = count
-            }
-        }
-        var barTick = 0
-        while (barTick <= duration) {
-            perTick[barTick] = (perTick[barTick] ?: 0) + 1
-            barTick += 20
-        }
-        if (duration % 20 != 0) {
-            perTick[duration] = (perTick[duration] ?: 0) + 1
-        }
-        // 结束活动栏+关开关两行（安卓实际多一行）
-        perTick[duration + 1] =
-            (perTick[duration + 1] ?: 0) + 2
-        var buckets = 0
-        var lines = 0
-        var maxLines = 0
-        var total = 0
-        for ((_, group) in perTick) {
+        val cap = bucketLineCap.coerceIn(500, 8000).toLong()
+        val duration = durationTicks.coerceAtLeast(0).toLong()
+        val notes = noteCount.coerceAtLeast(0).toLong()
+        var buckets = 0L
+        var lines = 0L
+        var maxLines = 0L
+        var total = 0L
+        fun process(group: Long) {
+            if (group <= 0L) return
             total += group
-            if (lines > 0 && lines + group > cap) {
+            if (lines > 0L && lines + group > cap) {
                 buckets++
-                maxLines = maxOf(maxLines, lines)
-                lines = 0
+                if (lines > maxLines) maxLines = lines
+                lines = 0L
             }
             lines += group
             if (lines >= cap) {
                 buckets++
-                maxLines = maxOf(maxLines, lines)
-                lines = 0
+                if (lines > maxLines) maxLines = lines
+                lines = 0L
             }
         }
-        if (lines > 0 || buckets == 0) {
+        fun barOnes(start: Long, count: Long): Long {
+            if (count <= 0L) return 0L
+            val first = start + (20L - start % 20L) % 20L
+            if (first >= start + count) return 0L
+            return 1L + (start + count - 1L - first) / 20L
+        }
+        // 周期段：tick t 的组 = base + (t%20==0 时活动栏 1)
+        fun processPeriodic(start: Long, count: Long, base: Long) {
+            if (count <= 0L) return
+            if (base == 0L) {
+                // 只有活动栏单行：公式打包
+                val ones = barOnes(start, count)
+                total += ones
+                val combined = lines + ones
+                if (combined >= cap && cap > maxLines) {
+                    maxLines = cap
+                }
+                buckets += combined / cap
+                lines = combined % cap
+                return
+            }
+            if (base >= cap) {
+                // 每组自成一桶（首组先关掉残留行）
+                total += count * base + barOnes(start, count)
+                if (lines > 0L) {
+                    buckets++
+                    if (lines > maxLines) maxLines = lines
+                }
+                buckets += count
+                val biggest = base +
+                    if (barOnes(start, count) > 0L) 1L else 0L
+                if (biggest > maxLines) maxLines = biggest
+                lines = 0L
+                return
+            }
+            // 一般段：短段直走，长段状态（相位,残留行）
+            // 循环快进，步数与时长无关
+            val seen = if (count > 200_000L) {
+                HashMap<Long, LongArray>()
+            } else {
+                null
+            }
+            var done = 0L
+            while (done < count) {
+                val remaining = count - done
+                if (seen != null && remaining > 40L) {
+                    val key = (start + done) % 20L *
+                        (cap + 1L) + lines
+                    val prev = seen[key]
+                    if (prev != null) {
+                        val cycle = done - prev[0]
+                        if (cycle > 0L) {
+                            val cycles = remaining / cycle
+                            if (cycles > 0L) {
+                                buckets +=
+                                    (buckets - prev[1]) * cycles
+                                total +=
+                                    (total - prev[2]) * cycles
+                                done += cycle * cycles
+                                seen.clear()
+                                continue
+                            }
+                        }
+                    } else {
+                        seen[key] =
+                            longArrayOf(done, buckets, total)
+                    }
+                }
+                val tick = start + done
+                process(base + if (tick % 20L == 0L) 1L else 0L)
+                done++
+            }
+        }
+        // 末 tick（t=duration）：活动栏在 %20==0 时本有
+        // 一行，否则补一行，两者都恰好 +1
+        fun processFinalTick(notePart: Long) {
+            process(notePart + 1L)
+        }
+        if (tickCounts.isEmpty()) {
+            val span = duration + 1L
+            val base = notes / span
+            val rest = notes % span
+            // [0,duration) 两段：前 rest 个 tick 多 1 音
+            processPeriodic(0L, minOf(rest, duration), base + 1L)
+            if (duration > rest) {
+                processPeriodic(rest, duration - rest, base)
+            }
+            processFinalTick(
+                base + if (duration < rest) 1L else 0L,
+            )
+            // 结束活动栏+关开关两行（安卓实际多一行）
+            process(2L)
+        } else {
+            val size = tickCounts.size.toLong()
+            var tick = 0L
+            val upto = minOf(size, duration)
+            while (tick < upto) {
+                process(
+                    tickCounts[tick.toInt()]
+                        .coerceAtLeast(0).toLong() +
+                        if (tick % 20L == 0L) 1L else 0L,
+                )
+                tick++
+            }
+            if (duration > size) {
+                processPeriodic(size, duration - size, 0L)
+            }
+            processFinalTick(
+                if (duration < size) {
+                    tickCounts[duration.toInt()]
+                        .coerceAtLeast(0).toLong()
+                } else {
+                    0L
+                },
+            )
+            process(
+                2L + if (duration + 1L < size) {
+                    tickCounts[(duration + 1L).toInt()]
+                        .coerceAtLeast(0).toLong()
+                } else {
+                    0L
+                },
+            )
+            var restTick = duration + 2L
+            while (restTick < size) {
+                process(
+                    tickCounts[restTick.toInt()]
+                        .coerceAtLeast(0).toLong(),
+                )
+                restTick++
+            }
+        }
+        if (lines > 0L || buckets == 0L) {
             buckets++
-            maxLines = maxOf(maxLines, lines)
+            if (lines > maxLines) maxLines = lines
         }
         val warning = when {
             cap > RECOMMENDED_BUCKET_LINE_CAP ->
                 "每桶 $cap 行偏大：文件更少，但每 tick " +
                     "求值更重，网易可能卡；推荐 4000。"
-            cap < 2000 ->
+            cap < 2000L ->
                 "每桶 $cap 行偏小：文件变多，第一次" +
                     "进游戏加载更慢；推荐 4000。"
             maxLines > cap ->
@@ -2470,8 +2589,14 @@ object McPlaysoundScan {
                     "已按整 tick 入桶不丢音。"
             else -> null
         }
+        fun clampInt(value: Long): Int =
+            value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         return SplitEstimate(
-            buckets, buckets + 6, total, maxLines, warning,
+            clampInt(buckets),
+            clampInt(buckets + 6L),
+            clampInt(total),
+            clampInt(maxLines),
+            warning,
         )
     }
 
@@ -4376,6 +4501,34 @@ object McPlaysoundScanSelfCheck {
                 ),
             ) { "函数族判定不对" }
             passed.add("解析脆弱面/时长/门控/函数族")
+
+            // splitEstimate 算术化：普通值与逐 tick 模拟
+            // 对照一致，20 亿 tick 异常时长不逐 tick 建表
+            val splitNormal = McPlaysoundScan.splitEstimate(
+                47567, 4920, bucketLineCap = 4000,
+            )
+            expect(
+                splitNormal.bucketCount == 12 &&
+                    splitNormal.fileCount == 18 &&
+                    splitNormal.totalLines == 47816 &&
+                    splitNormal.maxBucketLines == 4000,
+            ) { "splitEstimate 普通值不对：$splitNormal" }
+            val splitHuge = McPlaysoundScan.splitEstimate(
+                47567, 2_000_000_000, bucketLineCap = 4000,
+            )
+            expect(
+                splitHuge.bucketCount == 25012 &&
+                    splitHuge.totalLines == 100047570 &&
+                    splitHuge.maxBucketLines == 4000,
+            ) { "splitEstimate 极端时长不对：$splitHuge" }
+            val splitDense = McPlaysoundScan.splitEstimate(
+                1_000_000, 100, bucketLineCap = 500,
+            )
+            expect(
+                splitDense.bucketCount == 102 &&
+                    splitDense.maxBucketLines == 9902,
+            ) { "splitEstimate 密集值不对：$splitDense" }
+            passed.add("splitEstimate算术化")
 
             return "McPlaysoundScanSelfCheck 通过：" +
                 passed.joinToString("、")

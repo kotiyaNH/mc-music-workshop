@@ -581,6 +581,8 @@ struct UI2RootView: View {
 
     @ObservedObject private var desktop = DesktopStore.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion)
+    private var reduceMotion
     // 平板多窗口状态（手机不启用）：开窗顺序即 z 序
     @State private var openWindows: [UI2Tab] = [.explore, .workshop]
     @State private var minimizedWindows: Set<UI2Tab> = []
@@ -687,6 +689,13 @@ struct UI2RootView: View {
         .onChange(of: DesktopStore.shared.config.hiddenKinds) {
             _, _ in
             ensureVisibleTab()
+            // 聚焦窗被模块隐藏：焦点回退可见窗，
+            // 不留在已消失的窗上（任务栏误标）。
+            if !visibleTabs.contains(focusedWindow),
+               let next = focusFallback(
+                   excluding: focusedWindow) {
+                focusedWindow = next
+            }
         }
         .onAppear { ensureVisibleTab() }
     }
@@ -694,16 +703,125 @@ struct UI2RootView: View {
 
     // MARK: 平板多窗口（无导航栏）
 
+    /// 窗口状态（任务栏/全部 Menu 共用一口径）：
+    /// 判定序关闭>最小化>全屏>聚焦>已打开——
+    /// 无可见窗时 focusedWindow 可为旧值，
+    /// 不得把最小化/已关闭窗误标聚焦黑底。
+    private enum TabletWindowState {
+        case focused, open, minimized, maximized, closed
+        var suffix: String {
+            switch self {
+            case .focused: return "当前窗口"
+            case .open: return "已打开"
+            case .minimized: return "已最小化"
+            case .maximized: return "全屏"
+            case .closed: return "未打开"
+            }
+        }
+    }
+
+    private func windowState(
+        _ item: UI2Tab) -> TabletWindowState {
+        if !openWindows.contains(item) { return .closed }
+        if minimizedWindows.contains(item) {
+            return .minimized
+        }
+        if maximizedWindows.contains(item) {
+            return .maximized
+        }
+        return item == focusedWindow ? .focused : .open
+    }
+
+    /// 焦点回退只落可见窗（已打开、未最小化、
+    /// 未被模块隐藏），按 z 序取最上层；
+    /// 无可见窗返回 nil，调用方不硬指最小化窗。
+    private func focusFallback(
+        excluding item: UI2Tab) -> UI2Tab? {
+        openWindows.reversed().first {
+            $0 != item
+                && !minimizedWindows.contains($0)
+                && visibleTabs.contains($0)
+        }
+    }
+
+    private var windowAnimation: Animation? {
+        UI2Motion.resolve(reduceMotion: reduceMotion,
+                          UI2Motion.pageCurve)
+    }
+
     private func openWindow(_ item: UI2Tab) {
-        if !openWindows.contains(item) {
-            openWindows.append(item)
-        } else {
+        withAnimation(windowAnimation) {
             openWindows.removeAll { $0 == item }
             openWindows.append(item)
+            minimizedWindows.remove(item)
+            focusedWindow = item
+            tab = item
         }
-        minimizedWindows.remove(item)
-        focusedWindow = item
-        tab = item
+    }
+
+    /// 最小化：动画过渡（窗向底部任务栏收，
+    /// 见 tabletWindow transition），焦点转移
+    /// 到下一可见窗并同步 tab，不瞬间消失、
+    /// 不把焦点留在看不见的窗上。
+    private func minimizeWindow(_ item: UI2Tab) {
+        withAnimation(windowAnimation) {
+            minimizedWindows.insert(item)
+            if focusedWindow == item,
+               let next = focusFallback(excluding: item) {
+                focusedWindow = next
+                tab = next
+            }
+        }
+    }
+
+    /// 关闭：清 maximized/minimized（重开回
+    /// 普通窗，不回全屏/最小化），焦点只回退
+    /// 可见窗；拖动锚一并清防重开串位。
+    private func closeWindow(_ item: UI2Tab) {
+        withAnimation(windowAnimation) {
+            openWindows.removeAll { $0 == item }
+            maximizedWindows.remove(item)
+            minimizedWindows.remove(item)
+            dragBases[item] = nil
+            if focusedWindow == item,
+               let next = focusFallback(excluding: item) {
+                focusedWindow = next
+                tab = next
+            }
+        }
+    }
+
+    /// 最大化/还原大小：关/最小化态先打开还原
+    /// 再切全屏，焦点恒落本窗。
+    private func toggleMaximizeWindow(_ item: UI2Tab) {
+        withAnimation(windowAnimation) {
+            if !openWindows.contains(item) {
+                openWindows.append(item)
+            } else {
+                openWindows.removeAll { $0 == item }
+                openWindows.append(item)
+            }
+            minimizedWindows.remove(item)
+            if maximizedWindows.contains(item) {
+                maximizedWindows.remove(item)
+            } else {
+                maximizedWindows.insert(item)
+            }
+            focusedWindow = item
+            tab = item
+        }
+    }
+
+    /// 任务栏点按：已聚焦可见窗再点=最小化
+    /// （任务栏惯例），其余一律恢复/打开并聚焦。
+    private func taskbarTap(_ item: UI2Tab) {
+        if windowState(item) == .focused
+            || (windowState(item) == .maximized
+                && focusedWindow == item) {
+            minimizeWindow(item)
+        } else {
+            openWindow(item)
+        }
     }
 
     private func windowSize(
@@ -751,43 +869,26 @@ struct UI2RootView: View {
                    visibleTabs.contains(item) {
                     tabletWindow(item, in: size)
                         .zIndex(item == focusedWindow ? 10 : 1)
+                        // 最小化/关闭/恢复过渡：向底部
+                        // 任务栏方向收放+淡出，不瞬间
+                        // 消失（减动效时 withAnimation
+                        // 传 nil 自动瞬时）。
+                        .transition(.scale(
+                            scale: 0.92, anchor: .bottom)
+                            .combined(with: .opacity))
                 }
             }
-            // 无导航栏：左下单颗液态玻璃「全部」钮 +
-            // 右下封面钮，导入与全部页面入口不丢
+            // 平板底部图标条（27.8.30）：左「全部」
+            // Menu、中央四 tab 任务栏常驻、右封面
+            // 钮。最小化窗在任务栏有入口可恢复，
+            // 不再只剩左下 Menu 且无状态标识。
             VStack {
                 Spacer()
-                HStack(alignment: .bottom) {
-                    Menu {
-                        ForEach(visibleTabs) { item in
-                            Button {
-                                openWindow(item)
-                            } label: {
-                                Label(item.accessibilityTitle,
-                                      systemImage: item.icon)
-                            }
-                        }
-                        Divider()
-                        Button("导入 MIDI") { onImportMidi() }
-                        Button("导入 .sf2 音色") {
-                            onImportSoundFont()
-                        }
-                        Button("导入同步包") { onImportSync() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.grid.2x2")
-                            Text("全部")
-                                .font(.system(
-                                    size: 14, weight: .semibold))
-                        }
-                        .foregroundStyle(DesignTokens.ink)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .glassEffect(.regular, in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .accessibilityLabel("全部窗口与导入")
-                    Spacer()
+                HStack(alignment: .bottom, spacing: 12) {
+                    allWindowsMenu
+                    Spacer(minLength: 0)
+                    tabletTaskbar
+                    Spacer(minLength: 0)
                     if !desktop.isHidden(.transport) {
                         UI2DockCoverButton(size: 56) {
                             showStudio = true
@@ -803,6 +904,210 @@ struct UI2RootView: View {
                alignment: .topLeading)
     }
 
+    /// 全部 Menu：按已打开/已最小化/未打开分区，
+    /// 区头带计数、每项带状态后缀；导入保留。
+    private var allWindowsMenu: some View {
+        let opened = visibleTabs.filter {
+            let state = windowState($0)
+            return state == .focused || state == .open
+                || state == .maximized
+        }
+        let minimized = visibleTabs.filter {
+            windowState($0) == .minimized
+        }
+        let closed = visibleTabs.filter {
+            windowState($0) == .closed
+        }
+        return Menu {
+            menuSection("已打开", items: opened)
+            menuSection("已最小化", items: minimized)
+            menuSection("未打开", items: closed)
+            Divider()
+            Button("导入 MIDI") { onImportMidi() }
+            Button("导入 .sf2 音色") {
+                onImportSoundFont()
+            }
+            Button("导入同步包") { onImportSync() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.grid.2x2")
+                Text("全部")
+                    .font(.system(
+                        size: 14, weight: .semibold))
+                if !minimized.isEmpty {
+                    // 最小化计数徽（数字胶囊非圆点）：
+                    // 有窗藏起来时入口自己报数。
+                    Text("\(minimized.count)")
+                        .font(.system(
+                            size: 12, weight: .bold))
+                        .foregroundStyle(
+                            DesignTokens.barSelectedInk)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(Capsule().fill(
+                            DesignTokens
+                                .duetOrangeIndicator))
+                }
+            }
+            .foregroundStyle(DesignTokens.ink)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .glassEffect(.regular, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel(minimized.isEmpty
+            ? "全部窗口与导入"
+            : "全部窗口与导入，\(minimized.count) 个窗口已最小化")
+    }
+
+    @ViewBuilder
+    private func menuSection(
+        _ title: String, items: [UI2Tab]
+    ) -> some View {
+        if !items.isEmpty {
+            Section("\(title) · \(items.count)") {
+                ForEach(items) { item in
+                    Button {
+                        openWindow(item)
+                    } label: {
+                        Label(
+                            "\(item.accessibilityTitle) · "
+                                + windowState(item).suffix,
+                            systemImage: item.icon)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 中央任务栏：四 tab 常驻（模块被设置隐藏
+    /// 的不进栏，同全部 Menu 口径），状态不用
+    /// 圆点——聚焦黑底、最小化橙短条+变淡、
+    /// 全屏橙长条、已打开中长墨条、已关闭
+    /// 最淡无条。点按恢复/聚焦（已聚焦再点
+    /// 最小化），长按菜单还原/最小化/最大化/
+    /// 关闭。
+    private var tabletTaskbar: some View {
+        HStack(spacing: 4) {
+            ForEach(visibleTabs) { item in
+                taskbarButton(item)
+            }
+        }
+        .padding(6)
+        // 玻璃底衬走 GlassPlatter 背景层
+        // （allowsHitTesting 关），不把玻璃
+        // 宿主层罩在按钮之上吃触摸（老坑）。
+        .background { GlassPlatter(shape: Capsule()) }
+    }
+
+    private func taskbarButton(_ item: UI2Tab) -> some View {
+        let state = windowState(item)
+        let isFocused = state == .focused
+            || (state == .maximized
+                && focusedWindow == item)
+        return Button {
+            taskbarTap(item)
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 20,
+                                  weight: .semibold))
+                // 状态条（非圆点）：长短+颜色编码
+                Capsule()
+                    .fill(taskbarBarColor(state,
+                                          focused: isFocused))
+                    .frame(width: taskbarBarWidth(state),
+                           height: 3)
+            }
+            .foregroundStyle(isFocused
+                ? DesignTokens.barSelectedInk
+                : DesignTokens.ink)
+            .frame(width: 52, height: 44)
+            .background {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: 16,
+                                     style: .continuous)
+                        .fill(DesignTokens.barSelectedFill)
+                }
+            }
+            .opacity(taskbarOpacity(state))
+            .contentShape(RoundedRectangle(
+                cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .contextMenu {
+            Button {
+                openWindow(item)
+            } label: {
+                Label(state == .closed ? "打开" : "还原",
+                      systemImage: "macwindow")
+            }
+            .disabled(state == .focused)
+            Button {
+                minimizeWindow(item)
+            } label: {
+                Label("最小化", systemImage: "minus")
+            }
+            .disabled(state == .closed
+                      || state == .minimized)
+            Button {
+                toggleMaximizeWindow(item)
+            } label: {
+                Label(state == .maximized
+                      ? "还原大小" : "最大化",
+                      systemImage: state == .maximized
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+            }
+            Button(role: .destructive) {
+                closeWindow(item)
+            } label: {
+                Label("关闭", systemImage: "xmark")
+            }
+            .disabled(state == .closed)
+        }
+        .accessibilityLabel(
+            "\(item.accessibilityTitle)，\(state.suffix)")
+        .accessibilityHint("点按恢复或最小化，长按更多操作")
+        .accessibilityAddTraits(isFocused ? .isSelected : [])
+    }
+
+    private func taskbarBarWidth(
+        _ state: TabletWindowState) -> CGFloat {
+        switch state {
+        case .maximized: return 28
+        case .focused: return 20
+        case .open: return 16
+        case .minimized: return 12
+        case .closed: return 0
+        }
+    }
+
+    private func taskbarBarColor(
+        _ state: TabletWindowState,
+        focused: Bool) -> Color {
+        switch state {
+        case .maximized, .minimized:
+            return DesignTokens.duetOrangeIndicator
+        case .focused:
+            return DesignTokens.barSelectedInk
+        case .open:
+            return DesignTokens.inkSecondary
+        case .closed:
+            return .clear
+        }
+    }
+
+    private func taskbarOpacity(
+        _ state: TabletWindowState) -> Double {
+        switch state {
+        case .focused, .maximized: return 1
+        case .open: return 0.85
+        case .minimized: return 0.55
+        case .closed: return 0.35
+        }
+    }
+
     private func tabletWindow(
         _ item: UI2Tab, in size: CGSize
     ) -> some View {
@@ -814,22 +1119,13 @@ struct UI2RootView: View {
             // （旧宽 28+间距 8，横向命中差 16）
             HStack(spacing: 0) {
                 trafficButton(color: .red, label: "关闭窗口") {
-                    openWindows.removeAll { $0 == item }
-                    if focusedWindow == item {
-                        focusedWindow =
-                            openWindows.last ?? .explore
-                    }
+                    closeWindow(item)
                 }
                 trafficButton(color: .yellow, label: "最小化窗口") {
-                    minimizedWindows.insert(item)
+                    minimizeWindow(item)
                 }
                 trafficButton(color: .green, label: "最大化窗口") {
-                    if maximizedWindows.contains(item) {
-                        maximizedWindows.remove(item)
-                    } else {
-                        maximizedWindows.insert(item)
-                    }
-                    focusedWindow = item
+                    toggleMaximizeWindow(item)
                 }
                 Text(item.accessibilityTitle)
                     .scaledFont(size: 15, weight: .semibold, design: .serif, relativeTo: .body)

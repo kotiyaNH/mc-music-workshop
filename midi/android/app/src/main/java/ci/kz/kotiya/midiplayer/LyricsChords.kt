@@ -1053,7 +1053,11 @@ private fun ProgressionCard(
         val currentListIndex = segments.indexOfFirst { it.id == currentId }
         val listState = rememberLazyListState()
         LaunchedEffect(currentListIndex, follow) {
-            if (follow && currentListIndex >= 0) {
+            // 用户拖动中暂停跟随：不与手指抢滚动位置，
+            // 松手后下一段变化再恢复跟随
+            if (follow && currentListIndex >= 0 &&
+                !listState.isScrollInProgress
+            ) {
                 listState.animateScrollToItem(currentListIndex)
             }
         }
@@ -1109,7 +1113,7 @@ private fun ProgressionCard(
                         color = if (isCurrent) {
                             Win.OnAccent.copy(alpha = 0.92f)
                         } else {
-                            Win.TextDisabled
+                            Win.TextDim
                         },
                         fontSize = 10.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1170,7 +1174,11 @@ private fun LyricsCard(
         }
         val listState = rememberLazyListState()
         LaunchedEffect(currentLine, follow) {
-            if (follow && currentLine >= 0) {
+            // 歌词跟随拖动中暂停：用户翻看时不被播放
+            // 进度拽回当前行，松手后下一行再跟随
+            if (follow && currentLine >= 0 &&
+                !listState.isScrollInProgress
+            ) {
                 listState.animateScrollToItem(
                     currentLine,
                     scrollOffset = -160,
@@ -1237,14 +1245,15 @@ private fun LyricRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 当前行标识 2dp 竖条（不用圆点）
         Box(
-            Modifier.size(6.dp).clip(CircleShape)
+            Modifier.width(2.dp).height(20.dp)
                 .background(
                     if (isCurrent) {
-                        Win.Green
+                        Win.Accent
                     } else {
-                        Win.TextDisabled.copy(
-                            alpha = if (isPast) 0.5f else 0.25f,
+                        Win.TextDim.copy(
+                            alpha = if (isPast) 0.55f else 0.30f,
                         )
                     },
                 ),
@@ -1266,8 +1275,8 @@ private fun LyricRow(
                 MochiProgressBar(
                     progress = fraction,
                     color = Win.Accent,
-                    trackColor = Win.TextDisabled
-                        .copy(alpha = 0.25f),
+                    trackColor = Win.TextDim
+                        .copy(alpha = 0.45f),
                     height = 3.dp,
                 )
             }
@@ -1275,7 +1284,7 @@ private fun LyricRow(
         Spacer(Modifier.width(8.dp))
         Text(
             formatTime(line.start),
-            color = if (isCurrent) Win.TextDim else Win.TextDisabled,
+            color = Win.TextDim,
             fontSize = 11.sp, fontFamily = FontFamily.Monospace,
             maxLines = 1,
         )

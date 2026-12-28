@@ -120,8 +120,80 @@ class Win2Manager(context: Context) {
     var focused by mutableStateOf<Win2Kind?>(null)
         private set
 
+    /**
+     * 任务栏成员制（真任务栏）：固定四窗恒在 + 打开过的窗
+     * 加入后持久化；关窗/最小化不丢图标（已关闭最淡无条，
+     * 点按重开），非固定且已关闭的窗长按可移除。成员顺序
+     * 即加入顺序，重启按存档恢复，不随开/关重排跳位。
+     */
+    var taskbarMembers by mutableStateOf<List<Win2Kind>>(PinnedKinds)
+        private set
+
+    /** 最近最小化的窗：壳层据此弹「已最小化，点任务栏图标
+     *  还原」提示条（可点还原）；还原/关闭/超时即清。 */
+    var lastMinimized by mutableStateOf<Win2Kind?>(null)
+        private set
+
+    /** 任务栏图标中心（桌面 dp 坐标）：Dock 布局时上报，
+     *  Genie 最小化/还原动画飞向对应图标，不飞底部中央。 */
+    val taskbarIconCenters =
+        mutableStateMapOf<Win2Kind, Pair<Float, Float>>()
+
+    fun reportTaskbarIcon(kind: Win2Kind, centerXDp: Float, centerYDp: Float) {
+        val old = taskbarIconCenters[kind]
+        if (old == null ||
+            kotlin.math.abs(old.first - centerXDp) > 0.5f ||
+            kotlin.math.abs(old.second - centerYDp) > 0.5f
+        ) {
+            taskbarIconCenters[kind] = centerXDp to centerYDp
+        }
+    }
+
+    fun clearMinimizeHint() {
+        lastMinimized = null
+    }
+
+    /** 长按移除任务栏图标：只许非固定且已关闭（开着/最小化
+     *  的窗移除会丢还原入口，菜单侧也不列此项）。 */
+    fun removeFromTaskbar(kind: Win2Kind) {
+        if (kind in PinnedKinds || state(kind).open) return
+        if (kind !in taskbarMembers) return
+        taskbarMembers = taskbarMembers - kind
+        persistTaskbarMembers()
+    }
+
+    private fun ensureTaskbarMember(kind: Win2Kind) {
+        if (kind !in taskbarMembers) {
+            taskbarMembers = taskbarMembers + kind
+            persistTaskbarMembers()
+        }
+    }
+
+    private fun persistTaskbarMembers() {
+        runCatching {
+            prefs.edit().putString(
+                "taskbar_members_v1",
+                taskbarMembers.joinToString(",") { it.name },
+            ).apply()
+        }
+    }
+
+    private fun restoreTaskbarMembers() {
+        val saved = prefs.getString("taskbar_members_v1", null)
+            ?.split(",")
+            ?.mapNotNull { name ->
+                Win2Kind.entries.firstOrNull { it.name == name.trim() }
+            }
+            .orEmpty()
+        // 固定四窗恒在最前；存档成员与当前开着的窗并入
+        // （旧版无成员存档时，开着的窗即任务栏成员）。
+        val openKinds = Win2Kind.entries.filter { state(it).open }
+        taskbarMembers = (PinnedKinds + saved + openKinds).distinct()
+    }
+
     init {
         restore()
+        restoreTaskbarMembers()
         if (windows.values.none { it.open }) {
             open(Win2Kind.LIBRARY)
         }
@@ -231,6 +303,8 @@ class Win2Manager(context: Context) {
         )
 
     fun open(kind: Win2Kind) {
+        ensureTaskbarMember(kind)
+        if (lastMinimized == kind) lastMinimized = null
         val s = state(kind)
         // 旧布局/异朝向默认位可能小于最小尺寸或压进 Dock 区，开窗先归一
         windows[kind] = s.copy(
@@ -242,6 +316,8 @@ class Win2Manager(context: Context) {
     }
 
     fun close(kind: Win2Kind) {
+        // 关窗不丢任务栏图标（成员制）：只清最小化提示
+        if (lastMinimized == kind) lastMinimized = null
         val s = state(kind)
         windows[kind] = s.copy(open = false, minimized = false, maximized = false)
         if (focused == kind) {
@@ -260,8 +336,12 @@ class Win2Manager(context: Context) {
 
     fun minimize(kind: Win2Kind) {
         val s = state(kind)
-        if (!s.open) return
+        if (!s.open || s.minimized) return
+        ensureTaskbarMember(kind)
+        // maximized 原样保留：全屏最小化后点任务栏图标
+        // 经 dockTap->open 还原回全屏，不降成普通窗
         windows[kind] = s.copy(minimized = true)
+        lastMinimized = kind
         if (focused == kind) {
             focused = windows.entries
                 .filter { it.value.open && !it.value.minimized }
@@ -290,6 +370,7 @@ class Win2Manager(context: Context) {
         // focus，旧版 z 无限涨+全量 JSON 写盘，累计够多
         // 窗口盖过 Dock/开始菜单的固定 z
         if (focused == kind && !s.minimized) return
+        if (lastMinimized == kind) lastMinimized = null
         windows[kind] = s.copy(minimized = false, z = ++zTop)
         focused = kind
         persist()
@@ -297,6 +378,10 @@ class Win2Manager(context: Context) {
 
     fun toggleMaximize(kind: Win2Kind) {
         val s = state(kind)
+        // open 守卫：已关闭的窗不许被菜单/双击残留回调
+        // 设成 maximized+focused 的幽灵窗
+        if (!s.open) return
+        if (lastMinimized == kind) lastMinimized = null
         windows[kind] = s.copy(maximized = !s.maximized, minimized = false, z = ++zTop)
         focused = kind
         persist()
@@ -420,6 +505,12 @@ class Win2Manager(context: Context) {
     }
 
     companion object {
+        /** 任务栏固定四窗（恒在，不可移除）。 */
+        val PinnedKinds: List<Win2Kind> = listOf(
+            Win2Kind.LIBRARY, Win2Kind.WORKSHOP,
+            Win2Kind.SEARCH, Win2Kind.CONTROL,
+        )
+
         /** 窗口底边贴线（相对坐标）：Dock 顶边上方 4dp，可拖贴底栏、不进 Dock 后。 */
         fun bottomLimit(desktopHeightDp: Float): Float =
             if (desktopHeightDp > 0f) {

@@ -100,8 +100,6 @@ import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
-import ui.feice.mochi.basic.MochiSlider
-import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiTabRow
 import ui.feice.mochi.basic.MochiTextField
@@ -376,7 +374,9 @@ private fun FeatureEmptyState(
     loading: Boolean = false,
 ) {
     Column(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth()
+            .background(Ui2.CardFillSoft, Ui2.InnerRadius)
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         MochiEmptyState(
@@ -394,8 +394,8 @@ private fun FeatureEmptyState(
             MochiWavyProgressBar(
                 progress = null,
                 modifier = Modifier.fillMaxWidth(0.6f),
-                color = Win.AccentBright,
-                trackColor = Win.ButtonBg,
+                color = Win.Accent,
+                trackColor = Win.TextDim.copy(alpha = 0.45f),
             )
         }
     }
@@ -1102,7 +1102,7 @@ private fun RecommendTab(
                                 Spacer(Modifier.height(8.dp))
                                 Text(
                                     item.reason,
-                                    color = Win.AccentBright,
+                                    color = Win.Accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -1401,8 +1401,8 @@ private fun LinkImportTab(library: CoreLibrary) {
                         null
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    color = Win.AccentBright,
-                    trackColor = Win.ButtonBg,
+                    color = Win.Accent,
+                    trackColor = Win.TextDim.copy(alpha = 0.45f),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -2057,7 +2057,7 @@ private fun BatchTab(
                                 onCheckedChange = null,
                                 enabled = !exporting,
                                 colors = MochiCheckboxDefaults.colors(
-                                    checked = Win.AccentBright,
+                                    checked = Win.Accent,
                                     ring = Win.TextDim,
                                 ),
                             )
@@ -2576,9 +2576,9 @@ private fun ToolsTab(wide: Boolean) {
                     }
                 }
             }
-            // MochiSlider：相对拖动不跳指、预设 BPM detents
+            // Ui2Slider 绝对定位即时跟随、预设 BPM detents
             // 吸附轻震，整数语义与原 Slider 一致
-            MochiSlider(
+            Ui2Slider(
                 value = bpm.toFloat(),
                 onValueChange = { bpm = it.toInt().coerceIn(30, 240) },
                 modifier = Modifier.fillMaxWidth()
@@ -2587,10 +2587,8 @@ private fun ToolsTab(wide: Boolean) {
                     },
                 valueRange = 30f..240f,
                 detents = listOf(60f, 80f, 100f, 120f, 140f, 160f),
-                colors = MochiSliderDefaults.colors(
-                    activeTrack = Win.AccentBright,
-                    inactiveTrack = Win.ButtonBg,
-                ),
+                activeTrack = Win.Accent,
+                inactiveTrack = Win.TextDim.copy(alpha = 0.45f),
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

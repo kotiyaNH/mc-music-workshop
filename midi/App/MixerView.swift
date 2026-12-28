@@ -917,11 +917,12 @@ struct VerticalFader: View {
                     ? 0.05 : -0.05
                 onChange(min(1, max(0, value + step)), true)
             }
-            // minimumDistance 6：横滚通道条/点按选
+            // minimumDistance 4：横滚通道条/点按选
             // 通道不被推子 minimumDistance 0 抢走
             // （旧版横滑起手在推子上只改音量不滚动）；
-            // 纵拖过 6 才接管，起点按接管位置锚定不跳变
-            .highPriorityGesture(DragGesture(minimumDistance: 6)
+            // 纵拖过 4 才接管，起点按接管位置锚定不跳变。
+            // 旧 6pt 死区+恒滞后 6pt，推子起拖不灵敏。
+            .highPriorityGesture(DragGesture(minimumDistance: 4)
                 .onChanged { gesture in
                     // 整次更新走无动画事务：预览值/dB
                     // 同步跳变，不吃隐式动画

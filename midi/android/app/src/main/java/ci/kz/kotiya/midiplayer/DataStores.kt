@@ -2,6 +2,7 @@ package ci.kz.kotiya.midiplayer
 
 import android.content.Context
 import android.content.SharedPreferences
+import ci.kz.kotiya.midiplayer.workshop.InventoryPreset
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -16,6 +17,30 @@ private fun midiPrefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(
         "midi_player", Context.MODE_PRIVATE,
     )
+
+/**
+ * 类型化安全读：旧版本/损坏数据把键存成别的类型时，
+ * 裸 getString/getInt/getBoolean 抛 ClassCastException
+ * 进工坊首帧即闪退。runCatching 回退默认值，坏键等
+ * 下次正常写入覆盖。
+ */
+private fun SharedPreferences.safeString(
+    key: String,
+    default: String?,
+): String? = runCatching { getString(key, default) }
+    .getOrDefault(default)
+
+private fun SharedPreferences.safeBoolean(
+    key: String,
+    default: Boolean,
+): Boolean = runCatching { getBoolean(key, default) }
+    .getOrDefault(default)
+
+private fun SharedPreferences.safeInt(
+    key: String,
+    default: Int,
+): Int = runCatching { getInt(key, default) }
+    .getOrDefault(default)
 
 /**
  * 损坏 JSON 备份：解析失败时先把原文备份到 `<key>.bak`，
@@ -36,7 +61,7 @@ object CorruptDataBackup {
     ): Boolean {
         if (raw.isNullOrBlank()) return true
         val first = "$key.bak"
-        val existing = prefs.getString(first, null)
+        val existing = prefs.safeString(first, null)
         if (existing == raw) return true
         val target = if (existing == null) {
             first
@@ -44,12 +69,12 @@ object CorruptDataBackup {
             var candidate = "$key.bak.${System.currentTimeMillis()}"
             var counter = 2
             while (prefs.contains(candidate) &&
-                prefs.getString(candidate, null) != raw
+                prefs.safeString(candidate, null) != raw
             ) {
                 candidate = "$key.bak.${System.currentTimeMillis()}-$counter"
                 counter++
             }
-            if (prefs.getString(candidate, null) == raw) return true
+            if (prefs.safeString(candidate, null) == raw) return true
             candidate
         }
         return prefs.edit().putString(target, raw).commit()
@@ -112,7 +137,7 @@ object ExportHistoryStore {
         val prefs = midiPrefs(context)
         val keys = try {
             val array = JSONArray(
-                prefs.getString(KEYS_KEY, "[]") ?: "[]",
+                prefs.safeString(KEYS_KEY, "[]") ?: "[]",
             )
             List(array.length()) { array.optString(it) }
         } catch (_: Exception) {
@@ -133,7 +158,7 @@ object ExportHistoryStore {
     fun clear(context: Context) {
         val prefs = midiPrefs(context)
         // 清空前若原文已损坏，先备份再清，不让坏数据无声消失
-        val raw = prefs.getString(KEY, null)
+        val raw = prefs.safeString(KEY, null)
         if (!raw.isNullOrBlank()) {
             try {
                 JSONArray(raw)
@@ -145,7 +170,7 @@ object ExportHistoryStore {
     }
 
     private fun loadLocked(prefs: SharedPreferences): List<ExportRecordData> {
-        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        val raw = prefs.safeString(KEY, null) ?: return emptyList()
         if (raw.isBlank()) return emptyList()
         return try {
             val array = JSONArray(raw)
@@ -203,8 +228,8 @@ object WorkshopPrefs {
     @Synchronized
     fun syntaxName(context: Context): String {
         val prefs = midiPrefs(context)
-        var canonical = prefs.getString(KEY_STYLE, null)
-        val legacy = prefs.getString(KEY_LEGACY_SYNTAX, null)
+        var canonical = prefs.safeString(KEY_STYLE, null)
+        val legacy = prefs.safeString(KEY_LEGACY_SYNTAX, null)
         if (legacy != null) {
             val editor = prefs.edit().remove(KEY_LEGACY_SYNTAX)
             if (canonical == null) {
@@ -224,7 +249,7 @@ object WorkshopPrefs {
     @Synchronized
     fun styleName(context: Context): String {
         syntaxName(context) // 触发旧键一次性迁移
-        val stored = midiPrefs(context).getString(KEY_STYLE, null)
+        val stored = midiPrefs(context).safeString(KEY_STYLE, null)
         return if (stored == "FOLLOW" || stored == "INTERNATIONAL") {
             stored
         } else {
@@ -257,22 +282,24 @@ object WorkshopPrefs {
     fun loadOptions(context: Context): Options {
         val prefs = midiPrefs(context)
         return Options(
-            layoutName = prefs.getString("workshop_layout", null)
+            layoutName = prefs.safeString("workshop_layout", null)
                 ?: "SPIRAL",
-            layerEnabled = prefs.getBoolean("workshop_layer_enabled", false),
-            layerSoundName = prefs.getString("workshop_layer_sound", null)
+            layerEnabled = prefs.safeBoolean("workshop_layer_enabled", false),
+            layerSoundName = prefs.safeString("workshop_layer_sound", null)
                 ?: "BELL",
-            presetEnabled = prefs.getBoolean(
+            presetEnabled = prefs.safeBoolean(
                 "workshop_preset_enabled", false,
             ),
-            presetBlockId = prefs.getString("workshop_preset_block", null)
-                ?: "minecraft:structure_block",
-            presetSlot = prefs.getInt("workshop_preset_slot", 0)
+            // 落盘坏值/旧白名单外 id 回退，不带进组合期 require
+            presetBlockId = InventoryPreset.sanitizedBlockId(
+                prefs.safeString("workshop_preset_block", null),
+            ),
+            presetSlot = prefs.safeInt("workshop_preset_slot", 0)
                 .coerceIn(0, 35),
-            presetCount = prefs.getInt("workshop_preset_count", 1)
+            presetCount = prefs.safeInt("workshop_preset_count", 1)
                 .coerceIn(1, 64),
-            pickedSongId = prefs.getString("workshop_picked_song", null),
-            showAllExports = prefs.getBoolean(
+            pickedSongId = prefs.safeString("workshop_picked_song", null),
+            showAllExports = prefs.safeBoolean(
                 "workshop_show_all_exports", false,
             ),
         )
@@ -286,7 +313,12 @@ object WorkshopPrefs {
             .putBoolean("workshop_layer_enabled", options.layerEnabled)
             .putString("workshop_layer_sound", options.layerSoundName)
             .putBoolean("workshop_preset_enabled", options.presetEnabled)
-            .putString("workshop_preset_block", options.presetBlockId)
+            .putString(
+                "workshop_preset_block",
+                InventoryPreset.sanitizedBlockId(
+                    options.presetBlockId,
+                ),
+            )
             .putInt("workshop_preset_slot", options.presetSlot.coerceIn(0, 35))
             .putInt(
                 "workshop_preset_count",
@@ -417,7 +449,7 @@ object ChannelTimbreStore {
     }
 
     private fun loadRootLocked(prefs: SharedPreferences): JSONObject {
-        val raw = prefs.getString(KEY, null) ?: return JSONObject()
+        val raw = prefs.safeString(KEY, null) ?: return JSONObject()
         if (raw.isBlank()) return JSONObject()
         return try {
             JSONObject(raw)

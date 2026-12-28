@@ -21,14 +21,12 @@ object ShellTokens {
         get() = if (Win.isDark) Color(0xFF241D18) else Color(0xFFFAF9F5)
     // 零装饰描边（Mochi 规范）：玻璃边 token 已删，
     // Dock/开始菜单/窗口/桌面件一律靠 tint 色阶区分。
+    // 次级字统一绑 Win.TextDim（单源）：旧 alpha 0.62 压
+    // 玻璃/壁纸对比度随底漂移且与正文次级字两套值
     val TextPrimary: Color
-        get() = if (Win.isDark) Color(0xFFF5F0E9) else Color(0xFF2D2520)
+        get() = Win.TextMain
     val TextSecondary: Color
-        get() = if (Win.isDark) {
-            Color.White.copy(alpha = 0.62f)
-        } else {
-            Color.Black.copy(alpha = 0.62f)
-        }
+        get() = Win.TextDim
     // TextDisabled 死 token 已删（零引用、alpha 0.38 对比度
     // 不达标，与 Win.TextDisabled 同名双源易误用重蹈黑配黑）。
 
@@ -102,7 +100,7 @@ object ShellTokens {
     val StartMenuMaxHeight = 720.dp
     val StartMenuCorner = CornerLarge
     val StartMenuFooter: Color
-        get() = if (Win.isDark) Color.Black.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.05f)
+        get() = if (Win.isDark) Color.Black.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.10f)
 
     /**
      * 玻璃底色不透明度随模糊强度变化：旧版固定 0.62/0.78，

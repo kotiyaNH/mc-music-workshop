@@ -18,6 +18,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,13 +32,28 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.unit.Dp
+import kotlin.math.abs
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,9 +71,8 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
-import ui.feice.mochi.basic.MochiSlider
-import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSwitch
+import ui.feice.mochi.basic.MochiSwitchDefaults
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import android.os.SystemClock
@@ -211,7 +227,7 @@ internal fun Ui2PrimaryButton(
 ) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.ProminentGlass,
+        style = MochiButtonStyle.Filled,
         guardMs = 500L,
         minHeight = 48.dp,
         horizontalPadding = ShellTokens.Gap,
@@ -219,6 +235,8 @@ internal fun Ui2PrimaryButton(
         fontWeight = FontWeight.Bold,
         modifier = modifier,
         enabled = enabled,
+        textColor = if (enabled) Win.OnAccent else Win.TextDisabled,
+        colors = ui2PrimaryButtonColors(),
         onClick = onClick,
     )
 }
@@ -236,7 +254,7 @@ internal fun Ui2GhostButton(
 ) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Glass,
+        style = MochiButtonStyle.Tonal,
         guardMs = if (repeatable) 0L else 350L,
         minHeight = 48.dp,
         horizontalPadding = ShellTokens.CardPadding,
@@ -249,6 +267,7 @@ internal fun Ui2GhostButton(
             danger -> Win.Danger
             else -> Win.TextMain
         },
+        colors = ui2SecondaryButtonColors(),
         onClick = onClick,
     )
 }
@@ -299,6 +318,7 @@ internal fun Ui2Chip(
                 Modifier
             },
             enabled = enabled,
+            colors = ui2ChipColors(),
         )
     }
 }
@@ -364,8 +384,258 @@ internal fun Ui2SwitchRow(
                 checked = checked,
                 onCheckedChange = null,
                 enabled = enabled,
+                colors = MochiSwitchDefaults.colors(
+                    checkedTrack = Win.Accent,
+                    uncheckedTrack = if (onDark) {
+                        Color.White.copy(alpha = 0.45f)
+                    } else {
+                        Win.TextDim.copy(alpha = 0.55f)
+                    },
+                    thumb = Color.White,
+                    thumbShadow = Color.Black.copy(alpha = 0.25f),
+                ),
             )
         }
+    }
+}
+
+
+/**
+ * 自研绝对定位滑杆（替代 MochiSlider 相对拖动：按在哪
+ * 拇指就跟到哪，进度/音量即时跟随不滞后）。手势轴锁：
+ * 横移过 4dp 小 slop 即接管并按手指绝对位置定值（slop
+ * 距离包含在绝对坐标里，不丢）；竖移占优则放行父级
+ * 滚动不改值；原地轻点松手按点位定值（点按 seek）。
+ * 拖动中本地态显示，父级节流/落盘不拖慢拇指。
+ * [origin] 双极填充从原点起；[detents] 吸附点（声像
+ * 正中）2.5% 内吸附+轻震。轨道/拇指色显式传入，
+ * 不吃 Monet 种子色。
+ */
+@Composable
+internal fun Ui2Slider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    origin: Float? = null,
+    detents: List<Float> = emptyList(),
+    onValueChangeFinished: (() -> Unit)? = null,
+    activeTrack: Color = Win.Accent,
+    inactiveTrack: Color = Win.TextDim.copy(alpha = 0.45f),
+    thumbColor: Color = Color.White,
+    trackHeight: Dp = 6.dp,
+    height: Dp = 44.dp,
+) {
+    val span = (valueRange.endInclusive - valueRange.start)
+        .takeIf { it > 0f && it.isFinite() } ?: 1f
+    var dragValue by remember { mutableStateOf<Float?>(null) }
+    val display = (dragValue ?: value)
+        .coerceIn(valueRange.start, valueRange.endInclusive)
+    val fraction = ((display - valueRange.start) / span)
+        .coerceIn(0f, 1f)
+    val originFraction = origin?.let {
+        ((it - valueRange.start) / span).coerceIn(0f, 1f)
+    }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val changeNow by rememberUpdatedState(onValueChange)
+    val finishedNow by rememberUpdatedState(onValueChangeFinished)
+    val rangeNow by rememberUpdatedState(valueRange)
+    val detentsNow by rememberUpdatedState(detents)
+    BoxWithConstraints(
+        modifier
+            .height(height)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    display, valueRange,
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        changeNow(
+                            target.coerceIn(
+                                valueRange.start,
+                                valueRange.endInclusive,
+                            ),
+                        )
+                        finishedNow?.invoke()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                val thumbHalfPx = with(density) { 19.dp.toPx() }
+                val axisSlopPx = with(density) { 4.dp.toPx() }
+                fun valueAt(x: Float): Float {
+                    val usable = (size.width - thumbHalfPx * 2f)
+                        .coerceAtLeast(1f)
+                    val f = ((x - thumbHalfPx) / usable)
+                        .coerceIn(0f, 1f)
+                    val range = rangeNow
+                    var v = range.start +
+                        f * (range.endInclusive - range.start)
+                    val detentSpan =
+                        (range.endInclusive - range.start) * 0.025f
+                    for (d in detentsNow) {
+                        if (abs(v - d) <= detentSpan) {
+                            v = d
+                            break
+                        }
+                    }
+                    return v.coerceIn(
+                        range.start, range.endInclusive,
+                    )
+                }
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes
+                            .firstOrNull { it.changedToDown() }
+                            ?: continue
+                        var locked = false
+                        var yielded = false
+                        var lastDetent: Float? = null
+                        var done = false
+                        while (!done) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                if (locked) finishedNow?.invoke()
+                                dragValue = null
+                                done = true
+                            } else if (change.changedToUpOrCanceled()) {
+                                if (locked) {
+                                    val v = valueAt(change.position.x)
+                                    dragValue = v
+                                    changeNow(v)
+                                    change.consume()
+                                    finishedNow?.invoke()
+                                } else if (!yielded &&
+                                    change.changedToUp()
+                                ) {
+                                    // 原地轻点：按点位定值
+                                    val v = valueAt(change.position.x)
+                                    dragValue = v
+                                    changeNow(v)
+                                    change.consume()
+                                    finishedNow?.invoke()
+                                }
+                                dragValue = null
+                                done = true
+                            } else if (change.pressed && !yielded) {
+                                val dx = change.position.x -
+                                    down.position.x
+                                val dy = change.position.y -
+                                    down.position.y
+                                if (!locked) {
+                                    when {
+                                        abs(dx) > axisSlopPx &&
+                                            abs(dx) >= abs(dy) ->
+                                            locked = true
+                                        abs(dy) > axisSlopPx &&
+                                            abs(dy) > abs(dx) ->
+                                            yielded = true
+                                    }
+                                }
+                                if (locked) {
+                                    val v = valueAt(change.position.x)
+                                    dragValue = v
+                                    changeNow(v)
+                                    change.consume()
+                                    val hit = detentsNow
+                                        .firstOrNull { it == v }
+                                    if (hit != null &&
+                                        hit != lastDetent
+                                    ) {
+                                        haptic.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                    }
+                                    lastDetent = hit
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val trackWidth = maxWidth
+        val thumbTravel = (trackWidth - 38.dp)
+            .coerceAtLeast(0.dp)
+        // 未激活轨（抬高对比，不再近透明 ButtonBg）
+        Box(
+            Modifier.fillMaxWidth().height(trackHeight)
+                .clip(MochiCapsule)
+                .background(
+                    if (enabled) {
+                        inactiveTrack
+                    } else {
+                        inactiveTrack.copy(alpha = 0.4f)
+                    },
+                ),
+        )
+        // 激活填充：单极从左起，双极从原点起
+        val fillStartFrac = originFraction
+            ?.let { minOf(it, fraction) } ?: 0f
+        val fillEndFrac = originFraction
+            ?.let { maxOf(it, fraction) } ?: fraction
+        if (fillEndFrac > fillStartFrac) {
+            Box(
+                Modifier
+                    .offset(
+                        x = 19.dp + thumbTravel * fillStartFrac,
+                    )
+                    .width(
+                        (thumbTravel *
+                            (fillEndFrac - fillStartFrac))
+                            .coerceAtLeast(trackHeight),
+                    )
+                    .height(trackHeight)
+                    .clip(MochiCapsule)
+                    .background(
+                        if (enabled) {
+                            activeTrack
+                        } else {
+                            Win.TextDisabled
+                        },
+                    ),
+            )
+        }
+        // 原点刻度（双极中心线，2dp 竖条非圆点）
+        if (originFraction != null) {
+            Box(
+                Modifier
+                    .offset(
+                        x = 19.dp + thumbTravel * originFraction -
+                            1.dp,
+                    )
+                    .width(2.dp)
+                    .height(trackHeight + 6.dp)
+                    .background(Win.TextDim),
+            )
+        }
+        // 拇指 38x24 白胶囊，绝对跟随手指
+        Box(
+            Modifier
+                .offset(x = thumbTravel * fraction)
+                .width(38.dp)
+                .height(24.dp)
+                .clip(MochiCapsule)
+                .background(
+                    if (enabled) {
+                        thumbColor
+                    } else {
+                        thumbColor.copy(alpha = 0.55f)
+                    },
+                )
+                .background(
+                    // 拇指描边靠内衬色阶：浅底上白拇指可辨
+                    Win.TextDim.copy(alpha = 0.18f),
+                    MochiCapsule,
+                ),
+        )
     }
 }
 
@@ -401,27 +671,21 @@ internal fun Ui2SliderRow(
                 fontSize = 13.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        MochiSlider(
+        Ui2Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
-            modifier = Modifier.semantics {
+            modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = "$title，当前 $valueText"
             },
             enabled = enabled,
             valueRange = range,
             onValueChangeFinished = onValueChangeFinished,
-            colors = MochiSliderDefaults.colors(
-                activeTrack = if (onDark) {
-                    Color.White
-                } else {
-                    Win.AccentBright
-                },
-                inactiveTrack = if (onDark) {
-                    Color.White.copy(alpha = 0.35f)
-                } else {
-                    Win.ButtonBg
-                },
-            ),
+            activeTrack = Win.Accent,
+            inactiveTrack = if (onDark) {
+                Color.White.copy(alpha = 0.50f)
+            } else {
+                Win.TextDim.copy(alpha = 0.45f)
+            },
         )
     }
 }
@@ -598,7 +862,10 @@ internal fun Ui2EmptyState(
     Column(
         Modifier.fillMaxWidth()
             // 父级已给页边距：横 0 防双叠，竖 16
-            .padding(vertical = ShellTokens.Gap),
+            .padding(vertical = ShellTokens.Gap)
+            // 空态暖色底（与卡片同暖调，不吃 Monet 灰）
+            .background(Ui2.CardFillSoft, Ui2.InnerRadius)
+            .padding(vertical = ShellTokens.TitleGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         MochiEmptyState(

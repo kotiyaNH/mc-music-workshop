@@ -509,16 +509,17 @@ struct ProjectView: View {
             }
             return
         }
-        if gesture.axis == nil, hypot(dx, dy) > 10 {
+        if gesture.axis == nil, hypot(dx, dy) > 6 {
             // 方向锁定：横向=时间轴预览，纵向=交给 ScrollView 滚音轨
             gesture.axis = abs(dx) >= abs(dy) ? .horizontal : .vertical
             cancelLongPress()
         }
         if gesture.axis == .horizontal {
             follow = false
-            // 扣掉方向锁定阈值：旧版过 10pt 后整段
-            // 位移一次生效，画面跳 10pt 不跟手
-            let effDx = dx - (dx >= 0 ? 10 : -10)
+            // 扣掉方向锁定阈值：旧版过阈值后整段
+            // 位移一次生效，画面跳一截不跟手；
+            // 阈值 10→6 减恒滞后，方向判定仍稳。
+            let effDx = dx - (dx >= 0 ? 6 : -6)
             let visible = Double(laneWidth) / pxPerSecond
             manualStart = min(max(0, engine.duration - visible),
                               max(0, gesture.baseStart

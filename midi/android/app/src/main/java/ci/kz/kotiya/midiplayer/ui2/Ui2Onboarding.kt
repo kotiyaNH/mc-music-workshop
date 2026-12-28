@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -127,17 +130,39 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
     }
     var page by remember { mutableIntStateOf(0) }
     val last = onboardingPages.lastIndex
+    // 拖动跟随：内容随手指横移（边界橡皮筋衰减），
+    // 松手过 64dp 阈值翻页、未过回弹；cancel 必重置
+    // 位移不残留半页。阈值按 dp 不按 px（高密度屏
+    // 旧 80px 只有约 27dp，轻碰就翻页）。
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
     Box(
         Modifier.fillMaxSize().background(canvas)
-            .pointerInput(page) {
+            .pointerInput(page, density) {
                 var total = 0f
+                val thresholdPx = with(density) { 64.dp.toPx() }
                 detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
                     onDragEnd = {
-                        if (total < -80f && page < last) page++
-                        if (total > 80f && page > 0) page--
+                        if (total < -thresholdPx && page < last) page++
+                        if (total > thresholdPx && page > 0) page--
                         total = 0f
+                        dragOffsetPx = 0f
                     },
-                ) { _, dragAmount -> total += dragAmount }
+                    onDragCancel = {
+                        total = 0f
+                        dragOffsetPx = 0f
+                    },
+                ) { _, dragAmount ->
+                    total += dragAmount
+                    val atEdge = (page == 0 && total > 0f) ||
+                        (page == last && total < 0f)
+                    dragOffsetPx = if (atEdge) {
+                        total * 0.35f
+                    } else {
+                        total
+                    }
+                }
             },
     ) {
         DuetMultiLines(
@@ -148,6 +173,12 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
         Column(
             Modifier.fillMaxSize().widthIn(max = 680.dp)
                 .align(Alignment.Center)
+                .graphicsLayer {
+                    translationX = dragOffsetPx
+                    alpha = 1f - (kotlin.math.abs(dragOffsetPx) /
+                        with(density) { 320.dp.toPx() })
+                        .coerceIn(0f, 0.35f)
+                }
                 .padding(horizontal = 24.dp, vertical = 24.dp),
         ) {
             Row(Modifier.fillMaxWidth()) {
@@ -158,7 +189,8 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                         modifier = Modifier.semantics {
                             contentDescription = "跳过开屏引导"
                         },
-                        style = MochiButtonStyle.Glass,
+                        style = MochiButtonStyle.Tonal,
+                        colors = ui2SecondaryButtonColors(),
                         minHeight = 44.dp,
                     ) {
                         Text(
@@ -230,7 +262,8 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
             MochiButton(
                 onClick = { if (page < last) page++ else onFinish() },
                 modifier = Modifier.fillMaxWidth(),
-                style = MochiButtonStyle.ProminentGlass,
+                style = MochiButtonStyle.Filled,
+                colors = ui2PrimaryButtonColors(),
                 minHeight = 56.dp,
             ) {
                 Text(

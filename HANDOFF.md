@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.30 真机反馈批（本地提交未推送）
+- kotiya 安卓真机反馈：拖动不灵敏、对比度很乱、窗口最小化后没提示/没入口恢复、关闭全屏/最小化后 Dock/任务栏要有图标可恢复、P0 点工坊闪退。四路并行审计根因：闪退=进工坊解析+估算+预览三份全量拷贝 OOM（只 catch Exception）+播放中整屏重组+expanded 恢复模拟器首帧+batch 逐 tick 估算+prefs 裸读；拖动=Compose 默认 18dp touchSlop 全 App 无覆写+MochiSlider 相对拖动弹簧滞后+每帧写全局状态；对比度=Mochi Monet 壁纸取色泄漏（控件颜色随壁纸）+选中 10 套+容器差太小；最小化=平板撤 Dock 后「全部」钮/开始菜单无状态标识、动画飞向不存在的底部中央 Dock、关非固定窗图标消失。
+- 修复双端：工坊音符门 30 万/parseCached/方式选定前不启动重活/catch Throwable 降级/expanded 不恢复/splitEstimate 算术化/prefs safe getter/rememberSaveable 显式 key/preset 白名单；安卓 touchSlop 8dp/自研绝对定位 Ui2Slider 替换进度与推子/落盘节流/3D 补位移提速/缩放手柄 32-36dp/引导跟随/歌词跟随避让；iOS 拖动方向门减小。对比度断 Monet（System/Light/Dark+keyColor B44A24+Neutral）+桥接显式 colors+选中强黑弱两档+次级统一+Dock tint 0.60+边框抬高；iOS tertiary 倒挂修正+卡面描边抬档+选中统一。任务栏：安卓平板左下真任务栏成员制持久化（关窗/最小化不丢图标）+2dp 线条状态标识+最小化提示可点还原+Genie 吸入图标+开始菜单已最小化分区+返回先退全屏；iOS 平板四 tab 任务栏+Menu 分区计数+最小化动画焦点转移+关窗清 maximized/minimized。
+- 升版 27.8.30/build128/vc94 配套同步（project.yml/build.gradle/preflight 期望+6af 门/README/AGENT_HANDOVER/docs/release-27.8.30.md 口号首行）。held-back workflow+release.yml 未碰未带。未验：双端全量编译（本地缺编译器/内存门，靠 CI 首跑）、真机闪退复现条件（大曲/播放中）、拖动手感、任务栏布局与 Genie 落点、深浅观感。待批准推送双端构建验包。
+
 ## 2026-12-28 · README/Release 横幅换随机游荡线条头图
 - kotiya 要求：头图只留口号居中不规则字、其它全删，线条改不规则游荡，每张图线条都不一样随机生成。新增 docs/make_release_banner.py（默认系统随机播种，每跑一次线条走向/打圈/粗细顺序/不规则字排版都不同，--seed 可复现某一张；7 根线随机边缘入场、曲率随机游走、横穿竖穿打圈后出屏，无图标无圆点）；连跑 3 张样本哈希全不同验证随机性，成品 docs/release-banner.png（1600×900）同步 ~/workspace/your_files/mc-2829-release-header.png。
 - README.md 与 docs/release-27.8.29.md 横幅引用同步改 release-banner.png，旧 docs/release-banner.webp（含旧图标+27.8.28 字样）删除。版本不变 27.8.29/build127/vc93，held-back workflow+release.yml 未碰未带；纯文档/图片改动不触发双端构建。

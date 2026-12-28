@@ -94,6 +94,7 @@ import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
@@ -114,8 +115,6 @@ import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiSearchBar
-import ui.feice.mochi.basic.MochiSlider
-import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiWavyProgressBar
 
@@ -769,11 +768,14 @@ private fun TrackRow(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    MochiSlider(
+                    Ui2Slider(
                         value = bucketLineCap.toFloat(),
                         onValueChange = {
                             bucketLineCap =
-                                (it / 500).toInt() * 500
+                                (it / 500).roundToInt() * 500
+                        },
+                        onValueChangeFinished = {
+                            // 落盘只在松手，不逐帧写 prefs
                             manageContext
                                 .getSharedPreferences(
                                     "workshop",
@@ -789,6 +791,9 @@ private fun TrackRow(
                                 contentDescription =
                                     "每桶行数"
                             },
+                        activeTrack = Win.Accent,
+                        inactiveTrack =
+                            Win.TextDim.copy(alpha = 0.45f),
                     )
                     DuetTextButton(text = "推荐", color = Win.AccentBright) { bucketLineCap = McPlaysoundScan
                                 .RECOMMENDED_BUCKET_LINE_CAP
@@ -1087,10 +1092,13 @@ internal fun Ui2LibraryPanel(
                                                 .fillMaxWidth()
                                                 .background(
                                                     Brush.verticalGradient(
-                                                        listOf(
-                                                            Color.Transparent,
-                                                            Ui2.Scrim,
-                                                        ),
+                                                        // 封面渐变压暗到 72%：
+                                                        // 白字压亮封面保对比
+                                                        0f to Color.Transparent,
+                                                        0.45f to Color.Black
+                                                            .copy(alpha = 0.35f),
+                                                        1f to Color.Black
+                                                            .copy(alpha = 0.72f),
                                                     ),
                                                 )
                                                 .padding(16.dp),
@@ -1376,7 +1384,7 @@ private fun SoundFontList(
                         contentDescription = "正在导入「$name」"
                     },
                     color = Win.Accent,
-                    trackColor = Win.ButtonBg,
+                    trackColor = Win.TextDim.copy(alpha = 0.45f),
                 )
             }
         }
@@ -1434,7 +1442,7 @@ private fun SoundFontList(
                                 if (inUse) append(" · 使用中")
                                 else if (selected) append(" · 已选（当前为音符盒）")
                             },
-                            color = if (inUse) Win.AccentBright else Win.TextDim,
+                            color = if (inUse) Win.Accent else Win.TextDim,
                             fontSize = m.subSp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
@@ -1493,7 +1501,7 @@ private fun SoundFontList(
                                     contentDescription = "下载中"
                                 },
                             color = Win.Accent,
-                            trackColor = Win.ButtonBg,
+                            trackColor = Win.TextDim.copy(alpha = 0.45f),
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -1576,7 +1584,7 @@ private fun ExtraLoadingState(title: String, message: String? = null) {
                 contentDescription = title
             },
             color = Win.Accent,
-            trackColor = Win.ButtonBg,
+            trackColor = Win.TextDim.copy(alpha = 0.45f),
         )
     }
 }
@@ -1592,7 +1600,7 @@ private fun ProgressBar(fraction: Float) {
                     "进度 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
             },
         color = Win.Accent,
-        trackColor = Win.ButtonBg,
+        trackColor = Win.TextDim.copy(alpha = 0.45f),
     )
 }
 
@@ -1846,7 +1854,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                             contentDescription = "正在加载音色库"
                         },
                         color = Win.Accent,
-                        trackColor = Win.ButtonBg,
+                        trackColor = Win.TextDim.copy(alpha = 0.45f),
                     )
                 }
             }
@@ -2339,7 +2347,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Ui2.Scrim),
+                            0f to Color.Transparent,
+                            0.45f to Color.Black.copy(alpha = 0.35f),
+                            1f to Color.Black.copy(alpha = 0.72f),
                         ),
                     )
                     .padding(if (m.isTablet) 24.dp else 16.dp),
@@ -2467,27 +2477,26 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     color = Win.TextDim, fontSize = m.bodySp,
                 )
             }
-            // 进度 scrubber：MochiSlider 换芯。拖动中只更新
-            // dragPosition 显示、松手才 seek，与旧版回调语义一致；
-            // 手势为库的相对拖动（按在哪都能拖、不点按跳值）。
-            MochiSlider(
+            // 进度 scrubber：自研 Ui2Slider 绝对定位即时
+            // 跟随（点哪到哪、拖哪跟哪）。拖动中只更新
+            // dragPosition 显示、松手才 seek，语义不变。
+            Ui2Slider(
                 value = position.toFloat(),
                 onValueChange = { dragPosition = it },
                 onValueChangeFinished = {
                     dragPosition?.let { CorePlayer.seekTo(it.toDouble()) }
                     dragPosition = null
                 },
-                modifier = Modifier.semantics {
+                modifier = Modifier.fillMaxWidth().semantics {
                     contentDescription = "播放进度，当前 " +
                         "${coreFormatTime(position)} / " +
                         coreFormatTime(duration)
                 },
                 valueRange = 0f..duration.toFloat().coerceAtLeast(0.01f),
                 enabled = duration > 0,
-                colors = MochiSliderDefaults.colors(
-                    activeTrack = Win.Accent,
-                    inactiveTrack = Win.ButtonBg,
-                ),
+                activeTrack = Win.Accent,
+                inactiveTrack = Win.TextDim.copy(alpha = 0.45f),
+                trackHeight = 8.dp,
             )
             val abStart = playerState.abStart
             val abEnd = playerState.abEnd
@@ -2499,7 +2508,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                         append(" → ")
                         append(abEnd?.let { "B ${coreFormatTime(it)}" } ?: "B 未设")
                     },
-                    color = Win.AccentBright, fontSize = m.subSp,
+                    color = Win.Accent, fontSize = m.subSp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(8.dp))

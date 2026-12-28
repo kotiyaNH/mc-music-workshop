@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.29}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-127}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-93}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.30}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-128}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-94}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -871,7 +871,7 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.29.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+head -1 docs/release-27.8.30.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -1210,6 +1210,14 @@ for m in re.finditer(r"doneCardView\((.*?)\) \{",t,re.S):
         sys.exit(1)
 PYEOF
 echo "双端编译回归门通过"
+
+say "6af. 真机反馈批回归门 (27.8.30 闪退/拖动/对比/任务栏)"
+! grep -q "ColorSchemeMode.Monet" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "Monet壁纸取色回潮"
+grep -rq "touchSlop" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "touchSlop覆写丢失"
+grep -rq "taskbarMembers" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowState.kt || bad "任务栏成员制丢失"
+grep -q "LEGACY_DUAL_PARSE_NOTE_LIMIT" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊音符门丢失"
+grep -q "catch (e: Throwable)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊Throwable降级丢失"
+echo "真机反馈批回归门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

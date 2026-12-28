@@ -995,18 +995,13 @@ struct GlassSegmentedBar<T: Hashable>: View {
                    ? .infinity : nil)
             .background {
                 if selected {
-                    Capsule()
-                        .fill(DesignTokens.barSelectedFill)
-                        .overlay(Capsule().stroke(
-                            LinearGradient(
-                                colors: [
-                                    DesignTokens
-                                        .glassHighlight,
-                                    DesignTokens
-                                        .glassHighlightLow],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing),
-                            lineWidth: 0.5))
+                    // 选中一套（27.8.30）：与
+                    // GlassSegmented 同走
+                    // liquidSelectionSlider 渐变
+                    // （底端=barSelectedFill），
+                    // 不再一处渐变一处纯实心。
+                    Color.clear
+                        .liquidSelectionSlider()
                         .matchedGeometryEffect(
                             id: "glassSegmentSlider",
                             in: ns)

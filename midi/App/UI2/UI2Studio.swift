@@ -985,7 +985,7 @@ struct UI2StudioView: View {
                         var txn = Transaction()
                         txn.animation = nil
                         withTransaction(txn) {
-                            // 角度门：位移过 10 才判定，
+                            // 角度门：位移过 5 才判定，
                             // 纵向主导才接管改高，横向
                             // 主导整段拒绝——旧版
                             // minimumDistance 0 无角度
@@ -1002,7 +1002,7 @@ struct UI2StudioView: View {
                                 let t = value.translation
                                 guard max(abs(t.width),
                                           abs(t.height))
-                                        > 10 else { return }
+                                        > 5 else { return }
                                 guard abs(t.height)
                                         >= abs(t.width)
                                 else {
@@ -2170,7 +2170,7 @@ extension UI2StudioView {
                         txn.animation = nil
                         withTransaction(txn) {
                             // 角度门（同面板把手）：位移
-                            // 过 10 才判定，沿分屏轴主导
+                            // 过 5 才判定，沿分屏轴主导
                             // 才接管，垂直主导整段拒绝
                             // ——旧版 minimumDistance 0
                             // 无判定，竖屏上下分屏时横滑
@@ -2189,7 +2189,7 @@ extension UI2StudioView {
                                     ? abs(t.height)
                                     : abs(t.width)
                                 guard max(along, across)
-                                        > 10 else { return }
+                                        > 5 else { return }
                                 guard along >= across
                                 else {
                                     trackMixerDragRejected =

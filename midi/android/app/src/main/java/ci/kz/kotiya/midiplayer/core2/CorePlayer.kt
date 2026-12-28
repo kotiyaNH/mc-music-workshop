@@ -297,6 +297,11 @@ object CorePlayer {
     @Volatile private var userPans = FloatArray(16)
     private val masterVolumeScheduled =
         java.util.concurrent.atomic.AtomicBoolean(false)
+    // 主音量落盘节流：拖动逐帧只改内存/状态，prefs
+    // 至多 250ms 写一次且尾值必落（延迟任务读最新值）
+    @Volatile private var masterVolumePersistMs: Long = 0L
+    private val masterVolumePersistScheduled =
+        java.util.concurrent.atomic.AtomicBoolean(false)
     private val channelVolumeScheduled =
         Array(16) { java.util.concurrent.atomic.AtomicBoolean(false) }
     private val channelPanScheduled =
@@ -1711,14 +1716,38 @@ object CorePlayer {
         }
     }
 
-    /** 主音量 0.05..1，持久化；两模式都立即作用于正在响的长音。 */
+    /** 主音量 0.05..1，持久化；两模式都立即作用于正在响的长音。
+     *  落盘节流 250ms + 尾值延迟补写，拖动不逐帧写 prefs。 */
     fun setMasterVolume(volume: Float) {
         if (!volume.isFinite()) return
         val clamped = volume.coerceIn(MIN_VOLUME, 1f)
         masterVolume = clamped
         _state.update { it.copy(masterVolume = clamped) }
         if (::appContext.isInitialized) {
-            prefs().edit().putFloat(PREF_MASTER_VOLUME, clamped).apply()
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - masterVolumePersistMs >= 250L) {
+                masterVolumePersistMs = now
+                prefs().edit()
+                    .putFloat(PREF_MASTER_VOLUME, clamped).apply()
+            } else if (masterVolumePersistScheduled
+                    .compareAndSet(false, true)
+            ) {
+                controlExecutor.execute {
+                    try {
+                        Thread.sleep(260L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                    masterVolumePersistScheduled.set(false)
+                    masterVolumePersistMs =
+                        android.os.SystemClock.elapsedRealtime()
+                    if (::appContext.isInitialized) {
+                        prefs().edit().putFloat(
+                            PREF_MASTER_VOLUME, masterVolume,
+                        ).apply()
+                    }
+                }
+            }
         }
         if (!masterVolumeScheduled.compareAndSet(false, true)) return
         controlExecutor.execute {

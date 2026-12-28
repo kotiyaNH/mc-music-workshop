@@ -85,6 +85,9 @@ fun Win2Frame(
     desktopHeightDp: Float,
     ambient: AmbientLayer,
     manager: Win2Manager,
+    /** 任务栏对应图标中心（桌面 dp）：Genie 飞向此处；
+     *  null 时退左下任务栏区，不飞底部中央空气。 */
+    genieTargetDp: Pair<Float, Float>? = null,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -287,9 +290,13 @@ fun Win2Frame(
                     val bend = hideT.pow(1.25f)
                     scaleX = lerp(1f, 0.16f, bend)
                     scaleY = lerp(1f, 0.035f, bend)
-                    translationX = (desktopWidthDp / 2f -
+                    val targetX = genieTargetDp?.first
+                        ?: (ShellTokens.PageMargin.value + 96f)
+                    val targetY = genieTargetDp?.second
+                        ?: dockCenterYDp
+                    translationX = (targetX -
                         windowCenterXDp) * bend * density.density
-                    translationY = (dockCenterYDp - windowBottomDp) *
+                    translationY = (targetY - windowBottomDp) *
                         bend * density.density
                     rotationX = -14f * bend
                     cameraDistance = 18f * density.density
@@ -419,7 +426,7 @@ fun Win2Frame(
                     Modifier
                         .fillMaxWidth()
                         .height(0.5.dp)
-                        .background(ShellTokens.TextPrimary.copy(alpha = 0.10f)),
+                        .background(ShellTokens.TextPrimary.copy(alpha = 0.22f)),
                 )
                 // 矮窗兜底：设计高面板（编辑器固定堆叠）窗高
                 // 不足时定高滚动，底部可达不被裁；结构恒定
@@ -761,34 +768,33 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     onStep: (Int) -> Unit = {},
 ) {
     val baseModifier = when (edge) {
-        // 手柄宽 22dp，其中 14dp 在玻璃外的抓取环、仅 8dp 压窗边；
-        // 角手柄同为 22dp（旧 30dp 压进玻璃 16dp，左上角正盖
-        // 红绿灯关闭钮左半、底角盖内容边缘钮），只压玻璃角 8dp，
-        // 可见圆点与边缘控件都不再被缩放手势抢命中。
+        // 手柄边 32dp / 角 36dp（抓取环 14dp 在玻璃外，
+        // 其余压窗边）：旧 22dp 太窄手指抓不准、缩放靠猜；
+        // 边手柄两端各让 36dp 给角手柄不重叠抢命中。
         ResizeEdge.LEFT -> Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
-            .width(22.dp)
-            .padding(vertical = 24.dp)
+            .width(32.dp)
+            .padding(vertical = 36.dp)
         ResizeEdge.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
-            .width(22.dp)
-            .padding(vertical = 24.dp)
+            .width(32.dp)
+            .padding(vertical = 36.dp)
         ResizeEdge.TOP -> Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(22.dp)
-            .padding(horizontal = 24.dp)
+            .height(32.dp)
+            .padding(horizontal = 36.dp)
         ResizeEdge.BOTTOM -> Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(22.dp)
-            .padding(horizontal = 24.dp)
-        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(22.dp)
-        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(22.dp)
-        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(22.dp)
-        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(22.dp)
+            .height(32.dp)
+            .padding(horizontal = 36.dp)
+        ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(36.dp)
+        ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(36.dp)
+        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(36.dp)
+        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(36.dp)
     }
     // 底边贴 Dock 时手柄整体内移（offset 不改命中尺寸），
     // 抓取区落在 Dock 胶囊上方仍可达
@@ -812,7 +818,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
             .semantics {
                 contentDescription = "缩放窗口，$edgeName"
                 stateDescription = "拖动缩放，或用放大/缩小动作"
-                // 读屏用户拖不了 22dp 手柄：给步进动作
+                // 读屏用户拖不了手柄：给步进动作
                 customActions = listOf(
                     CustomAccessibilityAction("放大窗口") {
                         onStep(1); true
@@ -830,7 +836,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
         contentAlignment = Alignment.Center,
     ) {
         // 可见细边/角标：平时低调，缩放中提亮。
-        val lineColor = ShellTokens.TextPrimary.copy(alpha = if (active) 0.55f else 0.20f)
+        val lineColor = ShellTokens.TextPrimary.copy(alpha = if (active) 0.70f else 0.35f)
         when (edge) {
             ResizeEdge.LEFT, ResizeEdge.RIGHT -> Box(
                 Modifier.size(width = 2.dp, height = 44.dp)

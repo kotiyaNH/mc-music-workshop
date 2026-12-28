@@ -42,6 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ci.kz.kotiya.midiplayer.ui2.Ui2Slider
+import ci.kz.kotiya.midiplayer.ui2.ui2ChipColors
+import ci.kz.kotiya.midiplayer.ui2.Ui2
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
 import ci.kz.kotiya.midiplayer.workshop.MidiSong
@@ -61,8 +64,6 @@ import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiChip
 import ui.feice.mochi.basic.MochiEmptyState
-import ui.feice.mochi.basic.MochiSlider
-import ui.feice.mochi.basic.MochiSliderDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -612,6 +613,7 @@ private fun SimPill(
             label = label,
             selected = selected,
             onClick = onClick,
+            colors = ui2ChipColors(),
             modifier = Modifier.height(44.dp)
                 .widthIn(min = 44.dp)
                 .semantics(mergeDescendants = true) {
@@ -623,9 +625,9 @@ private fun SimPill(
         return
     }
     val style = if (primary) {
-        MochiButtonStyle.ProminentGlass
+        MochiButtonStyle.Filled
     } else {
-        MochiButtonStyle.Glass
+        MochiButtonStyle.Tonal
     }
     MochiButton(
         onClick = onClick,
@@ -637,15 +639,15 @@ private fun SimPill(
         style = style,
         colors = MochiButtonDefaults.colors(style).copy(
             container = when {
-                primary -> Win.TextMain
+                primary -> Win.Accent
                 selected -> Win.SelectedBg
-                else -> Win.ButtonBg
+                else -> Ui2.CardFillSoft
             },
             content = when { primary -> Win.OnAccent; selected -> Win.SelectedFg; else -> Win.TextMain },
-            outline = if (primary) {
+            outline = if (primary || selected) {
                 Color.Transparent
             } else {
-                Win.GlassHighlight
+                Win.ButtonBorder
             },
         ),
         contentPadding = PaddingValues(
@@ -682,9 +684,9 @@ private fun SimProgressRow(
             color = Win.TextDim, fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
         )
-        // 进度滑杆：MochiSlider 换芯（相对拖动不跳指），
+        // 进度滑杆：Ui2Slider 绝对定位即时跟随，
         // 拖动回调即 seek/暂停，与旧 Slider 语义一致
-        MochiSlider(
+        Ui2Slider(
             value = if (sim.totalTicks > 0) {
                 (tickFloat / sim.totalTicks).coerceIn(0f, 1f)
             } else {
@@ -698,10 +700,9 @@ private fun SimProgressRow(
                 },
             valueRange = 0f..1f,
             enabled = sim.totalTicks > 0,
-            colors = MochiSliderDefaults.colors(
-                activeTrack = Win.TextMain,
-                inactiveTrack = Win.Border,
-            ),
+            activeTrack = Win.Accent,
+            inactiveTrack = Win.TextDim.copy(alpha = 0.45f),
+            trackHeight = 8.dp,
         )
     }
 }

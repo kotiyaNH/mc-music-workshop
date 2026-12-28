@@ -417,10 +417,12 @@ struct CompactSwitch: View {
 }
 
 /// 紧凑滑杆：4 高轨、16 圆钮，拖动/点按定位。
-/// 方向门：位移过 8 且纵向主导整段拒绝（在横滚
+/// 方向门：位移过 4 且纵向主导整段拒绝（在横滚
 /// 头条/纵滚页里起手滑页面蹭到滑杆，旧版按下即
 /// 按 x 跳值、音量/缩放被误改）；横向主导才接管，
-/// 点按（位移 <8 松手）仍定位。终值随 editing
+/// 点按（位移 <4 松手）仍定位。旧门 8pt 起拖
+/// 一段死区不跟手（拖动不灵敏反馈），4pt 仍
+/// 足以判方向、拒绝反而更早。终值随 editing
 /// 回调给出，提交方不用闭包捕获的旧值。
 struct CompactSlider: View {
     @Binding var value: Double
@@ -470,7 +472,7 @@ struct CompactSlider: View {
                     if rejected { return }
                     if !engaged {
                         let t = gesture.translation
-                        guard hypot(t.width, t.height) > 8
+                        guard hypot(t.width, t.height) > 4
                         else { return }
                         guard abs(t.width) >= abs(t.height)
                         else { rejected = true; return }

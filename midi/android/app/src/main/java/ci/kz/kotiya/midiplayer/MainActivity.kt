@@ -33,6 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +52,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -88,6 +93,7 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiToastHost
 import ui.feice.mochi.basic.rememberMochiToastState
 import ui.feice.mochi.theme.ColorSchemeMode
+import ui.feice.mochi.theme.PaletteStyle
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
 import ui.feice.mochi.theme.mochiGlassMaterials
@@ -200,27 +206,48 @@ private fun AppTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
     // 的 material3 Text/Icon 尚未清完，MaterialTheme 不能删；
     // 但全槽位绑 Win 中性色，不再让未指定槽位吃 M3 默认紫灰
     // （旧版 secondaryContainer/surfaceContainerHigh 即此类）。
-    // 莫奈取色由下方 MochiTheme 供给 Mochi 组件，此处只保
+    // Mochi 组件走下方非 Monet 橙种子主题，此处只保
     // 存量 Material 表面与 Win 深浅一致。
     val scheme = winMaterialScheme(dark)
-    // Mochi 主题桥接（27.8.8）：莫奈取色随 App 深浅设置走，
-    // 液态玻璃材质开启；系统栏图标由 MochiTheme 管，
-    // 窗口系统与间距 token 不动。
+    // 断 Monet：非 Monet Light/Dark/System + 橙种子
+    // B44A24 + Neutral 中性色阶（Mochi 0.7.0 枚举
+    // ColorSchemeMode.System/Light/Dark、PaletteStyle.Neutral，
+    // 源码核对）。壁纸取色不再冲掉橙线/暖纸对比度；
+    // 桥接层组件另显式绑 Win token 双保险。
     val mochiController = remember(themeMode) {
         ThemeController(
-            when (themeMode) {
-                ThemeMode.SYSTEM -> ColorSchemeMode.MonetSystem
-                ThemeMode.LIGHT -> ColorSchemeMode.MonetLight
-                ThemeMode.DARK -> ColorSchemeMode.MonetDark
+            colorSchemeMode = when (themeMode) {
+                ThemeMode.SYSTEM -> ColorSchemeMode.System
+                ThemeMode.LIGHT -> ColorSchemeMode.Light
+                ThemeMode.DARK -> ColorSchemeMode.Dark
             },
+            keyColor = Color(0xFFB44A24),
+            paletteStyle = PaletteStyle.Neutral,
         )
     }
-    MaterialTheme(colorScheme = scheme) {
-        MochiTheme(
-            controller = mochiController,
-            materials = mochiGlassMaterials(),
-            content = { ProvideMochiOverscroll(content = content) },
-        )
+    // 根部 touchSlop 统一约 8dp（系统默认约 18dp 拖动
+    // 起步迟滞、滑杆/窗口/列表都像粘手；8dp 列表仍可
+    // 接受不误滚）。只覆写 touchSlop，其余委托系统。
+    val baseViewConfig = LocalViewConfiguration.current
+    val density = LocalDensity.current
+    val viewConfig = remember(baseViewConfig, density) {
+        object : ViewConfiguration by baseViewConfig {
+            override val touchSlop: Float =
+                with(density) { 8.dp.toPx() }
+        }
+    }
+    CompositionLocalProvider(
+        LocalViewConfiguration provides viewConfig,
+    ) {
+        MaterialTheme(colorScheme = scheme) {
+            MochiTheme(
+                controller = mochiController,
+                materials = mochiGlassMaterials(),
+                content = {
+                    ProvideMochiOverscroll(content = content)
+                },
+            )
+        }
     }
 }
 
@@ -1221,7 +1248,28 @@ private fun McApp(
             CoreCoverEngine.fallback
         }
     }
-    val position by CorePlayer.positionFlow.collectAsState()
+    // position 下沉：只持 State 不在组合期读值，进度经
+    // derivedStateOf 给 Dock/小部件读，逐帧 position 不再
+    // 重组整屏（工坊窗不再被播放进度拖着整屏重组）
+    val positionState = CorePlayer.positionFlow.collectAsState()
+    val coverProgressState = remember(state.duration) {
+        derivedStateOf {
+            if (state.duration > 0) {
+                (positionState.value / state.duration)
+                    .toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        }
+    }
+    // songs/currentSong remember 缓存：tracks 不变时列表
+    // 引用稳定，工坊面板不因父级重组整屏重建 Song 列表
+    val workshopSongs = remember(tracks) {
+        tracks.map { it.toSong() }
+    }
+    val currentSong = remember(state.currentTrack) {
+        state.currentTrack?.toSong()
+    }
     val cover = ShellCoverState(
         title = coverTrack?.let {
             displayTitles[it.id] ?: library.displayTitle(it)
@@ -1230,11 +1278,8 @@ private fun McApp(
         isPlaying = state.isPlaying,
         isPreparing = state.currentTrack != null &&
             (state.isPreparing || state.soundFontLoading),
-        progress = if (state.duration > 0) {
-            (position / state.duration).toFloat().coerceIn(0f, 1f)
-        } else {
-            0f
-        },
+        progress = 0f,
+        progressState = coverProgressState,
     )
 
     // 编辑器解析（当前曲或首曲，后台解析）。双解析降级：
@@ -1336,8 +1381,8 @@ private fun McApp(
                     },
                     Win2Kind.WORKSHOP to {
                         Ui2WorkshopPanel(
-                            currentSong = state.currentTrack?.toSong(),
-                            songs = tracks.map { it.toSong() },
+                            currentSong = currentSong,
+                            songs = workshopSongs,
                             mutedChannels = state.mutedChannels,
                             soloChannels = state.soloChannels,
                             channelUserVolumes = state.channelUserVolumes,

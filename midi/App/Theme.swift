@@ -257,8 +257,8 @@ struct Palette {
     /// 模块卡填充：55% 不透明，叠在 ≈87% 等效窗底上卡区
     /// 等效 ≈94%，卡内文字对比足；桌面图标底同此值，浮在
     /// 莫奈壁纸上靠此 + 描边与窗内卡片同层级语言。
-    var cardFill: Color { isDark ? Color.white.opacity(0.10)
-                                 : Color.white.opacity(0.38) }
+    var cardFill: Color { isDark ? hex(0xF5F0E9).opacity(0.12)
+                                 : hex(0xEFE6D8).opacity(0.55) }
     /// 悬浮条玻璃（任务栏/胶囊浮层）：76% 不透明，叠在
     /// liquidGlass 的 material 之上等效 ≈83%，浮在壁纸/
     /// 窗口之上文字不被下层色块抢读；旧 glassFill 0.07
@@ -272,27 +272,31 @@ struct Palette {
     // 窗内面半透明（26.4.6）：旧版全不透明铺满内容区，把窗口
     // material 玻璃盖死。panel/header/lane 降到 0.5–0.65，
     // 模糊与壁纸透得出来，文字对比仍由窗底+面双层保证。
-    var panel: Color { isDark ? Color.white.opacity(0.08)
-                              : hex(0xF3EDE3).opacity(0.72) }
-    var panelAlt: Color { isDark ? Color.white.opacity(0.13)
-                                 : hex(0xEFE5D6).opacity(0.80) }
-    var titleFocused: Color { isDark ? hex(0x1E1E1E).opacity(0.65)
-                                     : hex(0xEFE5D6).opacity(0.65) }
-    var titleUnfocused: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
-                                       : hex(0xF3EDE3).opacity(0.50) }
+    // 27.8.30 与 DesignTokens 卡面同源抬一档：
+    // 深暖白提亮、浅 EFE6D8/E7D9C4，禁冷白卡。
+    var panel: Color { isDark ? hex(0xF5F0E9).opacity(0.10)
+                              : hex(0xEFE6D8).opacity(0.72) }
+    var panelAlt: Color { isDark ? hex(0xF5F0E9).opacity(0.16)
+                                 : hex(0xE7D9C4).opacity(0.80) }
+    var titleFocused: Color { isDark ? hex(0x2A221C).opacity(0.65)
+                                     : hex(0xE7D9C4).opacity(0.65) }
+    var titleUnfocused: Color { isDark ? hex(0x1A1613).opacity(0.50)
+                                       : hex(0xEFE6D8).opacity(0.50) }
     var headerBG: Color { isDark ? hex(0x0A0A0A).opacity(0.50)
                                  : hex(0xFAF9F5).opacity(0.50) }
 
     // 文字
     var text: Color { isDark ? hex(0xF5F0E9) : hex(0x2D2520) }
-    var secondary: Color { isDark ? hex(0xBEB2A6) : hex(0x6E6258) }
-    // 深 faint 旧 9A8D80 压 panelAlt 仅 4.14:1，
-    // 抬 B0A294（5.38:1，仍弱于 secondary）
-    var faint: Color { isDark ? hex(0xB0A294) : hex(0x65584C) }
-    var border: Color { isDark ? Color.white.opacity(0.14)
-                               : Color.black.opacity(0.16) }
-    var borderStrong: Color { isDark ? Color.white.opacity(0.28)
-                                     : Color.black.opacity(0.30) }
+    // 与 DesignTokens inkSecondary/inkTertiary
+    // 同值（27.8.30）：旧浅 faint 65584C 比
+    // secondary 6E6258 深、层级倒挂，已修正；
+    // 双态暖灰，恒 secondary 深于 faint。
+    var secondary: Color { isDark ? hex(0xC4B5A5) : hex(0x5C4F43) }
+    var faint: Color { isDark ? hex(0xAEA08F) : hex(0x6E6053) }
+    var border: Color { isDark ? hex(0xF5F0E9).opacity(0.18)
+                               : hex(0x2D2520).opacity(0.18) }
+    var borderStrong: Color { isDark ? hex(0xF5F0E9).opacity(0.30)
+                                     : hex(0x2D2520).opacity(0.32) }
 
     // 强调 / 状态：accent 中性化（深色近白 / 浅色近黑），
     // 白（浅色为黑）只给主操作与选中态；危险/静音红克制保留，
@@ -332,8 +336,8 @@ struct Palette {
     // 编辑区
     var laneBG: Color { isDark ? hex(0x0A0A0A).opacity(0.55)
                                : hex(0xFAF9F5).opacity(0.55) }
-    var laneAlt: Color { isDark ? hex(0x141414).opacity(0.50)
-                                : hex(0xF3EDE3).opacity(0.50) }
+    var laneAlt: Color { isDark ? hex(0x2A221C).opacity(0.50)
+                                : hex(0xEFE6D8).opacity(0.50) }
     var grid: Color { isDark ? Color.white.opacity(0.10)
                              : Color.black.opacity(0.12) }
     var gridBar: Color { isDark ? Color.white.opacity(0.30)

@@ -74,6 +74,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
+import ci.kz.kotiya.midiplayer.Win
+import androidx.compose.runtime.State
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import ci.kz.kotiya.midiplayer.core2.CoreLibrary
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
@@ -108,6 +113,9 @@ data class ShellCoverState(
     val accent: Color,
     val isPlaying: Boolean,
     val progress: Float,
+    /** 进度 State 下沉：Dock/小部件读它才重组，父级
+     *  不因逐帧 position 整屏重组；null 时用 progress。 */
+    val progressState: State<Float>? = null,
     /** 解析/SF2 加载中（同 Studio 准备态口径）。 */
     val isPreparing: Boolean = false,
 )
@@ -166,10 +174,10 @@ internal fun shellMochiColors(
     content = content,
     // 零装饰描边：outline 恒透明，靠底色色阶区分
     outline = Color.Transparent,
-    pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.08f),
+    pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.16f),
     glow = Color.White.copy(alpha = 0.12f),
     disabledContainer = container,
-    disabledContent = content.copy(alpha = 0.38f),
+    disabledContent = Win.TextDisabled,
 )
 
 /**
@@ -188,6 +196,8 @@ internal fun windowContextMenuItems(
     onToggleMaximize: () -> Unit,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
+    canRemoveFromTaskbar: Boolean = false,
+    onRemoveFromTaskbar: () -> Unit = {},
 ): List<MochiItem> {
     val items = mutableListOf<MochiItem>()
     when {
@@ -234,6 +244,17 @@ internal fun windowContextMenuItems(
                 onClick = onMinimize,
             )
         }
+    }
+    if (canRemoveFromTaskbar) {
+        items += MochiItem(
+            label = "从任务栏移除",
+            icon = { tint ->
+                MochiLucideIcon("pin-off", tint = tint, size = 20.dp)
+            },
+            onClick = onRemoveFromTaskbar,
+        )
+    }
+    if (running) {
         items += MochiItem(
             label = "关闭窗口",
             destructive = true,
@@ -275,6 +296,9 @@ fun ShellDock(
     desktopWidthDp: Float = 1280f,
     ambient: AmbientLayer = AmbientLayer(),
     phoneMode: Boolean = false,
+    /** 平板真任务栏：左下「全部」+ 窗口图标条（成员制，
+     *  关窗/最小化图标保留）；手机 Dock 同成员同标识。 */
+    tabletMode: Boolean = false,
 ) {
     // 图标槽随屏宽分档（窄屏 44 / 手机平板 48 / 横屏 50 /
     // 大平板 52），触控区始终 >=44dp；窗口开多了图标行
@@ -289,13 +313,10 @@ fun ShellDock(
         desktopWidthDp < 400f -> 44.dp
         else -> 48.dp
     }
-    // 隐藏模块即时从 Dock 消失（固定位与运行位都不列）
-    val pinned = listOf(
-        Win2Kind.LIBRARY, Win2Kind.WORKSHOP, Win2Kind.SEARCH, Win2Kind.CONTROL,
-    ).filter { it !in hiddenKinds }
-    val running = Win2Kind.entries.filter {
-        it !in pinned && it !in hiddenKinds && manager.state(it).open
-    }
+    // 任务栏成员制：固定四窗 + 打开过的窗（持久化），
+    // 关窗/最小化图标不消失；隐藏模块即时不列
+    val members = manager.taskbarMembers
+        .filter { it !in hiddenKinds }
     // 选中同源（Mochi 规范）：选中底块/前景全走库默认，
     // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
     val selectedBg = Color.Black // 27.8.21 同iOS黑滑块白字
@@ -316,7 +337,7 @@ fun ShellDock(
             // tint 无模糊，与窗口/开始菜单不一致）；有模糊垫底
             // tint 略降透出环境光，API<31 自动降级纯 tint。
             .windowGlassBlur(ambient, ShellTokens.DockCorner.value) { false }
-            .background(ShellTokens.GlassTint.copy(alpha = 0.18f)) // 27.8.20 同iOS胶囊透玻璃
+            .background(ShellTokens.GlassTint.copy(alpha = 0.60f)) // tint 抬高：图标/底线在亮壁纸上可辨
             .padding(horizontal = ShellTokens.TitleGap),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
@@ -326,6 +347,7 @@ fun ShellDock(
             // 开/关菜单是状态改变，轻点震一次
             clickHaptic = true,
             size = slotDp,
+            width = if (tabletMode) slotDp + 52.dp else slotDp,
             // 同心内缩：外圆角 28 − 横向内边距 8 = 20
             shape = MochiRoundedRectangle(ShellTokens.DockInnerCorner),
             container = if (startMenuOpen) {
@@ -342,9 +364,32 @@ fun ShellDock(
             contentDescription = "开始菜单",
             stateDescription = if (startMenuOpen) "已打开" else "已关闭",
         ) {
-            WindowsMark(
-                color = if (startMenuOpen) selectedFg else ShellTokens.TextPrimary,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement =
+                    Arrangement.spacedBy(ShellTokens.IconGap),
+            ) {
+                WindowsMark(
+                    color = if (startMenuOpen) {
+                        selectedFg
+                    } else {
+                        ShellTokens.TextPrimary
+                    },
+                )
+                if (tabletMode) {
+                    Text(
+                        "全部",
+                        color = if (startMenuOpen) {
+                            selectedFg
+                        } else {
+                            ShellTokens.TextPrimary
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         DockDivider()
         Row(
@@ -354,7 +399,7 @@ fun ShellDock(
             horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (kind in pinned + running) {
+            for (kind in members) {
                 DockIcon(
                     kind = kind,
                     slotDp = slotDp,
@@ -403,9 +448,9 @@ fun ShellDock(
                 contentAlignment = Alignment.Center,
             ) {
                 DuetProgressRing(
-                    progress = cover.progress.coerceIn(0f, 1f),
+                    progress = (cover.progressState?.value ?: cover.progress).coerceIn(0f, 1f),
                     color = ShellTokens.TextPrimary,
-                    trackColor = ShellTokens.TextPrimary.copy(alpha = 0.25f),
+                    trackColor = ShellTokens.TextPrimary.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(
@@ -474,6 +519,7 @@ private fun DockDivider() {
 private fun DockNativeButton(
     onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp,
+    width: androidx.compose.ui.unit.Dp = size,
     clickHaptic: Boolean = false,
     shape: androidx.compose.ui.graphics.Shape,
     container: Color,
@@ -510,7 +556,7 @@ private fun DockNativeButton(
     )
     Box(
         Modifier
-            .size(size)
+            .size(width = width, height = size)
             // 指尖形变在最外层：整钮（含底色）一起弹性
             // 形变，现有缩放/波纹/加深原样保留叠加
             .graphicsLayer {
@@ -589,7 +635,25 @@ private fun DockIcon(
                     },
                     onClick = { menuAction { manager.open(kind) } },
                 ),
-            )
+            ) + if (!running && kind !in Win2Manager.PinnedKinds) {
+                listOf(
+                    MochiItem(
+                        label = "从任务栏移除",
+                        icon = { tint ->
+                            MochiLucideIcon(
+                                "pin-off", tint = tint, size = 20.dp,
+                            )
+                        },
+                        onClick = {
+                            menuAction {
+                                manager.removeFromTaskbar(kind)
+                            }
+                        },
+                    ),
+                )
+            } else {
+                emptyList()
+            }
         } else {
             windowContextMenuItems(
                 kind = kind,
@@ -603,6 +667,11 @@ private fun DockIcon(
                 },
                 onMinimize = { menuAction { manager.minimize(kind) } },
                 onClose = { menuAction { manager.close(kind) } },
+                canRemoveFromTaskbar = !running &&
+                    kind !in Win2Manager.PinnedKinds,
+                onRemoveFromTaskbar = {
+                    menuAction { manager.removeFromTaskbar(kind) }
+                },
             )
         },
         shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
@@ -621,29 +690,62 @@ private fun DockIcon(
             },
             contentDescription = kind.title,
             stateDescription = when {
-                focused -> if (phoneMode) "当前页面" else "当前窗口"
+                minimized && maximized -> "已最小化，全屏"
                 minimized -> "已最小化"
+                focused && maximized -> "当前窗口，全屏"
+                focused -> if (phoneMode) "当前页面" else "当前窗口"
+                maximized -> "已打开，全屏"
                 running -> "已打开"
                 else -> "未打开"
             },
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val density = LocalDensity.current
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    // 上报图标中心（桌面 dp）：Genie 飞向此处
+                    val pos = coords.positionInRoot()
+                    with(density) {
+                        manager.reportTaskbarIcon(
+                            kind,
+                            (pos.x + coords.size.width / 2f).toDp().value,
+                            (pos.y + coords.size.height / 2f).toDp().value,
+                        )
+                    }
+                },
+            ) {
+                // 状态标识 2dp 底线条（不用圆点）：聚焦黑底
+                // 白条 / 打开主色条 / 全屏橙长条 / 最小化橙
+                // 短条+图标变淡 / 已关闭最淡无条
                 MochiLucideIcon(kind.iconName(), tint = when {
                         focused -> selectedFg
+                        minimized ->
+                            ShellTokens.TextPrimary.copy(alpha = 0.55f)
                         running -> ShellTokens.TextPrimary
-                        else -> ShellTokens.TextPrimary.copy(alpha = 0.62f)
+                        else ->
+                            ShellTokens.TextPrimary.copy(alpha = 0.38f)
                     }, size = 23.dp)
-                Spacer(Modifier.height(ShellTokens.IconGap))
+                Spacer(Modifier.height(3.dp))
                 Box(
                     Modifier
-                        .size(5.dp)
+                        .width(
+                            when {
+                                !running -> 0.dp
+                                minimized -> 12.dp
+                                maximized -> 32.dp
+                                focused -> 24.dp
+                                else -> 20.dp
+                            },
+                        )
+                        .height(2.dp)
                         .background(
                             when {
                                 !running -> Color.Transparent
+                                minimized || maximized -> Win.Accent
                                 focused -> selectedFg
-                                else -> ShellTokens.TextPrimary
+                                else -> Win.Accent
                             },
-                            MochiCapsule,
+                            MochiRoundedRectangle(1.dp),
                         ),
                 )
             }
@@ -953,6 +1055,26 @@ fun StartMenu(
                             onDismiss()
                         },
                     )
+                    // 已最小化分区：点磁贴还原（全屏最小化
+                    // 还原回全屏），不与已固定混排找不到
+                    val minimizedKinds = kinds.filter {
+                        manager.state(it).open &&
+                            manager.state(it).minimized
+                    }
+                    if (minimizedKinds.isNotEmpty()) {
+                        Spacer(Modifier.height(ShellTokens.Gap))
+                        SectionHeader("已最小化", "点按还原")
+                        Spacer(Modifier.height(ShellTokens.TitleGap))
+                        PinnedGrid(
+                            kinds = minimizedKinds,
+                            columns = columns,
+                            manager = manager,
+                            onOpen = {
+                                manager.open(it)
+                                onDismiss()
+                            },
+                        )
+                    }
                     Spacer(Modifier.height(ShellTokens.Gap))
                     SectionHeader("推荐")
                     Spacer(Modifier.height(ShellTokens.TitleGap))
@@ -1266,6 +1388,10 @@ private fun PinnedGrid(
                     PinnedTile(
                         kind = kind,
                         running = manager.state(kind).open,
+                        minimized = manager.state(kind).minimized,
+                        maximized = manager.state(kind).maximized,
+                        focused = manager.focused == kind &&
+                            !manager.state(kind).minimized,
                         modifier = Modifier.weight(1f),
                     ) { onOpen(kind) }
                 }
@@ -1282,6 +1408,9 @@ private fun PinnedTile(
     kind: Win2Kind,
     running: Boolean,
     modifier: Modifier = Modifier,
+    minimized: Boolean = false,
+    maximized: Boolean = false,
+    focused: Boolean = false,
     onClick: () -> Unit,
 ) {
     // MochiSurface 整块可点：按压指示+焦点环由库给，
@@ -1293,7 +1422,15 @@ private fun PinnedTile(
             .heightIn(min = 88.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = kind.title
-                stateDescription = if (running) "已打开" else "未打开"
+                stateDescription = when {
+                    minimized && maximized -> "已最小化，全屏，点按还原"
+                    minimized -> "已最小化，点按还原"
+                    focused && maximized -> "当前窗口，全屏"
+                    focused -> "当前窗口"
+                    maximized -> "已打开，全屏"
+                    running -> "已打开"
+                    else -> "未打开"
+                }
             },
         shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
         color = Color.Transparent,
@@ -1310,7 +1447,14 @@ private fun PinnedTile(
             Box(contentAlignment = Alignment.BottomCenter) {
                 // 图标砖：MochiSurface 换芯（原自绘 clip+background）
                 MochiSurface(
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(40.dp)
+                        .graphicsLayer {
+                            alpha = when {
+                                minimized -> 0.55f
+                                !running -> 0.75f
+                                else -> 1f
+                            }
+                        },
                     shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
                     color = kind.tileColor(),
                     contentColor = Color.White,
@@ -1322,12 +1466,30 @@ private fun PinnedTile(
                         MochiLucideIcon(kind.iconName(), tint = Color.White, size = 21.dp)
                     }
                 }
+                // 磁贴状态标识同任务栏：2dp 底线条不用圆点
                 if (running) {
                     Box(
                         Modifier
                             .padding(bottom = 3.dp)
-                            .size(5.dp)
-                            .background(ShellTokens.TextPrimary, MochiCapsule),
+                            .width(
+                                when {
+                                    minimized -> 10.dp
+                                    maximized -> 28.dp
+                                    focused -> 22.dp
+                                    else -> 18.dp
+                                },
+                            )
+                            .height(2.dp)
+                            .background(
+                                if (minimized || maximized) {
+                                    Win.Accent
+                                } else if (focused) {
+                                    ShellTokens.TextPrimary
+                                } else {
+                                    Win.Accent
+                                },
+                                MochiRoundedRectangle(1.dp),
+                            ),
                     )
                 }
             }
@@ -1452,7 +1614,7 @@ private fun ImportChip(
         },
         style = MochiButtonStyle.Tonal,
         colors = shellMochiColors(
-            container = ShellTokens.TextPrimary.copy(alpha = 0.09f),
+            container = ShellTokens.TextPrimary.copy(alpha = 0.14f),
             content = ShellTokens.TextPrimary,
         ),
         cornerRadius = ShellTokens.CornerSmall,
@@ -1484,7 +1646,7 @@ private fun EmptyLine(text: String) {
         },
         message = "换个关键词试试",
         icon = {
-            MochiLucideIcon("search", tint = ShellTokens.TextSecondary, size = 28.dp)
+            MochiLucideIcon("search", tint = Win.Accent, size = 28.dp)
         },
     )
 }

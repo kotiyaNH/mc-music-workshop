@@ -35,6 +35,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -52,8 +54,6 @@ import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 import ci.kz.kotiya.midiplayer.Win
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
-import ui.feice.mochi.basic.MochiButton
-import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
@@ -168,7 +168,15 @@ fun ShellRoot(
         } else if (isPhoneForm) {
             manager.open(Win2Kind.LIBRARY)
         } else {
-            manager.focused?.let { manager.minimize(it) }
+            // 返回键先退全屏、再最小化（不一键把全屏窗
+            // 直接收进任务栏，用户找不到退路）
+            manager.focused?.let { kind ->
+                if (manager.state(kind).maximized) {
+                    manager.toggleMaximize(kind)
+                } else {
+                    manager.minimize(kind)
+                }
+            }
         }
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -268,7 +276,14 @@ fun ShellRoot(
                                 // 靠色阶与桌面区分、无装饰描边
                                 MochiSurface(
                                     modifier = Modifier
-                                        .size(ShellTokens.TouchTarget),
+                                        .size(ShellTokens.TouchTarget)
+                                        .graphicsLayer {
+                                            alpha = if (state.minimized) {
+                                                0.55f
+                                            } else {
+                                                1f
+                                            }
+                                        },
                                     shape = MochiRoundedRectangle(
                                         ShellTokens.CornerSmall,
                                     ),
@@ -284,6 +299,35 @@ fun ShellRoot(
                                     ) {
                                         MochiLucideIcon(kind.iconName(), tint = ShellTokens.TextPrimary, size = 24.dp)
                                     }
+                                }
+                                // 桌面图标状态标识：2dp 底线条
+                                // （最小化橙短条/全屏橙长条/
+                                // 打开主色条），不用圆点
+                                if (state.open) {
+                                    Spacer(
+                                        Modifier.height(
+                                            ShellTokens.IconGap,
+                                        ),
+                                    )
+                                    Box(
+                                        Modifier
+                                            .width(
+                                                when {
+                                                    state.minimized ->
+                                                        12.dp
+                                                    state.maximized ->
+                                                        32.dp
+                                                    else -> 20.dp
+                                                },
+                                            )
+                                            .height(2.dp)
+                                            .background(
+                                                Win.Accent,
+                                                MochiRoundedRectangle(
+                                                    1.dp,
+                                                ),
+                                            ),
+                                    )
                                 }
                                 Spacer(Modifier.height(ShellTokens.IconGap))
                                 Text(
@@ -357,9 +401,10 @@ fun ShellRoot(
                     )
                     Spacer(Modifier.height(ShellTokens.TitleGap))
                     MochiProgressBar(
-                        progress = cover.progress.coerceIn(0f, 1f),
+                        progress = (cover.progressState?.value
+                            ?: cover.progress).coerceIn(0f, 1f),
                         color = cover.accent,
-                        trackColor = ShellTokens.TextPrimary.copy(alpha = 0.18f),
+                        trackColor = ShellTokens.TextPrimary.copy(alpha = 0.40f),
                         height = 4.dp,
                     )
                 }
@@ -417,6 +462,8 @@ fun ShellRoot(
                         desktopHeightDp = desktopH,
                         ambient = ambient,
                         manager = manager,
+                        genieTargetDp =
+                            manager.taskbarIconCenters[kind],
                     ) {
                         effectiveContent.getValue(kind).invoke()
                     }
@@ -449,17 +496,33 @@ fun ShellRoot(
         // 整层失效的嫌疑面，27.8.11 拆掉）。
         Box(
             Modifier
-                .align(Alignment.BottomCenter)
+                .align(
+                    if (isPhone) {
+                        Alignment.BottomCenter
+                    } else {
+                        Alignment.BottomStart
+                    },
+                )
                 .padding(
                     // 菜单底边距 Dock 顶（56+16=72）只留
                     // TitleGap 8：BottomSafeInset 已含 16 呼吸，
                     // 再 +TitleGap 是双重避让（间隙变 24）。
+                    // 平板菜单贴左下任务栏上方，与「全部」对齐。
+                    start = if (isPhone) {
+                        0.dp
+                    } else {
+                        ShellTokens.PageMargin
+                    },
                     bottom = ShellTokens.DockHeight +
                         ShellTokens.DockBottomMargin +
                         ShellTokens.TitleGap,
                 )
                 .zIndex(1_000_001f),
-            contentAlignment = Alignment.BottomCenter,
+            contentAlignment = if (isPhone) {
+                Alignment.BottomCenter
+            } else {
+                Alignment.BottomStart
+            },
         ) {
             StartMenu(
                 visible = startMenuOpen,
@@ -506,41 +569,82 @@ fun ShellRoot(
                 )
             }
         } else {
-            // 平板无导航栏：左下单颗液态玻璃「全部」钮开
-            // 开始菜单，桌面图标/小部件照常，入口不丢
+            // 平板真任务栏：底部左下「全部」+ 窗口图标条
+            // （复用 ShellDock tabletMode，成员制持久化，
+            // 关窗/最小化图标保留，点按 dockTap 还原）
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
-                    .padding(
-                        start = ShellTokens.PageMargin,
-                        bottom = ShellTokens.DockBottomMargin,
-                    )
+                    .padding(start = ShellTokens.PageMargin)
                     .zIndex(1_000_002f),
             ) {
-                MochiButton(
-                    onClick = { startMenuOpen = !startMenuOpen },
-                    modifier = Modifier.semantics(
-                        mergeDescendants = true,
-                    ) {
-                        contentDescription = "全部窗口与导入"
-                        stateDescription =
-                            if (startMenuOpen) "已打开" else "已关闭"
-                    },
-                    style = MochiButtonStyle.Glass,
-                    minHeight = ShellTokens.TouchTarget,
-                ) {
-                    MochiLucideIcon(
-                        "layout-grid",
-                        tint = ShellTokens.TextPrimary,
-                        size = 20.dp,
+                ShellDock(
+                    manager = manager,
+                    hiddenKinds = hiddenKinds,
+                    cover = cover,
+                    startMenuOpen = startMenuOpen,
+                    onToggleStartMenu = { startMenuOpen = !startMenuOpen },
+                    onCoverClick = onCoverClick,
+                    onDismissStartMenu = { startMenuOpen = false },
+                    desktopWidthDp = desktopW,
+                    ambient = ambient,
+                    tabletMode = true,
+                )
+            }
+        }
+
+        // 最小化提示条：明示还原路径，可点还原，4 秒自消
+        val hintKind = manager.lastMinimized
+        if (hintKind != null && manager.state(hintKind).minimized) {
+            LaunchedEffect(hintKind) {
+                kotlinx.coroutines.delay(4000)
+                manager.clearMinimizeHint()
+            }
+            Box(
+                Modifier
+                    .align(
+                        if (isPhone) {
+                            Alignment.BottomCenter
+                        } else {
+                            Alignment.BottomStart
+                        },
                     )
-                    Text(
-                        "全部",
-                        color = ShellTokens.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                    .padding(
+                        start = if (isPhone) {
+                            0.dp
+                        } else {
+                            ShellTokens.PageMargin
+                        },
+                        bottom = ShellTokens.DockHeight +
+                            ShellTokens.DockBottomMargin +
+                            ShellTokens.TitleGap,
                     )
-                }
+                    .zIndex(1_000_003f)
+                    .background(
+                        Win.SelectedBg,
+                        MochiRoundedRectangle(ShellTokens.CornerSmall),
+                    )
+                    .clickable {
+                        manager.open(hintKind)
+                    }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription =
+                            "${hintKind.title} 已最小化，" +
+                                "点任务栏图标还原，点此还原"
+                    }
+                    .padding(
+                        horizontal = ShellTokens.CardPadding,
+                        vertical = 12.dp,
+                    ),
+            ) {
+                Text(
+                    "${hintKind.title} 已最小化，点任务栏图标还原",
+                    color = Win.SelectedFg,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
             }

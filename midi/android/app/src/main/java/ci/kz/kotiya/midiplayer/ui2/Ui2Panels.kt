@@ -93,7 +93,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButton
-import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -101,8 +100,6 @@ import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.basic.MochiWavyProgressBar
 import ui.feice.mochi.basic.MochiIconButton
-import ui.feice.mochi.basic.MochiSlider
-import ui.feice.mochi.basic.MochiSliderDefaults
 
 /**
  * UI2 面板（安卓 DAW 改造）：音轨 / 钢琴卷帘 / 混音统一电脑 DAW 样式——
@@ -152,7 +149,12 @@ internal fun Ui2EmptyPanel(
         Modifier.fillMaxSize().padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .background(Ui2.CardFillSoft, Ui2.InnerRadius)
+                .padding(16.dp),
+        ) {
             MochiEmptyState(
                 title = if (title.length > 12) "暂时打不开" else title,
                 message = if (title.length > 12) title else null,
@@ -229,18 +231,16 @@ private fun Ui2ToolButton(
     } else {
         MochiButtonStyle.Tonal
     }
+    // 选中收敛：强选中黑底白字，主操作橙底 OnAccent，
+    // 弱选中走 SelectedSoft（Ui2Chip/分段同口径）
     val container = when {
-        accent && Win.isDark -> Color.White
-        accent -> Color(0xFF2D2520)
-        selected -> MochiDefaults.selectedIndicator()
+        accent -> Win.Accent
+        selected -> Win.SelectedBg
         else -> Ui2.CardFillSoft
     }
-    // accent 底深色白/浅色近黑，字必须反色配对：
-    // Win.OnAccent 恒白会白字白底（深色播放键不可见）
     val emphasizedContent = when {
-        accent && Win.isDark -> Color(0xFF2D2520)
-        accent -> Color.White
-        else -> MochiDefaults.selectedContent(false)
+        accent -> Win.OnAccent
+        else -> Win.SelectedFg
     }
     MochiButton(
         onClick = onClick,
@@ -259,8 +259,12 @@ private fun Ui2ToolButton(
         colors = MochiButtonDefaults.colors(style).copy(
             container = container,
             content = if (emphasized) emphasizedContent else Win.TextMain,
-            outline = Color.Transparent,
-            disabledContainer = Ui2.CardFillSoft,
+            outline = if (emphasized) {
+                Color.Transparent
+            } else {
+                Win.ButtonBorder
+            },
+            disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
             disabledContent = Win.TextDisabled,
         ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -328,27 +332,30 @@ private fun Ui2MsButton(
         style = style,
         colors = MochiButtonDefaults.colors(style).copy(
             container = if (selected) selectedBg else Ui2.CardFillSoft,
-            content = if (selected) selectedFg else Win.TextDim,
-            outline = Color.Transparent,
+            content = if (selected) selectedFg else Win.TextMain,
+            outline = if (selected) {
+                Color.Transparent
+            } else {
+                Win.ButtonBorder
+            },
         ),
         size = 48.dp,
     ) {
         Text(
             text,
-            color = if (selected) selectedFg else Win.TextDim,
+            color = if (selected) selectedFg else Win.TextMain,
             fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         )
     }
 }
 
 /**
- * 轨道头迷你滑杆（音量/声像/主音量）：MochiSlider 换芯，
- * 值域与拖动回调不变（音量 0..1 线性、声像 -1..1，库内无 dB 换算）。
- * 声像双极传 origin=0：填充从中心起、中心刻度、过中心触感，
- * 并以 detent 吸附正中（C 位好找）；旧版点按跳值改为库的相对拖动，
- * 按在哪都能拖、不误跳。轨道头行高 28dp 钳制库的 44dp 触控高
- * （拇指 24dp 仍完整），主音量传 44dp 用满触控区。
- * 手势偏竖向不消费，不抢轨道头纵向滚动（库行为）。
+ * 轨道头迷你推子（音量/声像/主音量）：自研 Ui2Slider
+ * 绝对定位即时跟随（MochiSlider 相对拖动是跟手差的
+ * 根因之一），行高 36、轨道 8dp 加宽、小 slop 轴锁。
+ * 拖动本地态即时显示数值；回调父级（CorePlayer 状态/
+ * 落盘）40ms 节流、松手必发终值，不逐帧重组 DAW。
+ * 声像双极 origin=0 + 正中吸附。
  */
 @Composable
 private fun Ui2MiniSlider(
@@ -358,10 +365,16 @@ private fun Ui2MiniSlider(
     range: ClosedFloatingPointRange<Float>,
     accent: Color,
     labelWidth: androidx.compose.ui.unit.Dp = 28.dp,
-    sliderHeight: androidx.compose.ui.unit.Dp = 28.dp,
+    sliderHeight: androidx.compose.ui.unit.Dp = 36.dp,
+    formatValue: ((Float) -> String)? = null,
     onValueChange: (Float) -> Unit,
 ) {
     val bipolar = range.start < 0f && range.endInclusive > 0f
+    var local by remember { mutableStateOf<Float?>(null) }
+    var lastSentMs by remember { mutableStateOf(0L) }
+    var pending by remember { mutableStateOf<Float?>(null) }
+    val displayText = local?.let { formatValue?.invoke(it) }
+        ?: valueText
     Row(
         Modifier.fillMaxWidth().height(sliderHeight),
         verticalAlignment = Alignment.CenterVertically,
@@ -370,23 +383,41 @@ private fun Ui2MiniSlider(
             label, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
             modifier = Modifier.width(labelWidth),
         )
-        MochiSlider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
-            modifier = Modifier.weight(1f).height(sliderHeight)
+        Ui2Slider(
+            value = (local ?: value)
+                .coerceIn(range.start, range.endInclusive),
+            onValueChange = { v ->
+                local = v
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastSentMs >= 40L) {
+                    lastSentMs = now
+                    pending = null
+                    onValueChange(v)
+                } else {
+                    pending = v
+                }
+            },
+            onValueChangeFinished = {
+                pending?.let { onValueChange(it) }
+                pending = null
+                lastSentMs = 0L
+                local = null
+            },
+            modifier = Modifier.weight(1f)
                 .semantics {
-                    contentDescription = "$label，当前 $valueText"
+                    contentDescription = "$label，当前 $displayText"
                 },
             valueRange = range,
             origin = if (bipolar) 0f else null,
             detents = if (bipolar) listOf(0f) else emptyList(),
-            colors = MochiSliderDefaults.colors(
-                activeTrack = accent,
-                inactiveTrack = Win.ButtonBg,
-            ),
+            activeTrack = accent,
+            inactiveTrack = Win.TextDim.copy(alpha = 0.45f),
+            trackHeight = 8.dp,
+            height = sliderHeight,
         )
         Text(
-            valueText, color = Win.TextDim, fontSize = 11.sp, maxLines = 1,
+            displayText, color = Win.TextDim, fontSize = 11.sp,
+            maxLines = 1,
             textAlign = TextAlign.End,
             modifier = Modifier.width(38.dp),
         )
@@ -477,9 +508,11 @@ private fun Ui2TrackHeader(
         Spacer(Modifier.height(2.dp))
         Ui2MiniSlider(
             "音量", "${(volume * 100).roundToInt()}%", volume, 0f..1f, color,
+            formatValue = { "${(it * 100).roundToInt()}%" },
         ) { CorePlayer.setChannelVolume(ch.channel, it) }
         Ui2MiniSlider(
             "声像", ui2PanText(pan), pan, -1f..1f, color,
+            formatValue = { ui2PanText(it) },
         ) { CorePlayer.setChannelPan(ch.channel, it) }
     }
 }
@@ -908,8 +941,11 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                     "主音量",
                                     "${(state.masterVolume * 100).roundToInt()}%",
                                     state.masterVolume, 0f..1f,
-                                    Ui2.Accent, labelWidth = 42.dp,
+                                    Win.Accent, labelWidth = 42.dp,
                                     sliderHeight = 44.dp,
+                                    formatValue = {
+                                        "${(it * 100).roundToInt()}%"
+                                    },
                                 ) { CorePlayer.setMasterVolume(it) }
                             }
                             Spacer(Modifier.width(16.dp))
@@ -930,8 +966,11 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                         "${(state.masterVolume * 100)
                                             .roundToInt()}%",
                                         state.masterVolume, 0f..1f,
-                                        Ui2.Accent, labelWidth = 42.dp,
+                                        Win.Accent, labelWidth = 42.dp,
                                         sliderHeight = 44.dp,
+                                        formatValue = {
+                                            "${(it * 100).roundToInt()}%"
+                                        },
                                     ) { CorePlayer.setMasterVolume(it) }
                                 }
                                 Spacer(Modifier.width(8.dp))
@@ -1763,7 +1802,7 @@ internal fun Ui2ScorePanel(
                 for (ch in parsed.channels) {
                     val sel = channel == ch.channel
                     // 通道卡：Mochi 实色按钮换芯（圆角 16 与内层档同），
-                    // 选中走 MochiDefaults 同源；两行文案左对齐占满宽
+                    // 选中黑底白字；两行文案左对齐占满宽
                     val chanStyle = if (sel) {
                         MochiButtonStyle.Filled
                     } else {
@@ -1782,12 +1821,12 @@ internal fun Ui2ScorePanel(
                         style = chanStyle,
                         colors = MochiButtonDefaults.colors(chanStyle).copy(
                             container = if (sel) {
-                                MochiDefaults.selectedIndicator()
+                                Win.SelectedBg
                             } else {
                                 Ui2.CardFillSoft
                             },
                             content = if (sel) {
-                                MochiDefaults.selectedContent(false)
+                                Win.SelectedFg
                             } else {
                                 Win.TextMain
                             },
@@ -1803,7 +1842,7 @@ internal fun Ui2ScorePanel(
                             Text(
                                 "通道 ${ch.channel + 1}",
                                 color = if (sel) {
-                                    MochiDefaults.selectedContent(false)
+                                    Win.SelectedFg
                                 } else {
                                     Win.TextMain
                                 },
@@ -1814,7 +1853,7 @@ internal fun Ui2ScorePanel(
                             Text(
                                 ui2InstrumentName(ch),
                                 color = if (sel) {
-                                    MochiDefaults.selectedContent(false).copy(alpha = 0.75f)
+                                    Win.SelectedFg.copy(alpha = 0.85f)
                                 } else {
                                     Win.TextDim
                                 },
@@ -1911,8 +1950,8 @@ internal fun Ui2ScorePanel(
                     MochiWavyProgressBar(
                         progress = null,
                         modifier = Modifier.width(180.dp),
-                        color = Win.AccentBright,
-                        trackColor = Win.ButtonBg,
+                        color = Win.Accent,
+                        trackColor = Win.TextDim.copy(alpha = 0.45f),
                     )
                 }
             }

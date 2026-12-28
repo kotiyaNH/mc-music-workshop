@@ -133,7 +133,7 @@ private const val FP_NEAR = 0.12f
 private const val FP_SPEED = 7f
 
 /** 拖动转视角灵敏度（弧度/像素）。 */
-private const val FP_LOOK_SENS = 0.005f
+private const val FP_LOOK_SENS = 0.0075f
 
 /** 俯仰上限（弧度，约 83°），防翻转。 */
 private const val FP_PITCH_MAX = 1.45f
@@ -1254,8 +1254,13 @@ private fun FpCanvas(
                                     viewConfiguration.touchSlop
                             ) {
                                 dragging = true
-                            }
-                            if (dragging) {
+                                // slop 累积位移整段补回：过阈值
+                                // 首帧视角跟到手指，不丢 slop
+                                // 距离、不滞后一截
+                                val total = change.position - startPos
+                                state.look(total.x, total.y)
+                                change.consume()
+                            } else if (dragging) {
                                 state.look(delta.x, delta.y)
                                 change.consume()
                             }

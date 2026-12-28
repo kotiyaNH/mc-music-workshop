@@ -2410,12 +2410,13 @@ struct UI2WorkshopView: View {
     }
 
     /// 卡色跟主题：浅色统一浅暖卡（奶油纸上
-    /// F7F1E8→EFE5D6，深字），不再每步一深色
+    /// F7F1E8→E7D9C4 同 cardStrong，深字），
+    /// 不再每步一深色
     /// 彩虹；深色保留暖棕卡白字。编号橙点缀。
     private func cardColors(_ step: UI2WorkshopStep) -> [Color] {
         guard colorScheme == .light else { return step.colors }
         return [DesignTokens.themed(hex: 0xF7F1E8),
-                DesignTokens.themed(hex: 0xEFE5D6)]
+                DesignTokens.themed(hex: 0xE7D9C4)]
     }
 
     private func stepSummary(_ step: UI2WorkshopStep) -> String {
