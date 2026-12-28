@@ -317,7 +317,7 @@ enum UI2PipelineMethod: String, CaseIterable, Identifiable {
         case .towerInject:
             return "命令方块塔注入已有存档副本"
         case .world:
-            return "新建世界，塔已预生成；格式跟随语法：网易 zip / 国际 .mcworld（07 只出当前语法那一种）"
+            return "新建世界，塔已预生成；网易 zip 与国际 .mcworld 都可选，不按语法过滤"
         case .structure:
             return ".mcstructure，勾多首自动批量打包"
         case .archiveMusic:
@@ -4226,6 +4226,9 @@ struct UI2WorkshopView: View {
                     : ""))
                 .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.8))
+            if method != .structure {
+                saveEncryptionSelector
+            }
             ForEach(visibleExportKinds) { kind in
                 exportButton(kind)
             }
@@ -4282,15 +4285,13 @@ struct UI2WorkshopView: View {
     }
 
     /// 其它导出格式（注入所选歌/导出行为包
-    /// 已在 06 步主按钮，不在这里重复列）；
-    /// 世界包按语法排第一。
-    /// 07 只显开局所选方式的那一种格式。
+    /// 已在 06 步主按钮，不在这里重复列）。
+    /// 世界包两种格式恒都可选，不按语法过滤：
+    /// 有什么用什么，用户自己选。
     private var visibleExportKinds: [WCExportKind] {
         switch method {
         case .towerInject: return [.injectSave]
-        case .world:
-            return [session.commandStyle == .international
-                    ? .mcworld : .flatWorld]
+        case .world: return [.flatWorld, .mcworld]
         case .structure: return [.structure]
         default: return []
         }

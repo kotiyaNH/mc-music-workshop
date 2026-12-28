@@ -383,7 +383,7 @@ private enum class Ui2PipelineMethod(
     ),
     WORLD(
         "世界包导出",
-        "新建世界，塔已预生成；格式跟随语法：网易 zip / 国际 .mcworld（07 只出当前语法那一种）",
+        "新建世界，塔已预生成；网易 zip 与国际 .mcworld 都可选，不按语法过滤",
         listOf(0, 1, 2, 3, 4, 6),
     ),
     STRUCTURE(

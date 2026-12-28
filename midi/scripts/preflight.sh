@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.30}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-128}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-94}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.31}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-129}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-95}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -871,7 +871,7 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.30.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
+head -1 docs/release-27.8.31.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -1248,6 +1248,22 @@ grep -q "changedToUpIgnoreConsumed()" midi/android/app/src/main/java/ci/kz/kotiy
 grep -q "itemsIndexed as gridItemsIndexed" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊gridItemsIndexed导入丢失"
 grep -q "key = { index, item ->" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊批量歌单index/item key丢失"
 echo "安卓真错回归门通过"
+
+say "6ai. 导出格式不按语法过滤门 (27.8.31)"
+# kotiya真机:世界包导出只出当前语法那一种不行,有什么用什么都可选。
+# iOS恒双格式,安卓本就双格式锁死不回退,文案禁旧过滤口径。
+grep -q "case .world: return \[.flatWorld, .mcworld\]" midi/App/UI2/WorkshopUI.swift || bad "iOS世界包未恒显双格式"
+grep -q "Ui2ExportKind.FLAT_ZIP," midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓世界包双格式丢失"
+grep -q "Ui2ExportKind.MCWORLD," midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓mcworld格式丢失"
+! grep -rn "07 只出当前语法\|格式跟随语法" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "导出格式旧过滤口径残留"
+grep -q "\[.structure, .flatWorld, .mcworld, .functionPack\]" midi/App/UI2/UI2Features.swift || bad "iOS批量导出格式被过滤"
+grep -q "BatchKind.entries.map" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Features.kt || bad "安卓批量导出格式被过滤"
+[ "$(grep -c "saveEncryptionSelector" midi/App/UI2/WorkshopUI.swift)" -ge 3 ] || bad "iOS07步加密选择器丢失(用户自选)"
+# 不许重复加密/解密:transform逐文件按魔数判状态,已是目标状态原样
+grep -q "isEncrypted(data)" midi/App/WorkshopCore/WorkshopSaveCrypto.swift || bad "iOS transform缺已加密原样守卫"
+grep -q "decrypt(data, key: key) ?? data" midi/App/WorkshopCore/WorkshopSaveCrypto.swift || bad "iOS transform缺明文不重复解密守卫"
+grep -q "if (hasMagic(data))" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/SaveCrypto.kt || bad "安卓transform缺已加密原样守卫"
+echo "导出格式全可选门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

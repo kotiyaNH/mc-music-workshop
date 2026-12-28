@@ -3,6 +3,12 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.31 导出格式不按语法过滤（本地提交未推送）
+- kotiya 真机截图：世界包导出选国际版新语法时 07 只剩国际版世界 .mcworld 一种，明确「不要根据语法选择，有什么用什么都可以选」；后纠正不是压导出卡高，只改导出不按语法过滤。
+- 修：iOS visibleExportKinds 世界包恒 [.flatWorld, .mcworld] 双格式，不再按 commandStyle 过滤；安卓本就双格式 listOf(FLAT_ZIP, MCWORLD)，同步改方式说明文案锁死。双端方式说明改「网易 zip 与国际 .mcworld 都可选，不按语法过滤」，旧「格式跟随语法/07 只出当前语法那一种」口径清除。语法仍决定生成内容，格式与语法不一致的警告确认保留。导出卡高度未动。其它地方全扫：iOS 批量导出 kinds 恒 [.structure,.flatWorld,.mcworld,.functionPack]、安卓批量 BatchKind.entries 全列、安卓工坊双格式，本就不按语法过滤，6ai 门锁死防回退。
+- 导出加解密用户自选：iOS 世界/塔注入方式步组无 06 步、07 步原无加密选择器（截图 07 只有格式卡），复用现有 saveEncryptionSelector 放进 07 导出步（不新增控件，结构方式不显）；安卓 07 步本就有加密/解密选择。批量导出跟随工坊选择器不变。重复加减指重复加密/解密：双端 transform 逐文件按魔数判状态，已加密选加密原样保留、明文选解密原样保留，不重复变换，6ai 门锁守卫。
+- 升版 27.8.31/build129/vc95 配套同步（project.yml/build.gradle/preflight 期望+6ai 门/README/AGENT_HANDOVER/docs/release-27.8.31.md 口号首行）。held-back workflow+release.yml 未碰未带。未验：双端全量编译靠 CI 首跑、真机双格式导出。
+
 ## 2026-12-28 · v27.8.30 安卓真错修复 OrCanceled/index推断+6ah门
 - 真错根因：Compose 库无 changedToUpOrCanceled 扩展（只有 changedToUp/Down 与 IgnoreConsumed 版，官方 API 参考核实），Ui2Slider 导入+调用未解析；LazyGrid count 版 items 是 LazyGridScope 成员函数，别名导入 gridItems 只带 List/Array 扩展重载，gridItems(filteredSongs.size) 两处 index 推断不出。
 - 修：Ui2Glass 滑杆抬起/取消收尾改 changedToUpIgnoreConsumed（轻点定值仍只认未消费真抬起 changedToUp）；McSimulator3D 拣选循环外层同改（取消退出循环不误选，内层拣选条件不变）；Ui2Workshop 批量歌单改 itemsIndexed 扩展（key 带 index+id 防重复 id 闪退不变）。同类全扫：OrCanceled 零残留、其余 gridItems 全 List 形、其余手势循环已用 !pressed 收尾。
