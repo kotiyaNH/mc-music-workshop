@@ -24,9 +24,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -45,7 +43,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -177,6 +174,51 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
  * 自定义名/预览/主按钮/回执全绑它，非当前来源不混排。
  * SONG=曲库所选歌；ARCHIVE=存档里已有的歌（扫描转换）。
  */
+
+/** 函数文件 stem 归一：base_tick/_sched/_stop/_b3 都算 base。 */
+private fun ui2FunctionBaseName(stem: String): String =
+    stem.removeSuffix("_tick").removeSuffix("_sched")
+        .removeSuffix("_stop")
+        .replace(Regex("_b\\d+$"), "")
+
+// 存档目录里已有函数名（behavior_packs 下 functions 目录的 .mcfunction）。
+private fun ui2ExistingFunctionNames(dir: File?): Set<String> {
+    if (dir == null || !dir.isDirectory) return emptySet()
+    return runCatching {
+        dir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".mcfunction") }
+            .filter {
+                it.path.replace('\\', '/')
+                    .contains("/functions/")
+            }
+            .flatMap {
+                val stem = it.name.removeSuffix(".mcfunction")
+                sequenceOf(stem, ui2FunctionBaseName(stem))
+            }.toSet()
+    }.getOrDefault(emptySet())
+}
+
+/** 选中的存档压缩包里已有函数名（只列条目名不解压）。 */
+private fun ui2ExistingFunctionNamesInZip(file: File?): Set<String> {
+    if (file == null || !file.isFile) return emptySet()
+    return runCatching {
+        java.util.zip.ZipFile(file).use { zip ->
+            zip.entries().asSequence()
+                .map { it.name.replace('\\', '/') }
+                .filter {
+                    it.endsWith(".mcfunction") &&
+                        (it.contains("/functions/") ||
+                            it.startsWith("functions/"))
+                }
+                .flatMap {
+                    val stem = it.substringAfterLast('/')
+                        .removeSuffix(".mcfunction")
+                    sequenceOf(stem, ui2FunctionBaseName(stem))
+                }.toSet()
+        }
+    }.getOrDefault(emptySet())
+}
+
 private enum class Ui2SourceKind { SONG, ARCHIVE }
 
 /** 生成回执：绑来源键，切走不显示、切回还在，不挂错来源。 */
@@ -830,7 +872,7 @@ internal fun Ui2WorkshopPanel(
     } ?: Ui2PipelineMethod.FUNCTION_SINGLE
     // 方式弹窗不恢复：进面板恒先选方式，选定前
     // 解析/估算/预览不启动（methodChosen 门）。
-    var showMethodPicker by remember {
+    var showMethodPicker by rememberSaveable(key = "ws_show_method") {
         mutableStateOf(true)
     }
     // 首帧不叠弹窗：窗口入场（Genie+模糊）先走完，
@@ -844,7 +886,9 @@ internal fun Ui2WorkshopPanel(
         delay(400)
         methodPickerArmed = true
     }
-    var methodChosen by remember { mutableStateOf(false) }
+    var methodChosen by rememberSaveable(key = "ws_method_chosen") {
+        mutableStateOf(false)
+    }
     // 勾多首自动切批量前的方式：勾回1首回切它，
     // 行为包意图不被改成注入（夜审P1）
     var preBatchMethodName by rememberSaveable(key = "ws_pre_batch_method") {
@@ -890,51 +934,31 @@ internal fun Ui2WorkshopPanel(
     var sourceCommandEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
-    // 每首歌折叠管理 + 每桶行数（27.8.33 默认
-    // 自动建议：未手动改过跟随当前歌曲/批量
-    // 建议档，拖滑杆/点档位转手动，点「自动
-    // 建议」回自动；滑杆 10..9000 含极限档）
+    // 每首歌折叠管理 + 文件拆分三档智能/自定义：
+    // mode 持久化 fewer/balanced/lighter/custom，旧
+    // bucketLineCapManual bool 迁移（manual→custom）
+    // 并同步保留；滑杆+16chips 已退场（Ui2SplitMode）。
     var songManageExpanded by rememberSaveable(key = "ws_song_manage") {
         mutableStateOf(true)
     }
     var bucketLineCap by remember {
-        mutableIntStateOf(
-            context.getSharedPreferences(
-                "workshop", Context.MODE_PRIVATE,
-            ).wsInt(
-                "bucketLineCap",
-                McPlaysoundScan
-                    .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(10, 9000),
-        )
+        mutableIntStateOf(Ui2SplitModeStore.loadCap(context))
     }
-    var bucketLineCapManual by remember {
-        mutableStateOf(
-            context.getSharedPreferences(
-                "workshop", Context.MODE_PRIVATE,
-            ).wsBoolean("bucketLineCapManual", false),
-        )
+    var bucketSplitMode by remember {
+        mutableStateOf(Ui2SplitModeStore.loadMode(context))
     }
-    fun setBucketLineCap(
-        value: Int,
-        manual: Boolean = true,
-    ) {
-        bucketLineCap = value.coerceIn(10, 9000)
-        bucketLineCapManual = manual
-        context.getSharedPreferences(
-            "workshop", Context.MODE_PRIVATE,
-        ).edit()
-            .putInt("bucketLineCap", bucketLineCap)
-            .putBoolean(
-                "bucketLineCapManual", manual,
-            ).apply()
+    fun selectSplitMode(mode: Ui2SplitMode, cap: Int) {
+        bucketSplitMode = mode
+        bucketLineCap = cap.coerceIn(10, 9000)
+        Ui2SplitModeStore.save(context, mode, bucketLineCap)
     }
-    // 自动模式跟随建议档，手动固定不动
-    fun applyRecommendedBucketLineCap(cap: Int) {
-        if (!bucketLineCapManual &&
-            bucketLineCap != cap
-        ) {
-            setBucketLineCap(cap, manual = false)
+    // 智能档随当前曲目重算有效 cap（生成侧同步，
+    // mode 不动；无歌不落盘污染默认）
+    fun applyEffectiveSplitCap(cap: Int) {
+        val value = cap.coerceIn(10, 9000)
+        if (bucketLineCap != value) {
+            bucketLineCap = value
+            Ui2SplitModeStore.saveEffectiveCap(context, value)
         }
     }
     // 01 多选勾选（供 06 函数注入自动识别单/多）：
@@ -1342,30 +1366,164 @@ internal fun Ui2WorkshopPanel(
         McPlaysoundScan.sanitizeOutputName(
             currentSourceName(), "playsound",
         )
-    // 曲库折叠区改的指令名同步进工坊（同 prefs）
-    LaunchedEffect(song?.id) {
-        val id = song?.id ?: return@LaunchedEffect
-        val saved = context.getSharedPreferences(
+    // 指令名单源 = prefs「trackCommand:<id>」：曲库
+    // 折叠区只写 prefs，工坊内存 sourceCommandEdits
+    // 只是编辑草稿。旧版只在切歌 LaunchedEffect 且
+    // 本地无值时才读，同曲去曲库改名回工坊（组合
+    // 常驻、song.id 不变）永远拿旧名生成。现三路
+    // 同步：切歌/勾选变化重读、prefs 变更监听即时
+    // 同步、生成前强制重读（见各生成入口）。
+    fun storedTrackCommand(id: String): String? =
+        context.getSharedPreferences(
             "workshop", Context.MODE_PRIVATE,
         ).wsString("trackCommand:$id", null)
-        if (saved != null &&
-            sourceCommandEdits[songSourceKey()] == null
+    fun adoptStoredTrackCommand(id: String) {
+        val key = "song:$id"
+        val local = sourceCommandEdits[key]
+        // 本地非空且不合法 = 未落盘草稿（合法/清空
+        // 编辑时已即时写 prefs）：不覆盖，留给校验
+        // 报错拦生成，不静默换成 prefs 旧名生成
+        if (local != null && local.isNotBlank() &&
+            McPlaysoundScan.customCommandNameError(
+                local,
+            ) != null
         ) {
-            sourceCommandEdits =
-                sourceCommandEdits + (songSourceKey() to saved)
+            return
+        }
+        val saved = storedTrackCommand(id)
+        sourceCommandEdits = if (saved == null) {
+            sourceCommandEdits - key
+        } else {
+            sourceCommandEdits + (key to saved)
         }
     }
-    fun currentCommandName(): String =
+    /** 生成前强制重读：当前曲 + 批量勾选全部以
+     *  prefs 为准，防曲库改名后工坊拿旧名生成。 */
+    fun refreshTrackCommandsFromPrefs() {
+        val ids = buildSet {
+            song?.id?.let { add(it) }
+            addAll(batchIds)
+        }
+        ids.forEach { adoptStoredTrackCommand(it) }
+    }
+    LaunchedEffect(song?.id, batchIds) {
+        refreshTrackCommandsFromPrefs()
+    }
+    // prefs 变更即时同步：曲库改名时工坊窗常驻
+    // 不重建也能立刻拿到新名，预览随之重算
+    DisposableEffect(context) {
+        val prefs = context.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        )
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener {
+                    _, key ->
+                if (key != null &&
+                    key.startsWith("trackCommand:")
+                ) {
+                    adoptStoredTrackCommand(
+                        key.removePrefix("trackCommand:"),
+                    )
+                }
+            }
+        prefs.registerOnSharedPreferenceChangeListener(
+            listener,
+        )
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(
+                listener,
+            )
+        }
+    }
+    fun batchSongs(): List<Song> =
+        songs.filter { it.id in batchIds }
+    fun batchTitle(item: Song): String =
+        sourceNameEdits["song:" + item.id]?.trim()
+            ?.ifBlank { null } ?: displayTitle(item)
+    fun batchStoredCommand(item: Song): String? =
+        sourceCommandEdits["song:" + item.id]
+            ?: storedTrackCommand(item.id)
+    /** 输入框显示值：未设置显默认，已清空显空不回填。 */
+    fun batchCommandInput(item: Song): String =
+        batchStoredCommand(item)
+            ?: McPlaysoundScan.sanitizeOutputName(
+                batchTitle(item), "playsound",
+            )
+    /** 生成有效名：已清空用默认函数名，不回填输入框。 */
+    fun batchCommand(item: Song): String =
+        batchStoredCommand(item)?.takeIf { it.isNotBlank() }
+            ?: McPlaysoundScan.sanitizeOutputName(
+                batchTitle(item), "playsound",
+            )
+    /** 当前来源指令名解析（单源）：本地草稿优先，
+     *  无草稿时歌曲来源直读 prefs（曲库刚改的名
+     *  即使监听/重读还没跑到也不拿旧默认名），
+     *  存档来源无 prefs 键只认本地草稿。 */
+    fun resolvedCommandEdit(): String? =
         sourceCommandEdits[currentSourceKey()]
-            ?: currentCommandDefault()
+            ?: if (sourceKind == Ui2SourceKind.SONG) {
+                song?.id?.let { storedTrackCommand(it) }
+            } else {
+                null
+            }
+    /** 输入框显示值：未设置显默认，已清空显空不回填。 */
+    fun currentCommandName(): String =
+        resolvedCommandEdit() ?: currentCommandDefault()
+    /** 是否已清空（区别于未设置）：生成用默认名。 */
+    fun currentCommandCleared(): Boolean =
+        resolvedCommandEdit()?.isBlank() == true
+    /** 生成用自定义名：空/未设置都为 null 走默认名。 */
     fun currentCustomCommand(): String? =
-        sourceCommandEdits[currentSourceKey()]?.takeIf {
-            McPlaysoundScan.customCommandNameError(it) == null
+        resolvedCommandEdit()
+            ?.takeIf { it.isNotBlank() }
+            ?.takeIf {
+                McPlaysoundScan.customCommandNameError(it) == null
+            }
+    // 已导入存档里已有函数（重名校验，目录变才重扫）
+    val archiveExistingFunctions = remember(
+        selectedArchiveEntry?.dir?.path,
+    ) {
+        ui2ExistingFunctionNames(selectedArchiveEntry?.dir)
+    }
+    /** 重名校验：与存档已有函数/批量内其它歌重名。 */
+    fun commandDuplicateError(
+        custom: String?,
+        selfSongId: String? = null,
+        existing: Set<String> = archiveExistingFunctions,
+    ): String? {
+        val name = custom?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (name in existing) {
+            return "指令名与存档已有函数 /function $name " +
+                "重名，先改名再生成/注入。"
         }
-    fun currentCommandError(): String? =
-        sourceCommandEdits[currentSourceKey()]?.let {
-            McPlaysoundScan.customCommandNameError(it)
+        val other = batchSongs().firstOrNull {
+            it.id != selfSongId &&
+                batchStoredCommand(it)
+                    ?.takeIf { c -> c.isNotBlank() } == name
         }
+        if (other != null) {
+            return "指令名与《${batchTitle(other)}》" +
+                "重名（/function $name），先改名再生成/注入。"
+        }
+        return null
+    }
+    fun currentCommandError(): String? {
+        val edit = resolvedCommandEdit() ?: return null
+        if (edit.isBlank()) return null // 允许空
+        McPlaysoundScan.customCommandNameError(edit)
+            ?.let { return it }
+        return commandDuplicateError(
+            edit,
+            selfSongId = if (
+                sourceKind == Ui2SourceKind.SONG
+            ) {
+                song?.id
+            } else {
+                null
+            },
+        )
+    }
     // 批量结构 sourceKey 是 batch-structure: 前缀，
     // 旧判断只认 batch: 致其完成卡永不显示（夜审P1）
     fun isBatchKey(key: String?): Boolean =
@@ -1379,21 +1537,6 @@ internal fun Ui2WorkshopPanel(
         it.third == currentSourceKey() ||
             isBatchKey(it.third)
     }
-    fun batchSongs(): List<Song> =
-        songs.filter { it.id in batchIds }
-    fun batchTitle(item: Song): String =
-        sourceNameEdits["song:" + item.id]?.trim()
-            ?.ifBlank { null } ?: displayTitle(item)
-    fun batchStoredCommand(item: Song): String? =
-        sourceCommandEdits["song:" + item.id]
-            ?: context.getSharedPreferences(
-                "workshop", Context.MODE_PRIVATE,
-            ).wsString("trackCommand:" + item.id, null)
-    fun batchCommand(item: Song): String =
-        batchStoredCommand(item)
-            ?: McPlaysoundScan.sanitizeOutputName(
-                batchTitle(item), "playsound",
-            )
     // 批量拆分估算缓存：summaryFor/完成卡/批量卡
     // 每帧重组反复调用，同一首同参数只算一次
     val batchSplitCache = remember {
@@ -1415,16 +1558,20 @@ internal fun Ui2WorkshopPanel(
     fun batchTotalFiles(): Int =
         batchSongs().sumOf { batchSplit(it).fileCount }
     fun batchWarning(): String? {
-        val customs = batchSongs()
-            .mapNotNull { batchStoredCommand(it) }
-        if (customs.size != customs.toSet().size) {
+        // 批量内重名按生成有效名查（已清空走默认名）
+        val effective = batchSongs().map { batchCommand(it) }
+        if (effective.size != effective.toSet().size) {
             return "指令名有重复：每首歌的 /function " +
                 "名字必须不同，先改掉重复的。"
         }
         for (item in batchSongs()) {
             val custom = batchStoredCommand(item)
-                ?: continue
+                ?.takeIf { it.isNotBlank() } ?: continue
             McPlaysoundScan.customCommandNameError(custom)
+                ?.let {
+                    return "《${batchTitle(item)}》$it"
+                }
+            commandDuplicateError(custom, selfSongId = item.id)
                 ?.let {
                     return "《${batchTitle(item)}》$it"
                 }
@@ -1441,6 +1588,37 @@ internal fun Ui2WorkshopPanel(
                     "加载会变慢，文件越多越慢；" +
                     "可调大每桶行数减少文件。"
             else -> null
+        }
+    }
+    // 智能拆分档随当前来源重算有效 cap：批量按总
+    // 复杂度、存档来源按扫描、单首按所选歌；生成
+    // 前就同步，不等打开 06 才生效。custom 不动。
+    val splitNotesNow = when {
+        batchSongs().size >= 2 ->
+            batchSongs().sumOf { it.noteCount }
+        sourceKind == Ui2SourceKind.ARCHIVE ->
+            selectedArchiveScan?.playsoundCount ?: 0
+        else -> song?.noteCount ?: 0
+    }
+    val splitTicksNow = when {
+        batchSongs().size >= 2 -> batchSongs()
+            .maxOfOrNull { (it.duration * 20).toInt() } ?: 0
+        sourceKind == Ui2SourceKind.ARCHIVE ->
+            selectedArchiveScan?.durationTicks ?: 0
+        else -> ((song?.duration ?: 0.0) * 20).toInt()
+    }
+    LaunchedEffect(
+        bucketSplitMode, splitNotesNow, splitTicksNow,
+    ) {
+        if (bucketSplitMode != Ui2SplitMode.CUSTOM &&
+            splitNotesNow > 0
+        ) {
+            applyEffectiveSplitCap(
+                ui2SplitChoiceFor(
+                    bucketSplitMode, bucketLineCap,
+                    splitNotesNow, splitTicksNow,
+                ).cap,
+            )
         }
     }
     // 分享保留件（完成卡与批量紧凑卡共用）
@@ -1753,6 +1931,8 @@ internal fun Ui2WorkshopPanel(
         }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
+        // 生成前强制重读 prefs 指令名（重名校验同源）
+        refreshTrackCommandsFromPrefs()
         currentCommandError()?.let {
             status = it; statusError = true; return
         }
@@ -1895,6 +2075,8 @@ internal fun Ui2WorkshopPanel(
         }
         val scanned = archiveScans[entry.dir.path] ?: return
         if (scanned.playsoundCount == 0) return
+        // 注入前强制重读 prefs 指令名（重名校验同源）
+        refreshTrackCommandsFromPrefs()
         currentCommandError()?.let {
             status = it; statusError = true; return
         }
@@ -2321,6 +2503,9 @@ internal fun Ui2WorkshopPanel(
      * 依次注入同一存档副本链，每首各自曲名/指令名/
      * 文件拆分；任一首失败整批不发布。 */
     fun startBatchExport(saveFile: File): Boolean {
+        // 生成前强制重读：曲库改的名以 prefs 为准，
+        // 不拿工坊内存旧名批量注入
+        refreshTrackCommandsFromPrefs()
         val items = batchSongs()
         if (items.size < 2) {
             status = "批量函数注入至少勾选 2 首歌"
@@ -2332,6 +2517,20 @@ internal fun Ui2WorkshopPanel(
                 ("指令名" in warning && "文件" !in warning)
             ) {
                 status = warning
+                statusError = true
+                return false
+            }
+        }
+        // 与目标存档已有函数重名拦下，改名后才能注入
+        val existingInSave =
+            ui2ExistingFunctionNamesInZip(saveFile)
+        for (item in items) {
+            commandDuplicateError(
+                batchStoredCommand(item),
+                selfSongId = item.id,
+                existing = existingInSave,
+            )?.let {
+                status = "《${batchTitle(item)}》$it"
                 statusError = true
                 return false
             }
@@ -2348,7 +2547,9 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         val titles = items.map { batchTitle(it) }
-        val customs = items.map { batchStoredCommand(it) }
+        val customs = items.map {
+            batchStoredCommand(it)?.takeIf { c -> c.isNotBlank() }
+        }
         val eff = effectiveSyntax(kind)
         val cap = bucketLineCap
         val totalFiles = batchTotalFiles()
@@ -2873,6 +3074,9 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         if (exporting) return false
+        // 生成前强制重读：同曲去曲库改名回工坊，
+        // 以 prefs 新名为准，不拿内存旧名生成
+        refreshTrackCommandsFromPrefs()
         if ((kind == Ui2ExportKind.FUNCTION_PACK ||
                 kind == Ui2ExportKind.INJECT_FUNCTION) &&
             currentCommandError() != null
@@ -2882,6 +3086,22 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         val customCommand = currentCustomCommand()
+        // 与目标存档已有函数重名：选档后/重试都拦，
+        // 改名后才能注入（确认弹窗同步禁用）
+        if (kind == Ui2ExportKind.INJECT_FUNCTION &&
+            saveFile != null
+        ) {
+            commandDuplicateError(
+                customCommand,
+                selfSongId = song?.id,
+                existing =
+                    ui2ExistingFunctionNamesInZip(saveFile),
+            )?.let {
+                status = it
+                statusError = true
+                return false
+            }
+        }
         if (estimating || (estimate?.events ?: 0) <= 0) {
             status = if (estimating) {
                 "正在按当前设置估算，稍等完成再导出"
@@ -3385,7 +3605,7 @@ internal fun Ui2WorkshopPanel(
                                     "解密明文；未操作，" +
                                     "跟随原状态"
                                 else ->
-                                    "未见 db/CURRENT，db " +
+                                    "加密跟随原存档，db " +
                                     "条目原样拷贝；未" +
                                     "实际加密/解密"
                             }
@@ -3796,7 +4016,7 @@ internal fun Ui2WorkshopPanel(
             Column(
                 modifier = Modifier
                     .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement =
                     Arrangement.spacedBy(8.dp),
             ) {
@@ -3872,6 +4092,34 @@ internal fun Ui2WorkshopPanel(
             Ui2ExportKind.BATCH_INJECT_FUNCTION
     }?.let { pick ->
         val saveFile = pick.first
+        // 目标存档已有函数重名：弹窗明示且确认禁用，
+        // 回 06 改名后重新选档
+        val dialogExisting = remember(
+            saveFile.path, saveFile.lastModified(),
+        ) { ui2ExistingFunctionNamesInZip(saveFile) }
+        val dialogDuplicate = if (
+            pendingInjectKind ==
+            Ui2ExportKind.BATCH_INJECT_FUNCTION
+        ) {
+            batchSongs().firstNotNullOfOrNull { item ->
+                commandDuplicateError(
+                    batchStoredCommand(item),
+                    selfSongId = item.id,
+                    existing = dialogExisting,
+                )?.let { "《${batchTitle(item)}》$it" }
+            }
+        } else if (
+            pendingInjectKind ==
+            Ui2ExportKind.INJECT_FUNCTION
+        ) {
+            commandDuplicateError(
+                currentCustomCommand(),
+                selfSongId = song?.id,
+                existing = dialogExisting,
+            )
+        } else {
+            null
+        }
         MochiDialog(
             visible = true,
             onDismissRequest = {
@@ -3946,7 +4194,8 @@ internal fun Ui2WorkshopPanel(
                             "（沿用原存档密钥，明文输入用默认密钥）"
                     } else {
                         "按你的显式选择解密（明文 db）"
-                    } + "\n原存档不动，生成注入副本后另选保存位置。",
+                    } + (dialogDuplicate?.let { "\n⚠ $it" } ?: "") +
+                    "\n原存档不动，生成注入副本后另选保存位置。",
             dismissOnOutsideTap = true,
             actions = persistentListOf(
                 MochiDialogAction(
@@ -3961,7 +4210,8 @@ internal fun Ui2WorkshopPanel(
                 MochiDialogAction(
                     "确认注入",
                     role = MochiDialogActionRole.Primary,
-                    enabled = !exporting,
+                    enabled = !exporting &&
+                        dialogDuplicate == null,
                 ) {
                     consumedSavePick = pick.second
                     pendingInject = null
@@ -4440,7 +4690,7 @@ internal fun Ui2WorkshopPanel(
                         val songRows =
                             (filteredSongs.size + songCols - 1) /
                                 songCols.coerceAtLeast(1)
-                        LazyVerticalGrid(
+                        ScrollFadeLazyVerticalGrid(
                             columns = GridCells.Fixed(
                                 songCols.coerceAtLeast(1),
                             ),
@@ -4593,7 +4843,7 @@ internal fun Ui2WorkshopPanel(
                         ) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -4634,7 +4884,14 @@ internal fun Ui2WorkshopPanel(
                         }
                         }
                     }
-                    val channelCols = detailCols
+                    // 列数按最小通道宽 320dp：可用宽扣步骤
+                    // 卡横 padding 后 (宽+间距)/(320+间距)
+                    // 向下取整 clamp 1..3，铺满不挤
+                    val channelAvailW = detailW -
+                        (if (wide) 32.dp else 24.dp)
+                    val channelCols = (
+                        (channelAvailW.value + 8f) / 328f
+                        ).toInt().coerceIn(1, 3)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (row in channels.chunked(channelCols)) {
                             Row(
@@ -5042,113 +5299,26 @@ internal fun Ui2WorkshopPanel(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        // 按勾选总复杂度自动建议
-                        val batchNotes = batchSongs()
-                            .sumOf { it.noteCount }
-                        val batchTicks = batchSongs()
-                            .maxOfOrNull {
-                                (it.duration * 20).toInt()
-                            } ?: 0
-                        val batchRecommendation = remember(
-                            batchNotes, batchTicks,
-                        ) {
-                            McPlaysoundScan.recommendedSplit(
-                                batchNotes, batchTicks,
-                            )
-                        }
-                        // 无歌不自动应用建议落盘（空曲库
-                        // 误荐档位曾被写进 prefs 污染默认）
-                        LaunchedEffect(
-                            batchRecommendation.cap,
-                            batchNotes,
-                        ) {
-                            if (batchNotes > 0) {
-                                applyRecommendedBucketLineCap(
-                                    batchRecommendation.cap,
-                                )
-                            }
-                        }
-                        Row(
-                            verticalAlignment =
-                                Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "每桶 $bucketLineCap 行" +
-                                    if (bucketLineCapManual) {
-                                        ""
-                                    } else {
-                                        " 自动"
-                                    },
-                                color = WsInk,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Ui2Slider(
-                                value = bucketLineCap.toFloat(),
-                                onValueChange = {
-                                    setBucketLineCap(
-                                        maxOf(10, (it / 10).roundToInt() * 10),
-                                    )
-                                },
-                                valueRange = 10f..9000f,
-                                modifier = Modifier.weight(1f)
-                                    .semantics {
-                                        contentDescription =
-                                            "每桶行数"
-                                    },
-                            )
-                            DuetTextButton(
-                                text = "自动建议",
-                                color = WsInk,
-                            ) {
-                                setBucketLineCap(batchRecommendation.cap, manual = false)
-                            }
-                        }
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .horizontalScroll(
-                                    rememberScrollState(),
-                                ),
-                            horizontalArrangement =
-                                Arrangement.spacedBy(8.dp),
-                        ) {
-                            val batchOptionSplits = remember(
-                                batchNotes, batchTicks,
-                            ) {
-                                McPlaysoundScan
-                                    .BUCKET_LINE_CAP_OPTIONS
-                                    .map { option ->
-                                        option to McPlaysoundScan
-                                            .splitEstimate(
-                                                batchNotes,
-                                                batchTicks,
-                                                bucketLineCap =
-                                                    option,
-                                            )
-                                    }
-                            }
-                            for ((option, optionSplit) in
-                                batchOptionSplits) {
-                                Ui2Chip(
-                                    McPlaysoundScan
-                                        .bucketLineCapLabel(
-                                            option,
-                                            batchRecommendation
-                                                .cap,
-                                            optionSplit.fileCount,
-                                            optionSplit
-                                                .maxBucketLines +
-                                                optionSplit
-                                                    .bucketCount,
-                                        ),
-                                    bucketLineCap == option,
-                                ) { setBucketLineCap(option) }
-                            }
-                        }
-                        Text(
-                            batchRecommendation.reason,
-                            color = wsInk(0.75f),
-                            fontSize = 12.sp,
+                        // 三档智能+自定义（按勾选总复杂度）
+                        Ui2SplitModePicker(
+                            noteCount = batchSongs()
+                                .sumOf { it.noteCount },
+                            durationTicks = batchSongs()
+                                .maxOfOrNull {
+                                    (it.duration * 20).toInt()
+                                } ?: 0,
+                            mode = bucketSplitMode,
+                            cap = bucketLineCap,
+                            ink = WsInk,
+                            dim = wsInk(0.75f),
+                            warn = WsWarn,
+                            fieldFill = WsFieldFill,
+                            onSelect = { mode, cap ->
+                                selectSplitMode(mode, cap)
+                            },
+                            onEffectiveCap = {
+                                applyEffectiveSplitCap(it)
+                            },
                         )
                         for (item in batchSongs()) {
                             val split = batchSplit(item)
@@ -5243,33 +5413,25 @@ internal fun Ui2WorkshopPanel(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 MochiTextField(
-                                    value = batchCommand(item),
+                                    value = batchCommandInput(item),
                                     onValueChange = { value ->
                                         val key = "song:" + item.id
-                                        // 清空=恢复自动名
+                                        // 允许删空：空状态存
+                                        // 起来不回填默认，生成
+                                        // 时才用默认函数名
                                         sourceCommandEdits =
-                                            if (value.isBlank()) {
-                                                sourceCommandEdits -
-                                                    key
-                                            } else {
-                                                sourceCommandEdits +
-                                                    (key to value)
-                                            }
-                                        if (value.isBlank()) {
-                                            context
-                                                .getSharedPreferences(
-                                                    "workshop",
-                                                    Context.MODE_PRIVATE,
-                                                ).edit().remove(
-                                                    "trackCommand:" +
-                                                        item.id,
-                                                ).apply()
-                                        }
-                                        if (McPlaysoundScan
+                                            sourceCommandEdits +
+                                                (key to value)
+                                        if (value.isBlank() ||
+                                            McPlaysoundScan
                                                 .customCommandNameError(
                                                     value,
                                                 ) == null
                                         ) {
+                                            // 持久化空状态：
+                                            // 键存在且为空 =
+                                            // 已清空，区别于
+                                            // 未设置（无键）
                                             context
                                                 .getSharedPreferences(
                                                     "workshop",
@@ -5307,10 +5469,31 @@ internal fun Ui2WorkshopPanel(
                                 )
                                 Text(
                                     batchStoredCommand(item)?.let {
-                                        McPlaysoundScan
-                                            .customCommandNameError(it)
-                                            ?: "将原样生成 /function " +
-                                                batchCommand(item)
+                                        when {
+                                            it.isBlank() ->
+                                                "已清空，生成时用" +
+                                                    "默认函数名 " +
+                                                    "/function " +
+                                                    batchCommand(item) +
+                                                    "_内容哈希" +
+                                                    "（防同名）"
+                                            McPlaysoundScan
+                                                .customCommandNameError(
+                                                    it,
+                                                ) != null ->
+                                                McPlaysoundScan
+                                                    .customCommandNameError(
+                                                        it,
+                                                    )
+                                            else ->
+                                                commandDuplicateError(
+                                                    it,
+                                                    selfSongId =
+                                                        item.id,
+                                                ) ?: "将原样生成 " +
+                                                    "/function " +
+                                                    batchCommand(item)
+                                        }
                                     } ?: "已自动填好；不改带内容哈希防同名",
                                     color = wsInk(0.75f),
                                     fontSize = 11.sp,
@@ -5863,7 +6046,8 @@ internal fun Ui2WorkshopPanel(
                 selectedArchiveEntry != null &&
                     selectedArchiveScan != null &&
                     (selectedArchiveScan?.playsoundCount ?: 0) > 0 &&
-                    !heroBusy
+                    !heroBusy &&
+                    currentCommandError() == null
             }
             val heroEnabled = !heroBusy
             val heroTitle = when {
@@ -5891,6 +6075,9 @@ internal fun Ui2WorkshopPanel(
                 } else {
                     "函数注入所选歌"
                 }
+                !heroIsSong &&
+                    currentCommandError() != null ->
+                    "指令名重名/不合法，先改好再注入"
                 selectedArchiveEntry == null ->
                     "导入存档，扫描已有的歌"
                 selectedArchiveScan == null ->
@@ -5932,6 +6119,9 @@ internal fun Ui2WorkshopPanel(
                     "歌曲名已自动填好，06 可改；" +
                         "点此选存档，确认后注入生成副本" +
                         "（原存档不动）"
+                !heroIsSong &&
+                    currentCommandError() != null ->
+                    currentCommandError() ?: ""
                 selectedArchiveEntry == null ->
                     "点这里去 01 导入存档压缩包"
                 selectedArchiveScan == null ->
@@ -6155,37 +6345,22 @@ internal fun Ui2WorkshopPanel(
                         value = currentCommandName(),
                         onValueChange = { value ->
                             val key = currentSourceKey()
-                            // 清空=恢复自动名，不留空串拦截
+                            // 允许删空：空状态存起来不
+                            // 回填默认，生成时才用默认
+                            // 函数名（currentCustomCommand
+                            // 空返回 null 走默认）
                             sourceCommandEdits =
-                                if (value.isBlank() ||
-                                    value ==
-                                    currentCommandDefault()
-                                ) {
-                                    sourceCommandEdits - key
-                                } else {
-                                    sourceCommandEdits +
-                                        (key to value)
-                                }
-                            if (value.isBlank() &&
-                                key.startsWith("song:")
-                            ) {
-                                context
-                                    .getSharedPreferences(
-                                        "workshop",
-                                        Context.MODE_PRIVATE,
-                                    ).edit().remove(
-                                        "trackCommand:" +
-                                            key.removePrefix(
-                                                "song:",
-                                            ),
-                                    ).apply()
-                            }
+                                sourceCommandEdits +
+                                    (key to value)
                             if (key.startsWith("song:") &&
-                                McPlaysoundScan
-                                    .customCommandNameError(
-                                        value,
-                                    ) == null
+                                (value.isBlank() ||
+                                    McPlaysoundScan
+                                        .customCommandNameError(
+                                            value,
+                                        ) == null)
                             ) {
+                                // 持久化空状态：键存在且
+                                // 为空=已清空，无键=未设置
                                 context
                                     .getSharedPreferences(
                                         "workshop",
@@ -6219,7 +6394,14 @@ internal fun Ui2WorkshopPanel(
                     )
                     Text(
                         currentCommandError()
-                            ?: if (currentCustomCommand() != null) {
+                            ?: if (currentCommandCleared()) {
+                                "已清空，生成时用默认函数名 " +
+                                    "/function " +
+                                    currentCommandDefault() +
+                                    "（带内容哈希防同名）"
+                            } else if (
+                                currentCustomCommand() != null
+                            ) {
                                 "将原样生成 /function " +
                                     currentCommandName() +
                                     "，文件名 " +
@@ -6238,185 +6420,30 @@ internal fun Ui2WorkshopPanel(
                         fontSize = 11.sp,
                     )
                     Spacer(Modifier.height(8.dp))
-                    // 文件拆分管理：按播放复杂度自动
-                    // 建议 + 12 档 chips + 滑杆微调
-                    run {
-                        val splitNotes = archiveScan
+                    // 文件拆分：三档智能卡+自定义文本框
+                    // （滑杆+16chips 退场，单首/批量/曲库共用）
+                    Ui2SplitModePicker(
+                        noteCount = archiveScan
                             ?.playsoundCount
                             ?: estimate?.events
-                            ?: song?.noteCount ?: 0
-                        val splitTicks = archiveScan
+                            ?: song?.noteCount ?: 0,
+                        durationTicks = archiveScan
                             ?.durationTicks
                             ?: ((song?.duration ?: 0.0)
-                                * 20).toInt()
-                        val split = remember(
-                            splitNotes, splitTicks,
-                            bucketLineCap,
-                        ) {
-                            McPlaysoundScan.splitEstimate(
-                                splitNotes, splitTicks,
-                                bucketLineCap =
-                                    bucketLineCap,
-                            )
-                        }
-                        val recommendation = remember(
-                            splitNotes, splitTicks,
-                        ) {
-                            McPlaysoundScan.recommendedSplit(
-                                splitNotes, splitTicks,
-                            )
-                        }
-                        // 无歌不自动应用建议落盘（同批量）
-                        LaunchedEffect(
-                            recommendation.cap, splitNotes,
-                        ) {
-                            if (splitNotes > 0) {
-                                applyRecommendedBucketLineCap(
-                                    recommendation.cap,
-                                )
-                            }
-                        }
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .background(
-                                    wsInk(0.10f),
-                                    Ui2CardShape,
-                                ).padding(12.dp),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment =
-                                    Alignment
-                                        .CenterVertically,
-                            ) {
-                                Text(
-                                    "生成文件拆分",
-                                    color = WsInk,
-                                    fontSize = 13.sp,
-                                    fontWeight =
-                                        FontWeight.Bold,
-                                    modifier =
-                                        Modifier.weight(1f),
-                                )
-                                Text(
-                                    "约 ${split.fileCount} 个文件",
-                                    color = WsInk,
-                                    fontSize = 13.sp,
-                                    fontWeight =
-                                        FontWeight.Bold,
-                                )
-                            }
-                            Text(
-                                "${split.bucketCount} 桶 · " +
-                                    "共 ${split.totalLines} 行 · " +
-                                    "单文件最多 " +
-                                    "${split.maxBucketLines} 行",
-                                color = wsInk(0.8f),
-                                fontSize = 12.sp,
-                            )
-                            Row(
-                                verticalAlignment =
-                                    Alignment
-                                        .CenterVertically,
-                            ) {
-                                Text(
-                                    "每桶 $bucketLineCap 行" +
-                                    if (bucketLineCapManual) {
-                                        ""
-                                    } else {
-                                        " 自动"
-                                    },
-                                    color = WsInk,
-                                    fontSize = 12.sp,
-                                    fontWeight =
-                                        FontWeight.SemiBold,
-                                )
-                                Ui2Slider(
-                                    value = bucketLineCap
-                                        .toFloat(),
-                                    onValueChange = {
-                                        setBucketLineCap(
-                                            maxOf(
-                                                10,
-                                                (it / 10)
-                                                    .roundToInt() *
-                                                    10,
-                                            ),
-                                        )
-                                    },
-                                    valueRange = 10f..9000f,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .semantics {
-                                            contentDescription =
-                                                "每桶行数"
-                                        },
-                                )
-                                DuetTextButton(
-                                    text = "自动建议",
-                                    color = WsInk,
-                                ) {
-                                    setBucketLineCap(recommendation.cap, manual = false)
-                                }
-                            }
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .horizontalScroll(
-                                        rememberScrollState(),
-                                    ),
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp),
-                            ) {
-                                val optionSplits = remember(
-                                    splitNotes, splitTicks,
-                                ) {
-                                    McPlaysoundScan
-                                        .BUCKET_LINE_CAP_OPTIONS
-                                        .map { option ->
-                                            option to
-                                                McPlaysoundScan
-                                                    .splitEstimate(
-                                                        splitNotes,
-                                                        splitTicks,
-                                                        bucketLineCap =
-                                                            option,
-                                                    )
-                                        }
-                                }
-                                for ((option, optionSplit) in
-                                    optionSplits) {
-                                    Ui2Chip(
-                                        McPlaysoundScan
-                                            .bucketLineCapLabel(
-                                                option,
-                                                recommendation.cap,
-                                                optionSplit
-                                                    .fileCount,
-                                                optionSplit
-                                                    .maxBucketLines +
-                                                    optionSplit
-                                                        .bucketCount,
-                                            ),
-                                        bucketLineCap == option,
-                                    ) {
-                                        setBucketLineCap(option)
-                                    }
-                                }
-                            }
-                            Text(
-                                split.warning
-                                    ?: recommendation.reason,
-                                color = if (
-                                    split.warning == null
-                                ) {
-                                    wsInk(0.75f)
-                                } else {
-                                    WsWarn
-                                },
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
+                                * 20).toInt(),
+                        mode = bucketSplitMode,
+                        cap = bucketLineCap,
+                        ink = WsInk,
+                        dim = wsInk(0.75f),
+                        warn = WsWarn,
+                        fieldFill = WsFieldFill,
+                        onSelect = { mode, cap ->
+                            selectSplitMode(mode, cap)
+                        },
+                        onEffectiveCap = {
+                            applyEffectiveSplitCap(it)
+                        },
+                    )
                     }
                     if (functionMode) {
                     Spacer(Modifier.height(6.dp))
@@ -6508,7 +6535,8 @@ internal fun Ui2WorkshopPanel(
                         Ui2PrimaryButton(
                             "导出函数行为包 .mcpack",
                             Modifier.fillMaxWidth(),
-                            enabled = sourceReady && !exporting,
+                            enabled = sourceReady && !exporting &&
+                                currentCommandError() == null,
                         ) {
                             startExport(
                                 Ui2ExportKind.FUNCTION_PACK,
@@ -6528,7 +6556,8 @@ internal fun Ui2WorkshopPanel(
                                 "函数注入所选歌"
                             },
                             Modifier.fillMaxWidth(),
-                            enabled = sourceReady && !exporting,
+                            enabled = sourceReady && !exporting &&
+                                currentCommandError() == null,
                         ) {
                             pendingInjectKind =
                                 Ui2ExportKind.INJECT_FUNCTION
@@ -6545,7 +6574,8 @@ internal fun Ui2WorkshopPanel(
                         Ui2PrimaryButton(
                             "注入函数并导出存档副本",
                             Modifier.fillMaxWidth(),
-                            enabled = sourceReady && !archiveBusy,
+                            enabled = sourceReady && !archiveBusy &&
+                                currentCommandError() == null,
                         ) {
                             archiveEntry?.let {
                                 injectAndExportArchive(it)
@@ -6611,7 +6641,7 @@ internal fun Ui2WorkshopPanel(
                                         "才算落到你手里，取消后" +
                                         "可用下方再次保存/分享。",
                                     color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.65f),
+                                        .copy(alpha = 0.72f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
@@ -6671,7 +6701,7 @@ internal fun Ui2WorkshopPanel(
                                             " · $it"
                                         } ?: ""),
                                     color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.65f),
+                                        .copy(alpha = 0.72f),
                                     fontSize = 11.sp,
                                 )
                                 Text(
@@ -6692,7 +6722,7 @@ internal fun Ui2WorkshopPanel(
                                 Text(
                                     done.detail,
                                     color = Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                                        .copy(alpha = 0.65f),
+                                        .copy(alpha = 0.72f),
                                     fontSize = 11.sp,
                                 )
                                 visibleLastExport?.let {
@@ -6935,7 +6965,7 @@ internal fun Ui2WorkshopPanel(
                                                 .weight(1f),
                                             enabled = !exporting,
                                             style =
-                                                MochiButtonStyle.Tonal,
+                                                MochiButtonStyle.Glass,
                                             colors = MochiButtonColors(
                                                 container = WsInnerFill,
                                                 content = WsInk,
@@ -7052,7 +7082,8 @@ internal fun Ui2WorkshopPanel(
                             Ui2GhostButton(
                                 "导出行为包 .mcpack（不注入）",
                                 Modifier.fillMaxWidth(),
-                                enabled = !archiveBusy,
+                                enabled = !archiveBusy &&
+                                    currentCommandError() == null,
                             ) {
                                 generateArchiveFunction(
                                     archiveEntry, false,
@@ -7062,7 +7093,8 @@ internal fun Ui2WorkshopPanel(
                             Ui2GhostButton(
                                 "导出行为包+节拍表 zip",
                                 Modifier.fillMaxWidth(),
-                                enabled = !archiveBusy,
+                                enabled = !archiveBusy &&
+                                    currentCommandError() == null,
                             ) {
                                 generateArchiveFunction(
                                     archiveEntry, true,
@@ -7229,7 +7261,7 @@ internal fun Ui2WorkshopPanel(
                         }
                     },
                     enabled = !exporting,
-                    style = MochiButtonStyle.Filled,
+                    style = MochiButtonStyle.ProminentGlass,
                     colors = MochiButtonColors(
                         container = if (Win.isDark) {
                             Color.White
@@ -7311,7 +7343,7 @@ internal fun Ui2WorkshopPanel(
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(railW).fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
+                            .scrollEdgeFadeVertical()
                             .padding(bottom = ShellTokens.PageMargin),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -7348,7 +7380,7 @@ internal fun Ui2WorkshopPanel(
                     Spacer(Modifier.width(16.dp))
                     Column(
                         Modifier.weight(1f).fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
+                            .scrollEdgeFadeVertical()
                             .padding(bottom = ShellTokens.PageMargin),
                     ) {
                         // 详情按步骤轨上下顺序纵滑：选下面的步
@@ -7417,7 +7449,7 @@ internal fun Ui2WorkshopPanel(
                 // 可全部折叠。
                 Column(
                     Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .scrollEdgeFadeVertical()
                         .padding(bottom = ShellTokens.PageMargin),
                     verticalArrangement =
                         Arrangement.spacedBy((-8).dp),
@@ -7511,7 +7543,9 @@ private fun Ui2StepCard(
         }
         Column(
             Modifier.padding(
-                horizontal = ShellTokens.PageMargin,
+                // 声部铺满：步骤卡内横 padding 24→16，
+                // 窄窗 12，给通道卡让宽
+                horizontal = if (large) 16.dp else 12.dp,
                 vertical = if (large) 12.dp else 10.dp,
             ),
         ) {
@@ -7626,7 +7660,7 @@ private fun Ui2ExportRecords(wide: Boolean, cols: Int, onGoExport: () -> Unit) {
     // verticalScroll 全量组合）。卡片不再挂 ui2Enter：
     // 懒加载回收后重进视口会重播入场动画，滚动时逐卡闪入；
     // 页签切换已有 AnimatedContent 承接进入过渡。
-    LazyColumn(
+    ScrollFadeLazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             bottom = ShellTokens.PageMargin,

@@ -2065,13 +2065,14 @@ enum WCMcFolder {
         // 行为包抬 version：旧哈希派生版本随机
         // 大小，重导出可能比已装版低被游戏忽略。
         // 改时间单调版：主段 300 高于旧哈希版
-        // 上限 256，后两段为 2020 年起分钟数
-        // 高低 16 位，每分钟必抬升。
-        let minutes = max(0, Int(
-            Date().timeIntervalSince1970 / 60)
-            - 26_297_280)
-        let version = [300, minutes >> 16,
-                       minutes & 0xFFFF]
+        // 上限 256，后两段为 2020 年起秒数
+        // 高低 16 位，每秒必抬升（同分钟重导
+        // 不撞版，游戏不把新包当旧包忽略）。
+        let seconds = max(0, Int(
+            Date().timeIntervalSince1970)
+            - 1_577_836_800)
+        let version = [300, seconds >> 16,
+                       seconds & 0xFFFF]
         return (
             contentHash: contentHash,
             headerUUID: stableUUID(
@@ -3183,6 +3184,93 @@ enum WCMcFolder {
             bucketCount: chosen.split.bucketCount,
             fileCount: chosen.split.fileCount,
             reason: reason)
+    }
+
+    /// 拆分三档智能（27.8.42，与安卓同口径）：
+    /// 均衡 = recommendedSplit 成本最优档；
+    /// 更少文件 = 每刻求值 ≤2×均衡 的候选档中
+    /// 文件最少（同文件取每刻更小）；
+    /// 更轻每tick = 文件数 ≤2×均衡 的候选档中
+    /// 每刻最小（同每刻取文件更少），与均衡
+    /// 同档时 UI 注「已是最轻」。
+    /// 候选 = bucketLineCapOptions 16 档，
+    /// 自定义任意 10...9000 走文本框。
+    struct SplitTier: Equatable {
+        var cap: Int
+        var split: SplitEstimate
+        var evalPerTick: Int {
+            split.maxBucketLines + split.bucketCount
+        }
+    }
+    static func splitTiers(
+        noteCount: Int, durationTicks: Int,
+        tickCounts: [Int] = []
+    ) -> (fewer: SplitTier, balanced: SplitTier,
+          lighter: SplitTier) {
+        let rec = recommendedSplit(
+            noteCount: noteCount,
+            durationTicks: durationTicks,
+            tickCounts: tickCounts)
+        func tier(_ cap: Int) -> SplitTier {
+            SplitTier(cap: cap, split: splitEstimate(
+                noteCount: noteCount,
+                durationTicks: durationTicks,
+                tickCounts: tickCounts,
+                bucketLineCap: cap))
+        }
+        let balanced = tier(rec.cap)
+        let all = bucketLineCapOptions.map(tier)
+        let fewer = all
+            .filter {
+                $0.evalPerTick
+                    <= 2 * balanced.evalPerTick
+            }
+            .min {
+                ($0.split.fileCount, $0.evalPerTick)
+                    < ($1.split.fileCount,
+                       $1.evalPerTick)
+            } ?? balanced
+        let lighter = all
+            .filter {
+                $0.split.fileCount
+                    <= 2 * balanced.split.fileCount
+            }
+            .min {
+                ($0.evalPerTick, $0.split.fileCount)
+                    < ($1.evalPerTick,
+                       $1.split.fileCount)
+            } ?? balanced
+        return (fewer, balanced, lighter)
+    }
+
+    /// 自定义指令重名校验：与存档已有函数
+    /// （主函数名精确命中，或已有同族
+    /// _tick/_stop/_sched/_bN/哈希族）重名、
+    /// 或批量内彼此重名，返回提示文案；
+    /// 空名不查（生成时用默认函数名）。
+    static func duplicateCommandError(
+        _ name: String,
+        existing: [String] = [],
+        batchOthers: [String] = []
+    ) -> String? {
+        let trimmed = name.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if batchOthers.contains(trimmed) {
+            return "指令名重名：批量里已有另一首"
+                + "用 /function \(trimmed)，"
+                + "改个不同的名字再生成。"
+        }
+        if existing.contains(trimmed)
+            || existing.contains(where: {
+                isFunctionFamilyStem(
+                    $0, sanitized: trimmed)
+            }) {
+            return "指令名重名：存档里已有函数 "
+                + "/function \(trimmed)，"
+                + "改个不同的名字再生成/注入。"
+        }
+        return nil
     }
 
     struct SplitEstimate: Equatable {

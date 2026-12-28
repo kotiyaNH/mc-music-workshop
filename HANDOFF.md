@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.42 P0批（对比/声部/拆分/渐变/玻璃/指令/注入）
+- kotiya定性P0：显示对比、声部卡挤左大空白、拆分滑杆无用、上下硬切无渐变、Dock及所有按钮非液态玻璃、自定义指令删空恢复/重名不拦/填名不生效、注入不生效。双端逐项修：对比真问题全修（徽章/SelectedSoft/封面罩/选中勾/自定义钳制/壁纸veil）；声部网格铺满等分；拆分三档智能（更少文件/均衡/更轻每tick约束法）+文本框10-9000，滑杆chips退场；边缘渐变对齐视口裁切边只可滚显；全按钮玻璃单源内容卡不玻璃；指令删空持久化、重名禁用生成、曲库填名生成前重读单源、packIdentity秒级版本、安卓worldRoot认db/CURRENT。preflight 6ay门。未验真机/网易。
+- kotiya安卓平板截图：点自定义指令之类闪退回选择方式页。根因：ShellRoot形态判定用BoxWithConstraints可用高，键盘IME inset压高后平板横屏跌破600dp误判手机，窗口树切手机单页重建，Ui2WorkshopPanel的showMethodPicker(remember初值true)重置弹回。非进程崩溃、非空指针。
+- 修：形态认configuration屏幕短边isPhoneForm，desktopH只管布局；showMethodPicker/methodChosen改rememberSaveable双保险；iOS同步methodChosenOnce防onAppear重弹、sheet关闭亦置位。preflight 6ax门防回归。升版27.8.42/build140/vc106，held-back release.yml未带。未验：CI编译、真机键盘。
+
 ## 2026-12-28 · v27.8.41 套装全派生+壁纸模糊裁切+固定签名（本地未推送）
 - kotiya截图3493雾蓝灰卡片侧栏仍暖棕「其他颜色也不用修吗」+默认带模糊只有壁纸才需+壁纸无裁切+完全没模糊。修：双端套装色相派生单源（安卓suiteDerived/iOS derivedHex）卡片侧栏底栏玻璃全跟随零暖棕，mono/duet不变功能色保留；默认无壁纸零模糊层玻璃实底，仅壁纸启用真模糊，默认模糊10→40映射加强veil降至深0.58/浅0.62保对比；壁纸裁切取景cropZoom/focus持久化预览拖动捏合双端。
 - 固定签名改用现成：恢复历史9466911的midi/signing/fixed.p12.b64，workflow读该文件+MCMUSIC_KEY_ALIAS/MCMUSIC_KEY_PASSWORD/MCMUSIC_KEYSTORE_PASSWORD Secrets签名，删新keystore方案，构建打印证书指纹。指纹固定，覆盖升级不再换签（换钥首版需卸载一次）。

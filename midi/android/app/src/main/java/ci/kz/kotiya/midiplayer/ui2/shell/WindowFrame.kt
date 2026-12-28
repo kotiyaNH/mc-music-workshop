@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -63,6 +61,7 @@ import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
 
 /**
  * 玻璃窗口框：标题栏整条拖动、四边+四角自由缩放（可见细边 +
@@ -480,10 +479,12 @@ fun Win2Frame(
                     val contentHeightDp = heightDp.value -
                         ShellTokens.TitleBarHeight.value - 0.5f
                     Box(
-                        Modifier.fillMaxSize().verticalScroll(
-                            rememberScrollState(),
-                            enabled = contentHeightDp < designHeightDp,
-                        ),
+                        Modifier.fillMaxSize()
+                            .scrollEdgeFadeVertical(
+                                enabled =
+                                    contentHeightDp <
+                                        designHeightDp,
+                            ),
                     ) {
                         Box(
                             Modifier.fillMaxWidth().height(

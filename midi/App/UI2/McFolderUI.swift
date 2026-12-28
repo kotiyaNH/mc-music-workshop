@@ -63,15 +63,32 @@ final class WCMcFolderStore: ObservableObject {
             && generationPreviewSyntax == currentSyntax
     }
     /// 手改且合法的输出名原样作指令名；自动名走哈希。
+    /// 删空允许：已清空不回填，生成用默认哈希名。
     var customCommandName: String? {
-        outputNameEdited
-            && WCMcFolder.customCommandNameError(
-                outputName) == nil ? outputName : nil
+        guard outputNameEdited,
+              !outputName.trimmingCharacters(
+                  in: .whitespacesAndNewlines).isEmpty,
+              WCMcFolder.customCommandNameError(
+                  outputName) == nil else { return nil }
+        return outputName
     }
     var customCommandNameError: String? {
-        outputNameEdited
-            ? WCMcFolder.customCommandNameError(outputName)
-            : nil
+        guard outputNameEdited,
+              !outputName.trimmingCharacters(
+                  in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return WCMcFolder.customCommandNameError(outputName)
+    }
+    /// 与存档已有函数重名：禁用生成/注入至改名
+    var duplicateCommandError: String? {
+        guard let custom = customCommandName,
+              let existing = scanResult?
+                  .existingFunctionNames else { return nil }
+        return WCMcFolder.duplicateCommandError(
+            custom, existing: existing)
+    }
+    var commandValidationError: String? {
+        customCommandNameError ?? duplicateCommandError
     }
     /// 完成卡（存档来源）：生成时快照，字段后改
     /// 只标过期；分享按钮重开同一批文件。
@@ -480,8 +497,8 @@ final class WCMcFolderStore: ObservableObject {
         // 指令名校验在 beginOperation 前：旧版置
         // isBusy 后直接 return 不复位，存档区永久
         // 「处理中」全禁用只能杀 App（夜审P1）
-        if let customCommandNameError {
-            setStatus(customCommandNameError, error: true)
+        if let commandValidationError {
+            setStatus(commandValidationError, error: true)
             return
         }
         guard let gen = beginOperation() else { return }
@@ -1001,8 +1018,8 @@ final class WCMcFolderStore: ObservableObject {
         // 指令名校验在 beginOperation 前：旧版置
         // isBusy 后直接 return 不复位，存档区永久
         // 「处理中」全禁用只能杀 App（夜审P1）
-        if let customCommandNameError {
-            setStatus(customCommandNameError, error: true)
+        if let commandValidationError {
+            setStatus(commandValidationError, error: true)
             return
         }
         guard let gen = beginOperation() else { return }
@@ -1628,7 +1645,7 @@ struct WCMcFolderSection: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .background(DesignTokens.primaryFill, in: Capsule())
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -1817,7 +1834,7 @@ struct WCMcFolderSection: View {
         // 同口径要求 playsoundCount>0，夜审P3）
         let ready = store.scanResult != nil && !store.isBusy
             && (store.scanResult?.playsoundCount ?? 0) > 0
-            && store.customCommandNameError == nil
+            && store.commandValidationError == nil
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("曲名（活动栏显示，已自动填好可改）")
@@ -1878,8 +1895,13 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                Text(store.customCommandNameError
-                     ?? (store.customCommandName != nil
+                Text(store.commandValidationError
+                     ?? (store.outputName.trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                            .isEmpty
+                        ? "已清空：生成时用默认函数名"
+                            + "（带哈希），不回填输入框。"
+                        : store.customCommandName != nil
                         ? "将原样生成 /function \(store.outputName)，文件名 \(store.outputName).mcpack。"
                         : previewCurrent
                         ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
@@ -1889,7 +1911,8 @@ struct WCMcFolderSection: View {
                     .multilineTextAlignment(.leading)
             }
             VStack(alignment: .leading, spacing: 6) {
-                if let existing = store.scanResult?
+                if store.duplicateCommandError == nil,
+                   let existing = store.scanResult?
                     .existingFunctionNames,
                    existing.contains(where: {
                        WCMcFolder.isFunctionFamilyStem(
@@ -1944,10 +1967,7 @@ struct WCMcFolderSection: View {
                         .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 54)
-                        .background(DesignTokens.primaryFill,
-                                    in: RoundedRectangle(
-                                        cornerRadius: DesignTokens.smallCardRadius,
-                                        style: .continuous))
+                        .liquidGlassButton(in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius, style: .continuous), tint: DesignTokens.primaryFill)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
@@ -2002,7 +2022,7 @@ struct WCMcFolderSection: View {
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(DesignTokens.primaryFill, in: Capsule())
+                .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())

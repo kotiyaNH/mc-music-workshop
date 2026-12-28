@@ -1507,8 +1507,7 @@ struct SoundFontView: View {
                 .padding(.horizontal, 14)
                 // minHeight：大字号不裁切
                 .frame(minHeight: 34)
-                .background(DesignTokens.primaryFill,
-                            in: Capsule())
+                .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                 .contentShape(Capsule())
                 .expandedTouchTarget(vertical: 5)
         }
@@ -1678,10 +1677,7 @@ struct SoundFontView: View {
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 34)
-                .background(primary
-                    ? DesignTokens.primaryFill
-                    : DesignTokens.cardStrong,
-                    in: Capsule())
+                .liquidGlassButton(in: Capsule(), tint: primary ? DesignTokens.primaryFill : DesignTokens.cardStrong)
                 .contentShape(Capsule())
                 // 视觉 34 高，命中扩到 44
                 .expandedTouchTarget(vertical: 5)
@@ -2073,10 +2069,7 @@ struct SoundFontView: View {
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 36)
                 .padding(.horizontal, 8)
-                .background(selected
-                    ? DesignTokens.primaryFill
-                    : DesignTokens.cardStrong,
-                    in: Capsule())
+                .liquidGlassButton(in: Capsule(), tint: selected ? DesignTokens.primaryFill : DesignTokens.cardStrong)
                 .overlay(Capsule().stroke(
                     DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))

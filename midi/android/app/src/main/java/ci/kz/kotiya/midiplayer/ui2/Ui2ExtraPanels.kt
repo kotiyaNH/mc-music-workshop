@@ -17,7 +17,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,11 +42,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import android.content.Context
 import ci.kz.kotiya.midiplayer.workshop.McPlaysoundScan
@@ -97,7 +93,6 @@ import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.collections.immutable.persistentListOf
@@ -412,11 +407,7 @@ private fun TrackRowIconButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val style = if (selected) {
-        MochiButtonStyle.Filled
-    } else {
-        MochiButtonStyle.Tonal
-    }
+    val style = MochiButtonStyle.Glass
     // 外层本身可点，44x48 热区名实相符（旧版只撑尺寸，
     // 点内芯外空白无反应）；内芯点击子级消费不双触发。
     Box(
@@ -444,16 +435,12 @@ private fun TrackRowIconButton(
             style = style,
             colors = MochiButtonDefaults.colors(style).copy(
                 container = if (selected) {
-                    MochiDefaults.selectedIndicator()
+                    Win.Accent.copy(alpha = 0.32f)
                 } else {
-                    Ui2.CardFillSoft
+                    Win.GlassFill
                 },
-                content = if (selected) {
-                    MochiDefaults.selectedContent(false)
-                } else {
-                    Win.TextMain
-                },
-                outline = Color.Transparent,
+                content = Win.TextMain,
+                outline = Win.GlassHighlight,
             ),
             size = 44.dp,
         ) {
@@ -521,33 +508,48 @@ private fun TrackRow(
     }
     val manageContext = LocalContext.current
     var bucketLineCap by remember {
-        mutableStateOf(
-            // 安全读：键类型损坏时裸读 ClassCast 闪退
-            runCatching {
-                manageContext.getSharedPreferences(
-                    "workshop", Context.MODE_PRIVATE,
-                ).getInt(
-                    "bucketLineCap",
-                    McPlaysoundScan
-                        .RECOMMENDED_BUCKET_LINE_CAP,
-                )
-            }.getOrDefault(
-                McPlaysoundScan
-                    .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(10, 9000),
-        )
+        mutableStateOf(Ui2SplitModeStore.loadCap(manageContext))
+    }
+    var bucketSplitMode by remember {
+        mutableStateOf(Ui2SplitModeStore.loadMode(manageContext))
+    }
+    // 指令名单源 = prefs「trackCommand:<id>」（与
+    // 工坊同一键）：无键=未设置，输入框预填净化名
+    // 只是示意，实际生成走默认名（净化名+内容
+    // 哈希）；有键且非空=自定义名原样生成；有键
+    // 且为空=已清空走默认名。提示必须分清三态，
+    // 不能把预填净化名说成实际播放指令。
+    fun storedTrackCommand(): String? = runCatching {
+        manageContext.getSharedPreferences(
+            "workshop", Context.MODE_PRIVATE,
+        ).getString("trackCommand:" + track.id, null)
+    }.getOrNull()
+    val initialStoredCommand = remember(track.id) {
+        storedTrackCommand()
+    }
+    var commandStored by remember(track.id) {
+        mutableStateOf(initialStoredCommand != null)
     }
     var commandDraft by remember(track.id) {
         mutableStateOf(
-            runCatching {
-                manageContext.getSharedPreferences(
-                    "workshop", Context.MODE_PRIVATE,
-                ).getString("trackCommand:" + track.id, null)
-            }.getOrNull()
+            initialStoredCommand
                 ?: McPlaysoundScan.sanitizeOutputName(
                     displayTitle, "playsound",
                 ),
         )
+    }
+    // 展开管理时重读 prefs：工坊里改过名（或曲名
+    // 改了默认净化名变了）回曲库不拿旧草稿冒充；
+    // 未落盘的不合法草稿展开时丢弃，以 prefs 为准
+    LaunchedEffect(manageExpanded) {
+        if (manageExpanded) {
+            val stored = storedTrackCommand()
+            commandStored = stored != null
+            commandDraft = stored
+                ?: McPlaysoundScan.sanitizeOutputName(
+                    displayTitle, "playsound",
+                )
+        }
     }
     if (coverPickerOpen) {
         Ui2CoverPickerDialog(
@@ -708,60 +710,37 @@ private fun TrackRow(
             }
         }
         if (manageExpanded) {
-            val split = McPlaysoundScan.splitEstimate(
-                track.noteCount,
-                (track.duration * 20).toInt(),
-                bucketLineCap = bucketLineCap,
-            )
-            val recommendation = McPlaysoundScan
-                .recommendedSplit(
-                    track.noteCount,
-                    (track.duration * 20).toInt(),
-                )
-            var bucketLineCapManual by remember {
-                mutableStateOf(
-                    runCatching {
-                        manageContext
-                            .getSharedPreferences(
-                                "workshop",
-                                Context.MODE_PRIVATE,
-                            ).getBoolean(
-                                "bucketLineCapManual", false,
-                            )
-                    }.getOrDefault(false),
-                )
-            }
-            fun persistBucketCap(
-                value: Int,
-                manual: Boolean = true,
-            ) {
-                bucketLineCap = value.coerceIn(10, 9000)
-                bucketLineCapManual = manual
-                manageContext
-                    .getSharedPreferences(
-                        "workshop",
-                        Context.MODE_PRIVATE,
-                    ).edit()
-                    .putInt(
-                        "bucketLineCap",
-                        bucketLineCap,
-                    ).putBoolean(
-                        "bucketLineCapManual", manual,
-                    ).apply()
-            }
-            // 默认自动建议：未手动改过跟随建议档
-            LaunchedEffect(recommendation.cap) {
-                if (!bucketLineCapManual &&
-                    bucketLineCap != recommendation.cap
-                ) {
-                    persistBucketCap(
-                        recommendation.cap,
-                        manual = false,
-                    )
+            // 指令校验：允许空（已清空持久化，生成用
+            // 默认名）；重名只查已落盘的自定义名——
+            // 未设置时预填的净化名实际生成带内容哈希，
+            // 与别曲已存名相同也不重名，不误报
+            val commandError = when {
+                commandDraft.isBlank() -> null
+                McPlaysoundScan.customCommandNameError(
+                    commandDraft,
+                ) != null -> McPlaysoundScan
+                    .customCommandNameError(commandDraft)
+                !commandStored -> null
+                else -> {
+                    val prefs = manageContext
+                        .getSharedPreferences(
+                            "workshop", Context.MODE_PRIVATE,
+                        )
+                    val duplicate = prefs.all.entries.any {
+                        (key, value) ->
+                        key.startsWith("trackCommand:") &&
+                            key != "trackCommand:" + track.id &&
+                            value == commandDraft
+                    }
+                    if (duplicate) {
+                        "指令名与其它曲目重名" +
+                            "（/function $commandDraft），" +
+                            "先改名再生成/注入。"
+                    } else {
+                        null
+                    }
                 }
             }
-            val commandError = McPlaysoundScan
-                .customCommandNameError(commandDraft)
             Column(
                 Modifier.fillMaxWidth()
                     .padding(top = 8.dp),
@@ -779,7 +758,11 @@ private fun TrackRow(
                     value = commandDraft,
                     onValueChange = { value ->
                         commandDraft = value
-                        if (McPlaysoundScan
+                        // 允许删空并持久化空状态（键存在
+                        // 且为空=已清空，无键=未设置显
+                        // 默认）；生成时空走默认函数名
+                        if (value.isBlank() ||
+                            McPlaysoundScan
                                 .customCommandNameError(
                                     value,
                                 ) == null
@@ -793,13 +776,39 @@ private fun TrackRow(
                                         track.id,
                                     value,
                                 ).apply()
+                            commandStored = true
                         }
                     },
                     placeholder = "自定义指令名",
                 )
                 Text(
-                    commandError
-                        ?: "播放 /function $commandDraft",
+                    // 提示名与实际生成一致：未设置/已
+                    // 清空生成默认名（净化名+内容哈希，
+                    // 哈希以工坊预览/回执为准）；已存
+                    // 自定义名才原样生成
+                    commandError ?: when {
+                        commandDraft.isBlank() ->
+                            "已清空，生成时用默认函数名 " +
+                                "/function " +
+                                McPlaysoundScan
+                                    .sanitizeOutputName(
+                                        displayTitle,
+                                        "playsound",
+                                    ) + "_内容哈希（防同名）"
+                        !commandStored ->
+                            "未设置自定义名，生成时用" +
+                                "默认函数名 /function " +
+                                McPlaysoundScan
+                                    .sanitizeOutputName(
+                                        displayTitle,
+                                        "playsound",
+                                    ) +
+                                "_内容哈希（防同名）；" +
+                                "改名填入后原样生成"
+                        else ->
+                            "将原样生成 " +
+                                "/function $commandDraft"
+                    },
                     color = if (commandError == null) {
                         Win.TextDim
                     } else {
@@ -807,100 +816,29 @@ private fun TrackRow(
                     },
                     fontSize = 12.sp,
                 )
-                Text(
-                    "预计拆分约 ${split.fileCount} 个文件" +
-                        "（${split.bucketCount} 桶 · " +
-                        "单文件最多 ${split.maxBucketLines} 行）",
-                    color = Win.TextDim,
-                    fontSize = 12.sp,
-                )
-                Row(
-                    verticalAlignment =
-                        Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "每桶 $bucketLineCap 行" +
-                            if (bucketLineCapManual) {
-                                ""
-                            } else {
-                                " 自动"
-                            },
-                        color = Win.TextMain,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Ui2Slider(
-                        value = bucketLineCap.toFloat(),
-                        onValueChange = {
-                            bucketLineCap = maxOf(10, (it / 10).roundToInt() * 10)
-                            bucketLineCapManual = true
-                        },
-                        onValueChangeFinished = {
-                            // 落盘只在松手，不逐帧写 prefs
-                            manageContext
-                                .getSharedPreferences(
-                                    "workshop",
-                                    Context.MODE_PRIVATE,
-                                ).edit().putInt(
-                                    "bucketLineCap",
-                                    bucketLineCap,
-                                ).putBoolean(
-                                    "bucketLineCapManual",
-                                    true,
-                                ).apply()
-                        },
-                        valueRange = 10f..9000f,
-                        modifier = Modifier.weight(1f)
-                            .semantics {
-                                contentDescription =
-                                    "每桶行数"
-                            },
-                        activeTrack = Win.Accent,
-                        inactiveTrack =
-                            Win.TextDim.copy(alpha = 0.45f),
-                    )
-                    DuetTextButton(
-                        text = "自动建议",
-                        color = Win.AccentBright,
-                    ) { persistBucketCap(
-                            recommendation.cap,
-                            manual = false,
-                        ) }
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .horizontalScroll(
-                            rememberScrollState(),
-                        ),
-                    horizontalArrangement =
-                        Arrangement.spacedBy(8.dp),
-                ) {
-                    for (option in McPlaysoundScan
-                        .BUCKET_LINE_CAP_OPTIONS) {
-                        val optionSplit =
-                            McPlaysoundScan.splitEstimate(
-                                track.noteCount,
-                                (track.duration * 20)
-                                    .toInt(),
-                                bucketLineCap = option,
-                            )
-                        Ui2Chip(
-                            McPlaysoundScan
-                                .bucketLineCapLabel(
-                                    option,
-                                    recommendation.cap,
-                                    optionSplit.fileCount,
-                                    optionSplit.maxBucketLines +
-                                        optionSplit.bucketCount,
-                                ),
-                            bucketLineCap == option,
-                        ) { persistBucketCap(option) }
-                    }
-                }
-                Text(
-                    split.warning ?: recommendation.reason,
-                    color = Win.TextDim,
-                    fontSize = 12.sp,
+                Ui2SplitModePicker(
+                    noteCount = track.noteCount,
+                    durationTicks =
+                        (track.duration * 20).toInt(),
+                    mode = bucketSplitMode,
+                    cap = bucketLineCap,
+                    ink = Win.TextMain,
+                    dim = Win.TextDim,
+                    warn = Win.Danger,
+                    fieldFill = Ui2.CardFillSoft,
+                    onSelect = { mode, cap ->
+                        bucketSplitMode = mode
+                        bucketLineCap = cap
+                        Ui2SplitModeStore.save(
+                            manageContext, mode, cap,
+                        )
+                    },
+                    onEffectiveCap = { cap ->
+                        bucketLineCap = cap
+                        Ui2SplitModeStore.saveEffectiveCap(
+                            manageContext, cap,
+                        )
+                    },
                 )
             }
         }
@@ -1004,7 +942,7 @@ internal fun Ui2LibraryPanel(
         val filterChips: @Composable () -> Unit = {
             // 窄窗横滑不裁：筛选+回收站+入口+走带超宽时可滑到
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.scrollEdgeFadeHorizontal(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1149,7 +1087,7 @@ internal fun Ui2LibraryPanel(
                 }
             }
             else -> {
-                LazyVerticalGrid(
+                ScrollFadeLazyVerticalGrid(
                     // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
                     columns = GridCells.Adaptive(300.dp),
@@ -1179,7 +1117,7 @@ internal fun Ui2LibraryPanel(
                             // 精选横滑：首尾边距+边缘渐隐，
                             // 卡片不贴边裁切
                             Box(Modifier.fillMaxWidth()) {
-                            LazyRow(
+                            ScrollFadeLazyRow(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(m.gap),
                                 contentPadding = PaddingValues(
@@ -1211,9 +1149,10 @@ internal fun Ui2LibraryPanel(
                                                     Brush.verticalGradient(
                                                         // 封面渐变压暗到 72%：
                                                         // 白字压亮封面保对比
-                                                        0f to Color.Transparent,
+                                                        0f to Color.Black
+                                                            .copy(alpha = 0.55f),
                                                         0.45f to Color.Black
-                                                            .copy(alpha = 0.35f),
+                                                            .copy(alpha = 0.62f),
                                                         1f to Color.Black
                                                             .copy(alpha = 0.72f),
                                                     ),
@@ -1602,7 +1541,7 @@ private fun SoundFontList(
                         downloading -> MochiBadge(
                             text = "下载中",
                             color = Ui2.Accent.copy(alpha = 0.20f),
-                            contentColor = Ui2.Accent,
+                            contentColor = Win.AccentBadgeText,
                         )
                         entry.isDownloadable && !entry.isDownloaded ->
                             Ui2PrimaryButton(
@@ -1614,7 +1553,7 @@ private fun SoundFontList(
                         inUse -> MochiBadge(
                             text = "使用中",
                             color = Ui2.Accent.copy(alpha = 0.20f),
-                            contentColor = Ui2.Accent,
+                            contentColor = Win.AccentBadgeText,
                         )
                         else -> Ui2PrimaryButton("选用") {
                             status = ""
@@ -1925,7 +1864,7 @@ internal fun Ui2SearchPanel(
         if (seg == 1) {
             Column(
                 Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .scrollEdgeFadeVertical()
                     // 与列表同口径：顶 4 不压筛选栏、底 16
                     // 呼吸（Dock 避让由壳层单份给，见
                     // PanelListContentPadding 注释）
@@ -1972,7 +1911,7 @@ internal fun Ui2SearchPanel(
                     }
                 }
                 else -> {
-                    LazyVerticalGrid(
+                    ScrollFadeLazyVerticalGrid(
                         // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
                     columns = GridCells.Adaptive(300.dp),
@@ -2088,7 +2027,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
         if (!m.isTablet) {
             Column(
                 Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .scrollEdgeFadeVertical()
                     .padding(m.pad),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
@@ -2105,7 +2044,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
             ) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .verticalScroll(rememberScrollState()),
+                        .scrollEdgeFadeVertical(),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
                     modeCard(Modifier.fillMaxWidth())
@@ -2114,7 +2053,7 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                 Column(
                     Modifier.weight(if (m.isWide) 2f else 1.15f)
                         .fillMaxHeight()
-                        .verticalScroll(rememberScrollState()),
+                        .scrollEdgeFadeVertical(),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
                     PanelHeader("02", "音色库", metrics = m)
@@ -2325,7 +2264,7 @@ internal fun Ui2ControlPanel(
     }
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .scrollEdgeFadeVertical()
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -2384,7 +2323,7 @@ internal fun Ui2ControlPanel(
             // 近期横滑全出血到窗边：首尾留页边距、
             // 双侧边缘渐隐，内容不贴边裁切
             Box(Modifier.fillMaxWidth().fullBleed(m.pad)) {
-            LazyRow(
+            ScrollFadeLazyRow(
                 horizontalArrangement = Arrangement.spacedBy(m.gap),
                 contentPadding = PaddingValues(horizontal = m.pad),
             ) {
@@ -2559,8 +2498,8 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.45f to Color.Black.copy(alpha = 0.35f),
+                            0f to Color.Black.copy(alpha = 0.55f),
+                            0.45f to Color.Black.copy(alpha = 0.62f),
                             1f to Color.Black.copy(alpha = 0.72f),
                         ),
                     )
@@ -2867,7 +2806,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         ) {
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 coverCard()
@@ -2875,7 +2814,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1.1f).fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 progressCard()
@@ -2883,7 +2822,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 tweakCard()
@@ -2897,7 +2836,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         ) {
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 coverCard()
@@ -2905,7 +2844,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1.15f).fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 progressCard()
@@ -2917,7 +2856,7 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         // 窄窗单列：原顺序不挤
         else -> Column(
             Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .scrollEdgeFadeVertical()
                 .padding(m.pad),
             verticalArrangement = Arrangement.spacedBy(m.gap),
         ) {
@@ -2993,7 +2932,7 @@ internal fun Ui2AboutPanel() {
     val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .scrollEdgeFadeVertical()
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -3055,7 +2994,7 @@ internal fun Ui2LicensePanel() {
     val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .scrollEdgeFadeVertical()
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -3177,7 +3116,7 @@ internal fun Ui2HelpPanel() {
     val m = panelMetrics(maxWidth, maxHeight)
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .scrollEdgeFadeVertical()
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {

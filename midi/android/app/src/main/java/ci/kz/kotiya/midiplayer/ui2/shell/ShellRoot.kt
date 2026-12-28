@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.shape.MochiCapsule
 import androidx.compose.material3.Text
@@ -34,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
@@ -58,6 +55,7 @@ import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiSurface
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
 
 /**
  * ui2 壳根容器（parent 集成入口）：
@@ -185,7 +183,11 @@ fun ShellRoot(
         val desktopW = maxWidth.value
         val desktopH = maxHeight.value
         val landscape = desktopW >= desktopH
-        val isPhone = minOf(desktopW, desktopH) < 600f
+        // 形态认屏幕短边不认约束高：键盘弹出时 IME
+        // inset 压低可用高，平板横屏会跌破600被误判
+        // 手机，整棵窗口树切换重建、工坊状态清零弹回
+        // 方式选择（27.8.42真机根因）。desktopH只管布局。
+        val isPhone = isPhoneForm
         manager.updateDesktopSize(desktopW, desktopH)
         val baseDensity = LocalDensity.current
         // 字号分档同时看高：横屏手机宽过 840 但高不足，不放大字号挤内容
@@ -221,7 +223,7 @@ fun ShellRoot(
                     )
                     // 快捷方式再多也不溢出到 Dock 后：限高滚动
                     .heightIn(max = (desktopH - 140f).coerceAtLeast(120f).dp)
-                    .verticalScroll(rememberScrollState()),
+                    .scrollEdgeFadeVertical(),
                 verticalArrangement = Arrangement.spacedBy(ShellTokens.TitleGap),
             ) {
                 for (shortcut in desktopConfig.shortcuts) {
@@ -486,39 +488,6 @@ fun ShellRoot(
         }
 
         }
-
-        // 顶底渐变模糊（27.8.37 降浓度防封面发白）：画布色渐变罩在窗口/
-        // 内容之上、底栏与开始菜单之下，内容滑到顶/
-        // 底边缘化成色雾不锐利透出。无 pointerInput
-        // 不拦触摸；颜色随套装画布（Win.DisplayBg）。
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(72.dp)
-                .zIndex(999_999f)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Win.DisplayBg.copy(alpha = 0.58f),
-                        0.35f to Win.DisplayBg.copy(alpha = 0.30f),
-                        1f to Color.Transparent,
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(104.dp)
-                .zIndex(999_999f)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.65f to Win.DisplayBg.copy(alpha = 0.28f),
-                        1f to Win.DisplayBg.copy(alpha = 0.62f),
-                    ),
-                ),
-        )
 
         // 开始菜单打开时全屏点按层在窗口之上：点任意窗外区域关闭，
         // 不再只有桌面空白能关（原层在窗口之下被窗口挡住）。

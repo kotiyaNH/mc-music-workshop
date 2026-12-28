@@ -816,6 +816,9 @@ struct WCProbeResult: Sendable {
     var spawnX: Int? = nil
     var spawnY: Int? = nil
     var spawnZ: Int? = nil
+    /// 存档已有函数名（behavior_packs/*/functions
+    /// *.mcfunction stem）：自定义指令重名校验
+    var existingFunctionNames: [String] = []
 }
 
 /// 导出记录（与旧版 UserDefaults JSON 格式兼容，同键同字段）。

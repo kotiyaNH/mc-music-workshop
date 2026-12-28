@@ -13,7 +13,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,8 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -237,21 +234,21 @@ private fun Ui2ToolButton(
     onClick: () -> Unit,
 ) {
     val emphasized = selected || accent
-    val style = if (emphasized) {
-        MochiButtonStyle.Filled
+    // Tool 液态玻璃：主操作 ProminentGlass、选中/普通
+    // Glass；选中纯黑改强调 tint 玻璃
+    val style = if (accent) {
+        MochiButtonStyle.ProminentGlass
     } else {
-        MochiButtonStyle.Tonal
+        MochiButtonStyle.Glass
     }
-    // 选中收敛：强选中黑底白字，主操作橙底 OnAccent，
-    // 弱选中走 SelectedSoft（Ui2Chip/分段同口径）
     val container = when {
-        accent -> Win.Accent
-        selected -> Win.SelectedBg
-        else -> Ui2.CardFillSoft
+        accent -> Win.Accent.copy(alpha = 0.88f)
+        selected -> Win.Accent.copy(alpha = 0.32f)
+        else -> Win.GlassFill
     }
     val emphasizedContent = when {
         accent -> Win.OnAccent
-        else -> Win.SelectedFg
+        else -> Win.TextMain
     }
     MochiButton(
         onClick = onClick,
@@ -270,12 +267,8 @@ private fun Ui2ToolButton(
         colors = MochiButtonDefaults.colors(style).copy(
             container = container,
             content = if (emphasized) emphasizedContent else Win.TextMain,
-            outline = if (emphasized) {
-                Color.Transparent
-            } else {
-                Win.ButtonBorder
-            },
-            disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
+            outline = Win.GlassHighlight,
+            disabledContainer = Win.GlassFill.copy(alpha = 0.55f),
             disabledContent = Win.TextDisabled,
         ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -329,11 +322,8 @@ private fun Ui2MsButton(
     selectedFg: Color,
     onClick: () -> Unit,
 ) {
-    val style = if (selected) {
-        MochiButtonStyle.Filled
-    } else {
-        MochiButtonStyle.Tonal
-    }
+    // M/S 玻璃：选中语义色 tint 玻璃、未选玻璃填充
+    val style = MochiButtonStyle.Glass
     MochiIconButton(
         onClick = onClick,
         modifier = Modifier.semantics(mergeDescendants = true) {
@@ -342,19 +332,19 @@ private fun Ui2MsButton(
         },
         style = style,
         colors = MochiButtonDefaults.colors(style).copy(
-            container = if (selected) selectedBg else Ui2.CardFillSoft,
-            content = if (selected) selectedFg else Win.TextMain,
-            outline = if (selected) {
-                Color.Transparent
+            container = if (selected) {
+                selectedBg.copy(alpha = 0.38f)
             } else {
-                Win.ButtonBorder
+                Win.GlassFill
             },
+            content = Win.TextMain,
+            outline = Win.GlassHighlight,
         ),
         size = 48.dp,
     ) {
         Text(
             text,
-            color = if (selected) selectedFg else Win.TextMain,
+            color = Win.TextMain,
             fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
         )
     }
@@ -868,7 +858,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
             // 工具栏：跟随 + 横向缩放（按钮真接线）+ 曲目摘要
             Row(
                 Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .scrollEdgeFadeHorizontal(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -988,7 +978,7 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
                                 transposeButtons()
                             }
                             Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
+                                Modifier.scrollEdgeFadeHorizontal(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 speedButtons()
@@ -1662,8 +1652,8 @@ private fun DawFrame(
                     // 透明滚动层：原生横/纵滚动+惯性，点按跳转，双指捏合缩放
                     Box(
                         Modifier.fillMaxSize()
-                            .verticalScroll(vScroll)
-                            .horizontalScroll(hScroll)
+                            .scrollEdgeFadeVertical(vScroll)
+                            .scrollEdgeFadeHorizontal(hScroll)
                             .pointerInput(parsed) {
                                 awaitPointerEventScope {
                                     while (true) {
@@ -1814,11 +1804,7 @@ internal fun Ui2ScorePanel(
                     val sel = channel == ch.channel
                     // 通道卡：Mochi 实色按钮换芯（圆角 16 与内层档同），
                     // 选中黑底白字；两行文案左对齐占满宽
-                    val chanStyle = if (sel) {
-                        MochiButtonStyle.Filled
-                    } else {
-                        MochiButtonStyle.Tonal
-                    }
+                    val chanStyle = MochiButtonStyle.Glass
                     MochiButton(
                         onClick = { channel = ch.channel },
                         modifier = Modifier.fillMaxWidth()
@@ -1832,16 +1818,12 @@ internal fun Ui2ScorePanel(
                         style = chanStyle,
                         colors = MochiButtonDefaults.colors(chanStyle).copy(
                             container = if (sel) {
-                                Win.SelectedBg
+                                Win.Accent.copy(alpha = 0.32f)
                             } else {
-                                Ui2.CardFillSoft
+                                Win.GlassFill
                             },
-                            content = if (sel) {
-                                Win.SelectedFg
-                            } else {
-                                Win.TextMain
-                            },
-                            outline = Color.Transparent,
+                            content = Win.TextMain,
+                            outline = Win.GlassHighlight,
                         ),
                         cornerRadius = 16.dp,
                         contentPadding = PaddingValues(
@@ -1852,22 +1834,14 @@ internal fun Ui2ScorePanel(
                         Column(Modifier.fillMaxWidth()) {
                             Text(
                                 "通道 ${ch.channel + 1}",
-                                color = if (sel) {
-                                    Win.SelectedFg
-                                } else {
-                                    Win.TextMain
-                                },
+                                color = Win.TextMain,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                             )
                             Text(
                                 ui2InstrumentName(ch),
-                                color = if (sel) {
-                                    Win.SelectedFg.copy(alpha = 0.85f)
-                                } else {
-                                    Win.TextDim
-                                },
+                                color = Win.TextDim,
                                 fontSize = 12.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1877,7 +1851,7 @@ internal fun Ui2ScorePanel(
             }
         } else {
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.scrollEdgeFadeHorizontal(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (ch in parsed.channels) {
@@ -2041,7 +2015,7 @@ internal fun Ui2ScorePanel(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
                         Modifier.width(sidebarW).fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
+                            .scrollEdgeFadeVertical(),
                     ) { channelPicker(true) }
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {

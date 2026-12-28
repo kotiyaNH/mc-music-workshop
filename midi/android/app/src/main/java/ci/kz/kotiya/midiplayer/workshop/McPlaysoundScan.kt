@@ -5,6 +5,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -2296,13 +2297,17 @@ object McPlaysoundScan {
 
     internal const val OWNER_OBJECTIVE = "mcw_owner"
 
+    /** packIdentity 上次发出的版本秒（进程内单调守卫）。 */
+    private val lastPackVersionSecond = AtomicLong(0L)
+
     internal fun ownerId(base: String): Int =
         shortHash(base).toInt(16).takeIf { it != 0 } ?: 1
 
     /**
-     * 包内容身份：函数条目（manifest 除外）FNV-1a 64，
-     * UUID/版本随内容派生；manifest header/module 与
-     * 双注册三处必须用同一份返回值。
+     * 包内容身份：函数条目（manifest 除外）FNV-1a 64
+     * 得 contentHash，UUID 随函数名派生，版本为
+     * 秒级时间单调版（见下）；manifest header/module
+     * 与双注册三处必须用同一份返回值。
      */
     internal fun packIdentity(
         base: String,
@@ -2323,17 +2328,26 @@ object McPlaysoundScan {
             mix(byteArrayOf(0xFF.toByte()))
         }
         val contentHash = "%016x".format(hash.toLong())
-        // 行为包抬 version：时间单调版（同 iOS），
-        // 主段 300 高于旧哈希版上限 256，后两段
-        // 2020 年起分钟数高低 16 位，每分钟抬升
-        val minutes = maxOf(
-            0L, System.currentTimeMillis() / 60_000L -
-                26_297_280L,
+        // 行为包抬 version：时间单调版，主段 300
+        // 高于旧哈希版上限 256，后两段为 2020 年起
+        // 秒数高低 16 位。旧分钟级同分钟内改内容
+        // 重生成版本不变，游戏当旧包忽略；秒级后
+        // 同分钟必抬升，且秒数高段（现约 3365）远
+        // 高于旧分钟级高段（现约 56），新版恒高于
+        // 已装旧版。进程内再加单调守卫：同秒连生成
+        // （批量/改完立刻重导）逐次 +1 秒不撞版，
+        // 墙钟追上前版本只超前数秒不回退。
+        val wallSecond = maxOf(
+            0L, System.currentTimeMillis() / 1_000L -
+                1_577_836_800L,
         )
+        val seconds = lastPackVersionSecond.updateAndGet {
+            previous -> maxOf(previous + 1L, wallSecond)
+        }
         val version = listOf(
             300,
-            (minutes shr 16).toInt(),
-            (minutes and 0xFFFFL).toInt(),
+            (seconds shr 16).toInt(),
+            (seconds and 0xFFFFL).toInt(),
         )
         return Triple(
             contentHash,
@@ -3628,11 +3642,17 @@ object McPlaysoundScan {
         customCommandName: String? = null,
         bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): InjectFunctionResult {
-        var registration: String? = null
-        var neteaseRegistration: String? = null
-        var levelDatName: String? = null
-        var levelDatRaw: ByteArray? = null
-        var dbEncrypted: Boolean? = null
+        // 世界根判定对齐 iOS locateDbPrefix：以
+        // db/CURRENT 定根（优先根目录 db/CURRENT，
+        // 否则首个 /db/CURRENT），不以最短 level.dat
+        // 定根——包里混有顶层/备份 level.dat 时旧判定
+        // 会把行为包与注册写到假根、游戏读不到。
+        // 扫描期根未定，候选按全名暂存，定根后只认
+        // 根下的 level.dat/注册文件/db/CURRENT。
+        val registrationByName = HashMap<String, String>()
+        val levelDatByName = HashMap<String, ByteArray>()
+        val dbCurrentEncryptedByName =
+            LinkedHashMap<String, Boolean>()
         // 同名跨包扫描素材：包目录前缀 -> 函数 stems，
         // 包 manifest UUID、tick.json 原文。
         val packStems = HashMap<String, MutableList<String>>()
@@ -3646,24 +3666,36 @@ object McPlaysoundScan {
                     name == "level.dat" ||
                         name.endsWith("/level.dat") -> {
                         val data = zip.readBytes()
-                        if (levelDatName == null ||
-                            name.length < levelDatName!!.length
-                        ) {
-                            levelDatName = name
-                            levelDatRaw = data
+                        // 同名重复条目只认首个（同 iOS
+                        // meta(named:) 首命中口径）
+                        if (name !in levelDatByName) {
+                            levelDatByName[name] = data
                         }
                     }
                     name.endsWith(
                         "netease_world_behavior_packs.json",
-                    ) -> neteaseRegistration =
-                        zip.readBytes().toString(Charsets.UTF_8)
-                    name.endsWith(
+                    ) || name.endsWith(
                         "world_behavior_packs.json",
-                    ) -> registration =
-                        zip.readBytes().toString(Charsets.UTF_8)
-                    name.endsWith("db/CURRENT") -> {
+                    ) -> {
+                        val text = zip.readBytes()
+                            .toString(Charsets.UTF_8)
+                        if (name !in registrationByName) {
+                            registrationByName[name] = text
+                        }
+                    }
+                    // 必须恰为 db/CURRENT 或以
+                    // /db/CURRENT 结尾：裸 endsWith
+                    // "db/CURRENT" 会把 adb/CURRENT
+                    // 这类无关目录误认成数据库（同 iOS）
+                    name == "db/CURRENT" ||
+                        name.endsWith("/db/CURRENT") -> {
                         val data = zip.readBytes()
-                        dbEncrypted = SaveCrypto.hasMagic(data)
+                        if (name !in
+                            dbCurrentEncryptedByName
+                        ) {
+                            dbCurrentEncryptedByName[name] =
+                                SaveCrypto.hasMagic(data)
+                        }
                     }
                     else -> {
                         val data = zip.readBytes()
@@ -3722,20 +3754,48 @@ object McPlaysoundScan {
                 e = zip.nextEntry
             }
         }
-        val worldRoot = levelDatName?.removeSuffix("level.dat")
-            ?: throw IllegalStateException(
-                "存档里找不到 level.dat，已拒绝注入函数",
+        // 定根（同 iOS）：根目录 db/CURRENT 优先，
+        // 否则首个 /db/CURRENT 的父目录即世界根；
+        // 无 db/CURRENT 不是世界存档，直接拒绝，
+        // 不再拿 level.dat 位置猜根硬注入。
+        val dbPrefix = when {
+            "db/CURRENT" in dbCurrentEncryptedByName ->
+                "db/"
+            else -> dbCurrentEncryptedByName.keys
+                .firstOrNull()
+                ?.removeSuffix("CURRENT")
+                ?: throw IllegalStateException(
+                    "存档里找不到 db/CURRENT，" +
+                        "不是世界存档，已拒绝注入函数",
+                )
+        }
+        val worldRoot = dbPrefix.removeSuffix("db/")
+        val dbEncrypted =
+            dbCurrentEncryptedByName.getValue(
+                dbPrefix + "CURRENT",
             )
+        val levelDatName = worldRoot + "level.dat"
+        val levelDatRaw = levelDatByName[levelDatName]
+            ?: throw IllegalStateException(
+                "存档世界根下找不到 level.dat，" +
+                    "已拒绝注入函数",
+            )
+        val registration = registrationByName[
+            worldRoot + "world_behavior_packs.json"
+        ]
+        val neteaseRegistration = registrationByName[
+            worldRoot + "netease_world_behavior_packs.json"
+        ]
         // 语法探测：level.dat 带网易字段=网易旧语法，
         // 否则国际新语法。自动档按探测，显式选择不改写
         // 只警告进回执。
         val levelFields = try {
-            require(levelDatRaw!!.size > 8) {
+            require(levelDatRaw.size > 8) {
                 "level.dat 太小"
             }
             NbtReader(
-                levelDatRaw!!.copyOfRange(
-                    8, levelDatRaw!!.size,
+                levelDatRaw.copyOfRange(
+                    8, levelDatRaw.size,
                 ),
             ).readRootTyped()
         } catch (e: Exception) {
@@ -3783,7 +3843,7 @@ object McPlaysoundScan {
         )
         val inner = readZipEntries(packFiles[0].bytes)
         val patchedLevelDat =
-            patchLevelDatCommands(levelDatRaw!!)
+            patchLevelDatCommands(levelDatRaw)
         val uuid = receipt.packUuid
         // 实际函数名以回执为准（净化名+内容哈希）
         val base = receipt.base
@@ -3797,6 +3857,13 @@ object McPlaysoundScan {
         val prunedTickJSON = HashMap<String, String>()
         val staleUuids = mutableSetOf<String>()
         for ((packPrefix, stems) in packStems) {
+            // 只认世界根下 behavior_packs/ 的包
+            // （同 iOS packsPrefix）：根外/备份目录里
+            // 的同名包不删不剪，游戏也不会加载它
+            if (!packPrefix.startsWith(
+                    worldRoot + "behavior_packs/",
+                )
+            ) continue
             if (packPrefix == worldRoot + packDir) continue
             val family = stems.filter {
                 isFunctionFamilyStem(it, sanitized)
@@ -4008,10 +4075,10 @@ object McPlaysoundScan {
             noteCount = receipt.noteCount,
             bucketCount = receipt.bucketCount,
             commandsPatched = true,
-            encryptionNote = when (dbEncrypted) {
-                true -> "加密跟随原存档（网易加密 db 字节未改）"
-                false -> "加密跟随原存档（明文 db 未改）"
-                null -> "未见 db/CURRENT，db 条目原样拷贝"
+            encryptionNote = if (dbEncrypted) {
+                "加密跟随原存档（网易加密 db 字节未改）"
+            } else {
+                "加密跟随原存档（明文 db 未改）"
             },
             discardedSequences = result.discardedSequences,
             discardedNotes = result.discardedNotes,
@@ -4601,7 +4668,142 @@ object McPlaysoundScanSelfCheck {
                     receiptA.packVersion !=
                     receiptB.packVersion,
             ) { "UUID/版本应随内容哈希变" }
+            // 版本秒级：主段 300，后两段解出 2020
+            // 年起秒数应贴近当前墙钟（单调守卫最多
+            // 超前数秒），且高段远高于旧分钟级高段，
+            // 同分钟改内容重生成必抬升不撞版
+            val versionSecondB =
+                (receiptB.packVersion[1].toLong() shl 16) or
+                    receiptB.packVersion[2].toLong()
+            val wallSecondNow =
+                System.currentTimeMillis() / 1_000L -
+                    1_577_836_800L
+            expect(
+                receiptB.packVersion[0] == 300 &&
+                    versionSecondB >= wallSecondNow - 5L &&
+                    versionSecondB <= wallSecondNow + 60L &&
+                    receiptB.packVersion[1] > 1_000,
+            ) {
+                "packVersion 应为秒级单调版：" +
+                    "${receiptB.packVersion}"
+            }
             passed.add("内容哈希包身份")
+
+            // worldRoot 以 db/CURRENT 定根（同 iOS）：
+            // 顶层混有假 level.dat/坏注册/adb/CURRENT
+            // 与根外同名包时，注入仍落 world/ 根下，
+            // 根外条目原样保留不删不剪
+            fun levelDatBytes(): ByteArray {
+                val nbt = writeTypedCompound(
+                    "",
+                    linkedMapOf<String, NbtValue>(
+                        "LevelName" to NbtValue.Str("w"),
+                    ),
+                )
+                val out = ByteArrayOutputStream()
+                for (i in 0..3) out.write(0)
+                for (i in 0..3) {
+                    out.write((nbt.size shr (8 * i)) and 0xFF)
+                }
+                out.write(nbt)
+                return out.toByteArray()
+            }
+            val nestedSave = File(root, "nested-save.zip")
+            ZipOutputStream(
+                nestedSave.outputStream(),
+            ).use { zip ->
+                fun entry(name: String, bytes: ByteArray) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                entry("level.dat", levelDatBytes())
+                entry(
+                    "adb/CURRENT",
+                    "MANIFEST-000001\n"
+                        .toByteArray(Charsets.UTF_8),
+                )
+                entry(
+                    "behavior_packs/mcw_song/functions/" +
+                        "song.mcfunction",
+                    "say stray\n".toByteArray(Charsets.UTF_8),
+                )
+                entry("world/level.dat", levelDatBytes())
+                entry(
+                    "world/db/CURRENT",
+                    "MANIFEST-000001\n"
+                        .toByteArray(Charsets.UTF_8),
+                )
+                entry(
+                    "world/world_behavior_packs.json",
+                    "[]\n".toByteArray(Charsets.UTF_8),
+                )
+                // 坏注册放最后：旧判定按后缀覆盖会
+                // 误读它定根/合并，新判定只认根下
+                entry(
+                    "world_behavior_packs.json",
+                    "not json".toByteArray(Charsets.UTF_8),
+                )
+                entry(
+                    "netease_world_behavior_packs.json",
+                    "not json".toByteArray(Charsets.UTF_8),
+                )
+            }
+            val nestedOut = File(root, "nested-out.zip")
+            val nestedInjected = McPlaysoundScan
+                .injectFunctionIntoSaveZip(
+                    nestedSave, nestedOut, intlSong, "song",
+                    syntax = CommandSyntax.INTERNATIONAL,
+                )
+            val nestedNames = mutableSetOf<String>()
+            java.util.zip.ZipInputStream(
+                nestedOut.inputStream(),
+            ).use { zip ->
+                var e = zip.nextEntry
+                while (e != null) {
+                    nestedNames.add(e.name)
+                    zip.readBytes()
+                    e = zip.nextEntry
+                }
+            }
+            expect(
+                "world/behavior_packs/" +
+                    "mcw_${nestedInjected.base}/" +
+                    "manifest.json" in nestedNames &&
+                    "world/world_behavior_packs.json" in
+                    nestedNames &&
+                    "world/netease_world_behavior_" +
+                    "packs.json" in nestedNames &&
+                    "behavior_packs/mcw_song/functions/" +
+                    "song.mcfunction" in nestedNames &&
+                    nestedNames.none {
+                        it.startsWith(
+                            "behavior_packs/mcw_" +
+                                nestedInjected.base,
+                        )
+                    },
+            ) {
+                "worldRoot 应以 db/CURRENT 定根：" +
+                    "$nestedNames"
+            }
+            // 无 db/CURRENT 不是世界存档：拒绝注入
+            val noDbSave = File(root, "nodb-save.zip")
+            ZipOutputStream(noDbSave.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("level.dat"))
+                zip.write(levelDatBytes())
+                zip.closeEntry()
+            }
+            val noDbMessage = runCatching {
+                McPlaysoundScan.injectFunctionIntoSaveZip(
+                    noDbSave, File(root, "nodb-out.zip"),
+                    intlSong, "song",
+                    syntax = CommandSyntax.INTERNATIONAL,
+                )
+            }.exceptionOrNull()?.message
+            expect(
+                noDbMessage?.contains("db/CURRENT") == true,
+            ) { "无 db/CURRENT 应拒绝注入：$noDbMessage" }
+            passed.add("db/CURRENT定世界根")
 
             // 扫描路摊开：同 tick 30 音顺延不删
             val dense = McPlaysoundScan.songResult(

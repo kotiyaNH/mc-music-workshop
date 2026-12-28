@@ -456,8 +456,7 @@ struct UI2WallpaperSettingsSection: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, DesignTokens.margin)
                     .padding(.vertical, 9)
-                    .background(DesignTokens.primaryFill,
-                                in: Capsule())
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .textButtonHitTarget()
                 Button("恢复默认") {
                     store.reset()

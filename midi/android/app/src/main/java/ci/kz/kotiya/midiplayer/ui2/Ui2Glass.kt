@@ -12,7 +12,23 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,6 +55,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
@@ -153,6 +173,205 @@ internal object Ui2 {
     val Accent: Color get() = Win.AccentBright
 }
 
+
+/**
+ * 滚动边缘渐变模糊：drawWithContent 在内容之上画画布色
+ * 渐变罩，峰值 alpha ≤0.55，只在可滚方向显（到顶不画
+ * 顶罩、到底不画底罩，横滑同理左右）。替代 ShellRoot
+ * 根层贴屏两条——渐变跟着每个滚动容器自己的边缘走，
+ * 不再罩住不滚动的页面。套法：原 .verticalScroll(state)
+ * 换 .scrollEdgeFadeVertical(state)，无状态版自带
+ * rememberScrollState；Lazy 用 ScrollFadeLazy* 包装。
+ */
+private fun Modifier.scrollEdgeFadeDraw(
+    vertical: Boolean,
+    canBackward: () -> Boolean,
+    canForward: () -> Boolean,
+    edge: Dp = 36.dp,
+    peak: Float = 0.55f,
+): Modifier = drawWithContent {
+    drawContent()
+    val a = peak.coerceIn(0f, 0.55f)
+    val canvas = Win.DisplayBg
+    val edgePx = edge.toPx()
+    if (vertical) {
+        if (canBackward()) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        canvas.copy(alpha = a),
+                        Color.Transparent,
+                    ),
+                    startY = 0f, endY = edgePx,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(size.width, edgePx),
+            )
+        }
+        if (canForward()) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        canvas.copy(alpha = a),
+                    ),
+                    startY = size.height - edgePx,
+                    endY = size.height,
+                ),
+                topLeft = Offset(0f, size.height - edgePx),
+                size = Size(size.width, edgePx),
+            )
+        }
+    } else {
+        if (canBackward()) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        canvas.copy(alpha = a),
+                        Color.Transparent,
+                    ),
+                    startX = 0f, endX = edgePx,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(edgePx, size.height),
+            )
+        }
+        if (canForward()) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        canvas.copy(alpha = a),
+                    ),
+                    startX = size.width - edgePx,
+                    endX = size.width,
+                ),
+                topLeft = Offset(size.width - edgePx, 0f),
+                size = Size(edgePx, size.height),
+            )
+        }
+    }
+}
+
+internal fun Modifier.scrollEdgeFadeVertical(
+    state: ScrollState,
+    enabled: Boolean = true,
+): Modifier = scrollEdgeFadeDraw(
+    vertical = true,
+    canBackward = { enabled && state.canScrollBackward },
+    canForward = { enabled && state.canScrollForward },
+).verticalScroll(state, enabled = enabled)
+
+@Composable
+internal fun Modifier.scrollEdgeFadeVertical(
+    enabled: Boolean = true,
+): Modifier =
+    scrollEdgeFadeVertical(rememberScrollState(), enabled)
+
+internal fun Modifier.scrollEdgeFadeHorizontal(
+    state: ScrollState,
+): Modifier = scrollEdgeFadeDraw(
+    vertical = false,
+    canBackward = { state.canScrollBackward },
+    canForward = { state.canScrollForward },
+).horizontalScroll(state)
+
+@Composable
+internal fun Modifier.scrollEdgeFadeHorizontal(): Modifier =
+    scrollEdgeFadeHorizontal(rememberScrollState())
+
+internal fun Modifier.scrollEdgeFadeLazyVertical(
+    state: LazyListState,
+): Modifier = scrollEdgeFadeDraw(
+    vertical = true,
+    canBackward = { state.canScrollBackward },
+    canForward = { state.canScrollForward },
+)
+
+internal fun Modifier.scrollEdgeFadeLazyHorizontal(
+    state: LazyListState,
+): Modifier = scrollEdgeFadeDraw(
+    vertical = false,
+    canBackward = { state.canScrollBackward },
+    canForward = { state.canScrollForward },
+)
+
+internal fun Modifier.scrollEdgeFadeLazyGrid(
+    state: LazyGridState,
+): Modifier = scrollEdgeFadeDraw(
+    vertical = true,
+    canBackward = { state.canScrollBackward },
+    canForward = { state.canScrollForward },
+)
+
+/** LazyColumn + 边缘渐变（state 外部给了就用外部的）。 */
+@Composable
+internal fun ScrollFadeLazyColumn(
+    modifier: Modifier = Modifier,
+    state: LazyListState? = null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+    content: LazyListScope.() -> Unit,
+) {
+    val remembered = rememberLazyListState()
+    val listState = state ?: remembered
+    LazyColumn(
+        state = listState,
+        modifier = modifier.scrollEdgeFadeLazyVertical(listState),
+        contentPadding = contentPadding,
+        verticalArrangement = verticalArrangement,
+        horizontalAlignment = horizontalAlignment,
+        content = content,
+    )
+}
+
+/** LazyRow + 左右边缘渐变。 */
+@Composable
+internal fun ScrollFadeLazyRow(
+    modifier: Modifier = Modifier,
+    state: LazyListState? = null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    verticalAlignment: Alignment.Vertical = Alignment.Top,
+    content: LazyListScope.() -> Unit,
+) {
+    val remembered = rememberLazyListState()
+    val listState = state ?: remembered
+    LazyRow(
+        state = listState,
+        modifier = modifier.scrollEdgeFadeLazyHorizontal(listState),
+        contentPadding = contentPadding,
+        horizontalArrangement = horizontalArrangement,
+        verticalAlignment = verticalAlignment,
+        content = content,
+    )
+}
+
+/** LazyVerticalGrid + 上下边缘渐变。 */
+@Composable
+internal fun ScrollFadeLazyVerticalGrid(
+    columns: GridCells,
+    modifier: Modifier = Modifier,
+    state: LazyGridState? = null,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: LazyGridScope.() -> Unit,
+) {
+    val remembered = rememberLazyGridState()
+    val gridState = state ?: remembered
+    LazyVerticalGrid(
+        columns = columns,
+        state = gridState,
+        modifier = modifier.scrollEdgeFadeLazyGrid(gridState),
+        contentPadding = contentPadding,
+        horizontalArrangement = horizontalArrangement,
+        verticalArrangement = verticalArrangement,
+        content = content,
+    )
+}
+
 /** 启动时把窗口模糊定到用户拍板的 25（只写一次）。 */
 internal fun ui2EnsureBlur25() {
     if (DesktopStore.config.blurPercent != Ui2BlurPercent) {
@@ -232,7 +451,7 @@ internal fun Ui2PrimaryButton(
 ) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Filled,
+        style = MochiButtonStyle.ProminentGlass,
         guardMs = 500L,
         minHeight = 48.dp,
         horizontalPadding = ShellTokens.Gap,
@@ -259,7 +478,7 @@ internal fun Ui2GhostButton(
 ) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         guardMs = if (repeatable) 0L else 350L,
         minHeight = 48.dp,
         horizontalPadding = ShellTokens.CardPadding,

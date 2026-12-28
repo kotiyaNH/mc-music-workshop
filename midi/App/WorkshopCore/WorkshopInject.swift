@@ -29,6 +29,9 @@ enum WCInjector {
         let stateNote = detection.state == .encrypted
             ? "存档为网易加密，注入时自动解密读取"
             : "存档为解密明文"
+        let root = String(dbPrefix.dropLast("db/".count))
+        let existing = existingFunctionNames(
+            reader: reader, root: root)
         return WCProbeResult(
             saveEncryption: detection.state,
             detectedSyntax: level.syntax,
@@ -40,7 +43,29 @@ enum WCInjector {
                 .compactMap { $0 }.joined(separator: "；"),
             spawnX: level.spawn?.0,
             spawnY: level.spawn?.1,
-            spawnZ: level.spawn?.2)
+            spawnZ: level.spawn?.2,
+            existingFunctionNames: existing)
+    }
+
+    /// 扫存档已有函数名 stem（只读条目表）。
+    static func existingFunctionNames(
+        reader: WCZipReader, root: String
+    ) -> [String] {
+        let prefix = root + "behavior_packs/"
+        return reader.entries.compactMap { meta in
+            guard meta.name.hasPrefix(prefix),
+                  meta.name.hasSuffix(".mcfunction")
+            else { return nil }
+            let relative = String(
+                meta.name.dropFirst(prefix.count))
+            let parts = relative.split(separator: "/")
+            guard parts.count == 3,
+                  parts[1] == "functions" else {
+                return nil
+            }
+            return String(parts[2].dropLast(
+                ".mcfunction".count))
+        }
     }
 
     struct LevelProbe {
@@ -814,6 +839,16 @@ enum WCInjector {
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         let root = String(dbPrefix.dropLast("db/".count))
+        // 自定义指令与存档已有函数重名：拒绝
+        // 注入（UI 已禁用按钮，此处核心兜底，
+        // 不再静默移除同名旧包冒充更新）
+        if !opt.commandName.isEmpty,
+           let error = WCMcFolder.duplicateCommandError(
+               opt.commandName,
+               existing: existingFunctionNames(
+                   reader: reader, root: root)) {
+            throw WCError(error)
+        }
         let detection = try WCSaveCrypto.detect(
             reader: reader, dbPrefix: dbPrefix)
         let level = probeLevelDat(reader)

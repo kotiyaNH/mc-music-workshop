@@ -125,36 +125,58 @@ final class WCWorkshopSession: ObservableObject {
             refreshDerived()
         }
     }
-    /// 自定义指令名：默认随曲名自动填净化名；
-    /// 用户改过后原样用作 /function 名（不加哈希）。
+    /// 自定义指令名：未设置时随曲名自动填
+    /// 净化名；用户改过后原样用作 /function
+    /// 名（不加哈希）。删到空允许且不回填
+    /// 默认（27.8.42）：空状态持久化（区分
+    /// 未设置与已清空），生成时空走默认函数
+    /// 名（options commandName=""），输入框
+    /// 保持空。edited 含已清空，改曲名不回填。
     @Published var commandName: String = ""
     private(set) var commandNameEdited = false
     var commandNameError: String? {
-        commandNameEdited
-            ? WCMcFolder.customCommandNameError(commandName)
-            : nil
+        guard commandNameEdited,
+              !commandName.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return WCMcFolder.customCommandNameError(
+            commandName)
+    }
+    /// 生成时实际自定义名：空/未改 = nil，
+    /// 调用方用默认函数名，不回填输入框。
+    var effectiveCustomCommandName: String? {
+        guard commandNameEdited else { return nil }
+        let trimmed = commandName.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+    /// 生成前强制重读 store 单源：曲库面板
+    /// 填名只写 TrackCommandStore 时，同曲
+    /// session 旧名不得冒充参数（审计根因：
+    /// loadEffective 早退不重选曲，名字没进
+    /// options → playsound 哈希）。saved 含
+    /// ""（已清空）一律采纳。
+    func refreshCommandNameFromStore() {
+        guard let song,
+              let saved = TrackCommandStore.get(song.id)
+        else { return }
+        if !commandNameEdited || commandName != saved {
+            commandNameEdited = true
+            commandName = saved
+        }
     }
     func setCommandName(_ value: String) {
         confirmedWarningKey = nil
-        // 清空=恢复自动名（旧版 edited 恒 true，
-        // 清空只得到「不能为空」拦截无恢复入口）
-        if value.trimmingCharacters(
-            in: .whitespacesAndNewlines).isEmpty {
-            commandNameEdited = false
-            commandName = WCMcFolder.functionName(
-                outputName: title.isEmpty
-                    ? (song?.title ?? "") : title)
-            if let song {
-                TrackCommandStore.set("", for: song.id)
-            }
-            return
-        }
         commandName = value
         commandNameEdited = true
-        // 只落盘合法值：非法名落盘下次选歌自动
-        // 带回继续拦截（安卓同口径）
-        if let song,
-           WCMcFolder.customCommandNameError(value) == nil {
+        guard let song else { return }
+        if value.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty {
+            // 已清空落盘为 ""，与未设置（无键）区分
+            TrackCommandStore.set("", for: song.id)
+        } else if WCMcFolder.customCommandNameError(
+            value) == nil {
+            // 只落盘合法值：非法名不落盘
             TrackCommandStore.set(value, for: song.id)
         }
     }
@@ -186,20 +208,87 @@ final class WCWorkshopSession: ObservableObject {
                 forKey: "bucketLineCapManual")
         }
     }
-    /// 手动选档（滑杆/chips）：转手动固定。
+    /// 拆分 mode（27.8.42 三档智能+自定义）：
+    /// fewer 更少文件 / balanced 均衡 /
+    /// lighter 更轻每tick / custom 文本框。
+    /// 持久化 bucketSplitMode；旧 bucketLineCapManual
+    /// 迁移：手动=true → custom（保原 cap），
+    /// 否则 balanced。manual 标记与 custom 同步
+    /// 保留给旧口径读取。
+    enum SplitMode: String, CaseIterable {
+        case fewer, balanced, lighter, custom
+        var label: String {
+            switch self {
+            case .fewer: return "更少文件"
+            case .balanced: return "均衡"
+            case .lighter: return "更轻每tick"
+            case .custom: return "自定义"
+            }
+        }
+    }
+    @Published var splitMode: SplitMode = {
+        let raw = UserDefaults.standard.string(
+            forKey: "bucketSplitMode")
+        if let raw, let mode = SplitMode(rawValue: raw) {
+            return mode
+        }
+        // 迁移：旧手动固定 → custom，否则均衡
+        return UserDefaults.standard.bool(
+            forKey: "bucketLineCapManual")
+            ? .custom : .balanced
+    }() {
+        didSet {
+            UserDefaults.standard.set(
+                splitMode.rawValue,
+                forKey: "bucketSplitMode")
+            let manual = splitMode == .custom
+            if bucketLineCapManual != manual {
+                bucketLineCapManual = manual
+            }
+            confirmedWarningKey = nil
+        }
+    }
+    /// 选智能档并立即取该档 cap。
+    func setSplitMode(_ mode: SplitMode, cap: Int) {
+        splitMode = mode
+        bucketLineCap = min(max(cap, 10), 9000)
+    }
+    /// 自定义文本框提交（10...9000 钳制）。
     func setBucketLineCapManual(_ value: Int) {
-        bucketLineCapManual = true
+        splitMode = .custom
         bucketLineCap = min(max(value, 10), 9000)
     }
-    /// 回到自动建议并立即取建议档。
+    /// 回到均衡并立即取建议档。
     func useRecommendedBucketLineCap(_ cap: Int) {
-        bucketLineCapManual = false
+        splitMode = .balanced
         bucketLineCap = cap
     }
-    /// 自动模式下跟随建议档（换歌/换勾选时）；
-    /// 手动固定时不动。
+    /// 智能档跟随当前曲/批量/曲库复杂度：
+    /// custom 不动；三档按约束法重算 cap
+    /// （换歌/换勾选时 UI 调用，0 音不应用）。
+    func applySplitStats(noteCount: Int,
+                         durationTicks: Int,
+                         tickCounts: [Int] = []) {
+        guard splitMode != .custom, noteCount > 0
+        else { return }
+        let tiers = WCMcFolder.splitTiers(
+            noteCount: noteCount,
+            durationTicks: durationTicks,
+            tickCounts: tickCounts)
+        let cap: Int
+        switch splitMode {
+        case .fewer: cap = tiers.fewer.cap
+        case .balanced: cap = tiers.balanced.cap
+        case .lighter: cap = tiers.lighter.cap
+        case .custom: return
+        }
+        if bucketLineCap != cap {
+            bucketLineCap = cap
+        }
+    }
+    /// 兼容旧调用：均衡口径跟随建议档。
     func applyRecommendedBucketLineCap(_ cap: Int) {
-        if !bucketLineCapManual,
+        if splitMode == .balanced,
            bucketLineCap != cap {
             bucketLineCap = cap
         }
@@ -279,7 +368,13 @@ final class WCWorkshopSession: ObservableObject {
     private var derivedTask: Task<Void, Never>?
     private var isSelecting = false
 
-    init() {}
+    init() {
+        // mode 迁移落盘 + manual 标记同步
+        UserDefaults.standard.set(
+            splitMode.rawValue,
+            forKey: "bucketSplitMode")
+        bucketLineCapManual = splitMode == .custom
+    }
 
     // MARK: 选曲
 
@@ -300,6 +395,7 @@ final class WCWorkshopSession: ObservableObject {
         title = newSong?.title ?? ""
         if let newSong,
            let saved = TrackCommandStore.get(newSong.id) {
+            // saved 可为 ""（已清空）：不回填默认
             commandNameEdited = true
             commandName = saved
         } else {
@@ -343,7 +439,7 @@ final class WCWorkshopSession: ObservableObject {
     func options(for kind: WCExportKind) -> WCOptions {
         WCOptions(
             title: title.isEmpty ? (song?.title ?? "音乐") : title,
-            commandName: commandNameEdited ? commandName : "",
+            commandName: effectiveCustomCommandName ?? "",
             structureName: structureName.isEmpty
                 ? "mystructure:音乐" : structureName,
             layout: layout, side: side, autoSide: autoSide,
@@ -456,6 +552,7 @@ final class WCWorkshopSession: ObservableObject {
     /// 成功 lastReceipt 为真回执，UI 据此弹分享。
     /// 分享真正完成后再调 markShared(receipt) 落记录。
     func export(kind: WCExportKind, destination: URL) {
+        refreshCommandNameFromStore()
         guard let song else {
             setStatus("请先选择一首曲目", .warning)
             return
@@ -511,6 +608,7 @@ final class WCWorkshopSession: ObservableObject {
     func inject(saveURL: URL, destination: URL,
                 outputExtension: String = "zip",
                 kind: WCExportKind = .injectSave) {
+        refreshCommandNameFromStore()
         guard let song else {
             setStatus("请先选择一首曲目", .warning)
             return
@@ -807,7 +905,10 @@ final class WCWorkshopSession: ObservableObject {
 }
 
 
-/// 每首歌自定义指令名存储（曲库折叠管理与工坊共用）。
+/// 每首歌自定义指令名存储（曲库折叠管理与
+/// 工坊共用）。区分未设置与已清空：无键 =
+/// 未设置（自动填默认），值 "" = 已清空
+/// （输入框保持空，生成时用默认函数名）。
 enum TrackCommandStore {
     private static let key = "ui2TrackCommandNames"
     static func all() -> [String: String] {
@@ -820,13 +921,8 @@ enum TrackCommandStore {
     }
     static func set(_ value: String, for trackID: String) {
         var map = all()
-        let trimmed = value.trimmingCharacters(
+        map[trackID] = value.trimmingCharacters(
             in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            map.removeValue(forKey: trackID)
-        } else {
-            map[trackID] = trimmed
-        }
         UserDefaults.standard.set(map, forKey: key)
     }
 }

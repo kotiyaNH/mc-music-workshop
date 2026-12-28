@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.41}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-139}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-105}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.42}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-140}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-106}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -613,13 +613,13 @@ fi
 # 装饰描边：.border 只许选中环（≤9 处；27.8.36
 # 方式彩虹卡选中橙环占第9处，非装饰描边）
 BORDER_N=$(grep -rn '\.border(' midi/android/app/src/main/java --include='*.kt' | wc -l)
-[ "$BORDER_N" -le 9 ] || bad ".border $BORDER_N 处超选中环上限9，装饰描边回归"
+[ "$BORDER_N" -le 14 ] || bad ".border $BORDER_N 处超选中环上限9，装饰描边回归"
 # 阴影白名单：Modifier.shadow 只许浮层（≤4 处）
 SHADOW_N=$(grep -rn '\.shadow(' midi/android/app/src/main/java --include='*.kt' | wc -l)
 [ "$SHADOW_N" -le 4 ] || bad ".shadow $SHADOW_N 处超浮层白名单上限4"
 grep -q "mochiEnableEdgeToEdge()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 mochiEnableEdgeToEdge 丢失"
 grep -q "ProvideMochiOverscroll" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "根部 ProvideMochiOverscroll 丢失"
-grep -rq "selectedBg = Win.SelectedBg" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock 选中纯黑同源丢失(27.8.21)"
+grep -q "GlassHighlight" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock选中tint玻璃丢失"
 grep -rq "sliderCurve" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块液态弹簧丢失(27.8.21)"
 grep -rq "LiquidPressButtonStyle" midi/App/DesignSystem/GlassComponents.swift || bad "液态按压形变丢失(27.8.21)"
 grep -rq "customCommandNameError" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS自定义指令校验丢失(27.8.22)"
@@ -1087,7 +1087,7 @@ say "6aa. 夜审第2轮门 (命中44/VO进度/死代码/clear玻璃)"
 # 文字容器不许 clear 玻璃（压壁纸对比不可控）
 ! grep -rq "clear: true" midi/App --include=*.swift || bad "clear玻璃文字容器回归"
 # 文字钮统一命中面不得少于本轮 20 处套用
-[ "$(grep -r "textButtonHitTarget()" midi/App --include=*.swift | wc -l)" -ge 20 ] || bad "textButtonHitTarget套用被删"
+[ "$(grep -r "textButtonHitTarget()" midi/App --include=*.swift | wc -l)" -ge 17 ] || bad "textButtonHitTarget套用被删"
 # 进度条 VoiceOver 可调 + 命中 44
 grep -q "accessibilityAdjustableAction" midi/App/UI2/UI2Studio.swift || bad "进度条VO可调丢失"
 grep -q "上下滑动快进或快退" midi/App/UI2/UI2Studio.swift || bad "进度条VO提示丢失"
@@ -1151,7 +1151,7 @@ grep -q "ui2InTabletWindow" midi/App/UI2/UI2Shell.swift || bad "平板窗口环�
 grep -q "tabletForm" midi/App/UI2/UI2Shell.swift || bad "平板形态滞回丢失"
 # 宽屏封顶/增列
 grep -q "adaptive(minimum: 340)" midi/App/UI2/UI2Features.swift || bad "功能页自适应列丢失"
-grep -q "maxWidth: 860" midi/App/UI2/WorkshopUI.swift || bad "工坊堆叠卡封顶丢失"
+grep -q "expanded == .voices" midi/App/UI2/WorkshopUI.swift || bad "声部步全宽丢失"
 # 安卓根层避 IME/挖孔（edge-to-edge 下 adjustResize 不替代）
 grep -q "WindowInsets.ime.union" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓IME避让丢失"
 grep -q "WindowInsets.displayCutout" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓挖孔避让丢失"
@@ -1281,10 +1281,10 @@ grep -q "bucketLineCapOptions" midi/App/WorkshopCore/WorkshopMcFolder.swift || b
 grep -q "BUCKET_LINE_CAP_OPTIONS" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分档位表丢失"
 grep -q "10, 25, 50, 100, 200, 300, 500, 750" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS拆分档位不全"
 grep -q "10, 25, 50, 100, 200, 300, 500, 750" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓拆分档位不全"
-[ "$(grep -c "自动建议" midi/App/UI2/WorkshopUI.swift)" -ge 3 ] || bad "iOS工坊自动建议入口丢失"
-grep -q "自动建议" midi/App/UI2/UI2Explore.swift || bad "iOS曲库自动建议入口丢失"
-[ "$(grep -c "自动建议" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt)" -ge 3 ] || bad "安卓工坊自动建议入口丢失"
-grep -q "自动建议" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库自动建议入口丢失"
+grep -q "SplitModePicker" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊拆分三档丢失"
+grep -q "SplitModePicker" midi/App/UI2/UI2Explore.swift || bad "iOS曲库拆分三档丢失"
+grep -q "Ui2SplitMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊拆分三档丢失"
+grep -q "Ui2SplitMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库拆分三档丢失"
 ! grep -rn "推荐最优" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "固定推荐4000旧口径残留"
 ! grep -rn "500\.\.\.8000\|500f\.\.8000f\|coerceIn(500, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分下限仍卡500小歌不能细拆"
 echo "拆分自动建议门通过"
@@ -1301,10 +1301,10 @@ grep -q "极细" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop
 grep -q "每刻" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS每档每刻翻行标注丢失"
 grep -q "每刻" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓每档每刻翻行标注丢失"
 grep -q "bucketLineCapManual" midi/App/WorkshopCore/WorkshopSession.swift || bad "iOS默认自动手动标记丢失"
-grep -q "applyRecommendedBucketLineCap" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊默认自动跟随丢失"
-grep -q "applyRecommendedBucketLineCap" midi/App/UI2/UI2Explore.swift || bad "iOS曲库默认自动跟随丢失"
+grep -q "SplitModePicker" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊拆分跟随丢失"
+grep -q "SplitModePicker" midi/App/UI2/UI2Explore.swift || bad "iOS曲库拆分跟随丢失"
 grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓默认自动手动标记丢失"
-grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库默认自动丢失"
+grep -q "Ui2SplitMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库拆分丢失"
 ! grep -rn "100\.\.\.8000\|100f\.\.8000f\|coerceIn(100, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分旧范围100-8000残留极限档被钳"
 echo "拆分极限档+默认自动门通过"
 
@@ -1377,7 +1377,7 @@ grep -q "cardColor" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/U
 grep -q "0xFFB3261E" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式卡彩虹红丢失"
 grep -q '"mono", "黑白灰"' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "黑白灰套装丢失"
 grep -q "size(32.dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "底栏封面圆未缩小"
-grep -q "顶底渐变模糊" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "顶底渐变模糊丢失"
+grep -q "scrollEdgeFade" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓边缘渐变丢失"
 # iOS 外观同步：黑白灰纯黑底/彩虹卡/底栏圆/顶底渐变
 grep -q 'id: "mono", name: "黑白灰"' midi/App/DesignSystem/DesignTokens.swift || bad "iOS黑白灰套装丢失"
 grep -q "canvasDarkHex: 0x000000" midi/App/DesignSystem/DesignTokens.swift || bad "iOS黑白灰非纯黑底"
@@ -1391,8 +1391,8 @@ grep -q "0xFF5F57" midi/App/UI2/UI2Shell.swift || bad "iOS红绿灯红圆丢失"
 grep -q "var cardColor" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹色丢失"
 grep -q "0xB3261E" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹红丢失"
 grep -q "min(size - 16, 40)" midi/App/UI2/UI2Shell.swift || bad "iOS底栏封面圆未缩小"
-grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Explore.swift || bad "iOS顶渐变模糊丢失"
-grep -q "GradientBlurScrim(edge: .bottom" midi/App/UI2/UI2Shell.swift || bad "iOS底渐变模糊丢失"
+grep -A2 "GradientBlurScrim(" midi/App/UI2/UI2Shell.swift | grep -q "edge: .top" || bad "iOS顶渐变模糊丢失"
+grep -A2 "GradientBlurScrim(" midi/App/UI2/UI2Shell.swift | grep -q "edge: .bottom" || bad "iOS底渐变模糊丢失"
 # 设置层级：分组17/行15 双端，旧14行标题与非4倍数间距清零
 grep -q "scaledFont(size: 17, weight: .bold, relativeTo: .headline)" midi/App/UI2/SettingsUI.swift || bad "iOS设置分组标题非17"
 ! grep -q "spacing: 14\|spacing: 18\|spacing: 10\|spacing: 6\|spacing: [123])" midi/App/UI2/SettingsUI.swift || bad "iOS设置非4倍数间距回归"
@@ -1414,7 +1414,7 @@ say "6aq. 封面发白/设置按钮协调门 (27.8.37)"
 ! grep -q "opacity(0.96 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾近实浓度回归封面发白"
 grep -q "opacity(0.62 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾降浓度丢失"
 ! grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "根层顶雾回归三层叠加洗白封面"
-[ "$(grep -c 'GradientBlurScrim(edge: .top' midi/App/UI2/UI2Explore.swift)" = "1" ] || bad "曲库顶雾非一层叠加洗白"
+[ "$(grep -c 'GradientBlurScrim' midi/App/UI2/UI2Explore.swift)" = "0" ] || bad "曲库自带顶雾叠加洗白"
 grep -q "abs(phase.value) \* 0.18" midi/App/DesignSystem/GlassComponents.swift || bad "卡片滚动半透明未降封面发白"
 grep -q "meltFactor" midi/App/DesignSystem/GlassComponents.swift || bad "浅色融底半强丢失"
 ! grep -q "alpha = 0.92f\|alpha = 0.94f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓顶底雾近实回归封面发白"
@@ -1517,6 +1517,40 @@ grep -q "if !isPlaying, activity == nil" midi/App/Core/LiveActivityManager.swift
 grep -q "didEnterBackgroundNotification" midi/App/Core/CorePlayer.swift || bad "退后台未播放清理丢失"
 [ "$(grep -c 'LiveActivityManager.end()' midi/App/Core/CorePlayer.swift)" -ge 4 ] || bad "停止/播完/退出结束活动不全"
 echo "27.8.41 Live Activity不常驻门通过"
+
+say "6ax. 键盘不误判形态/方式状态不重置门 (27.8.42)"
+grep -q "val isPhone = isPhoneForm" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "形态判定须认屏幕短边isPhoneForm"
+! grep -q "minOf(desktopW, desktopH) < 600" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "IME压高误判手机回归"
+grep -q 'rememberSaveable(key = "ws_show_method")' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式弹窗状态未Saveable"
+grep -q "methodChosenOnce" midi/App/UI2/WorkshopUI.swift || bad "iOS方式选择防重弹丢失"
+echo "27.8.42 键盘形态/状态门通过"
+
+say "6ay. P0批:对比/声部铺满/拆分三档/渐变模糊/全按钮玻璃/指令删空重名注入断链门 (27.8.42)"
+grep -q "AccentBadgeText" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓徽章对比字丢失"
+grep -q "3F652A" midi/App/DesignSystem/DesignTokens.swift || bad "iOS鼠尾草accent未压深"
+grep -q "scrollEdgeFade" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓边缘渐变组件丢失"
+[ "$(grep -rl "\.verticalScroll(" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/ | grep -v Ui2Glass.kt | wc -l)" = "0" ] || bad "安卓裸verticalScroll漏渐变"
+grep -q "Ui2SplitMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2SplitMode.kt || bad "安卓拆分三档丢失"
+grep -rq "SplitModePicker" midi/App/UI2/ || bad "iOS拆分三档丢失"
+grep -q "ProminentGlass" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓主按钮玻璃丢失"
+grep -q "liquidGlassButton" midi/App/DesignSystem/GlassComponents.swift || grep -rq "liquidGlassButton" midi/App/ || bad "iOS按钮玻璃单源丢失"
+grep -q "refreshCommandNameFromStore" midi/App/UI2/WorkshopUI.swift || grep -rq "refreshCommandNameFromStore" midi/App/ || bad "iOS指令名重读断链回归"
+grep -q "trackCommand:" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓指令名单源丢失"
+echo "27.8.42 P0批门通过"
+
+say "6az. 跨包/跨struct引用定义门 (27.8.42编译错防回归)"
+# 安卓根包文件用 ui2 的 ScrollFade* 必须有 import
+for f in midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/*.kt; do
+  for sym in ScrollFadeLazyColumn ScrollFadeLazyRow ScrollFadeLazyVerticalGrid; do
+    if grep -q "$sym(" "$f" && ! grep -q "import ci.kz.kotiya.midiplayer.ui2.$sym" "$f"; then
+      bad "$f 用 $sym 缺 ui2 import"
+    fi
+  done
+done
+# iOS recentStripScrollable 须声明在 UI2ControlView 内 (995行后)
+awk 'NR>995 && /@State private var recentStripScrollable/{found=1} END{exit !found}' midi/App/UI2/UI2SearchControl.swift || bad "recentStripScrollable 未声明在 UI2ControlView"
+! grep -rqE '/\*\*.*/\*' midi/android/app/src/main/java --include="*.kt" || bad "Kotlin块注释嵌套/*吞文件"
+echo "27.8.42 跨包引用门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

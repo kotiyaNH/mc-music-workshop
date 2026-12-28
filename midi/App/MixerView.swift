@@ -728,10 +728,12 @@ struct ChannelStrip: View, Equatable {
                 .frame(width: max(10,
                                   (metrics.innerWidth - 4) / 2),
                        height: 20)
-                .background(active
-                    ? (label == "M" ? activeColor : pal.greenSoft)
-                    : pal.panelAlt, in: Capsule())
-                .overlay(Capsule().stroke(pal.border))
+                .liquidGlassButton(
+                    in: Capsule(),
+                    tint: active
+                        ? (label == "M" ? activeColor
+                           : pal.greenSoft)
+                        : pal.panelAlt)
                 .contentShape(Rectangle())
                 // 窄键命中扩：横向扩 2（双键间距 4，
                 // 各扩 2 恰相接不重叠）、纵向扩 12

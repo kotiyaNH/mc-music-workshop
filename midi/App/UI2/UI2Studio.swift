@@ -1685,7 +1685,15 @@ extension UI2StudioView {
                            landscape: isCompactHeight) - 8)
                 .background {
                     if panel == target {
-                        Capsule().fill(DesignTokens.primaryFill)
+                        Color.clear
+                            .liquidGlassButton(
+                                in: Capsule(),
+                                tint: DesignTokens
+                                    .primaryFill)
+                    } else {
+                        Color.clear
+                            .liquidGlassButton(
+                                in: Capsule())
                     }
                 }
                 .contentShape(Capsule())
@@ -1962,9 +1970,14 @@ extension UI2StudioView {
             UI2LCDLeaf()
         case .sound:
             SoundFontView()
+                .scrollEdgeGradientBlur(top: 36,
+                                        bottom: 48)
         case .tracksMixer:
             tracksMixerSplit
+                .scrollEdgeGradientBlur(top: 36,
+                                        bottom: 48)
         case .rollScore:
+            Group {
             if rollSegment == .score,
                !desktop.isHidden(.score) {
                 ScoreView(embedded: true)
@@ -1975,6 +1988,8 @@ extension UI2StudioView {
             } else {
                 emptyPanelText("卷帘与五线谱已在设置中隐藏")
             }
+            }
+            .scrollEdgeGradientBlur(top: 36, bottom: 48)
         }
         }
     }

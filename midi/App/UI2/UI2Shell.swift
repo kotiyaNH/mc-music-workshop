@@ -261,9 +261,8 @@ struct UI2Backdrop: View {
                     // 滑杆仍全程控制柔光透明度。
                     .opacity(0.25 + blurPercent / 100 * 0.75)
                 }
-                // 壁纸专用保底遮罩（深 58%/浅 62%，
-                // ink 极端反亮度仍 ≥4.7:1，见
-                // DesignTokens.wallpaperVeil 实算）
+                // 壁纸专用保底遮罩（深 65%/浅 79%，
+                // 保 secondary，仍透壁纸）
                 DesignTokens.wallpaperVeil
             }
             // 内容页背景不铺多线条（只开屏引导保留）：
@@ -417,22 +416,8 @@ struct UI2Dock: View {
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
             value: isLandscape)
-        // 底栏渐变模糊仅壁纸时启用：垫 Dock
-        // 背后向上化开，内容滑近底栏先成色雾；
-        // 无壁纸不叠（Dock 玻璃本体自带模糊，
-        // 画布实底上再垫色雾是白叠一层）。
-        // 不盖 Dock 本体、不拦触摸。
-        .background(alignment: .bottom) {
-            if wallpaper.hasImage {
-                GradientBlurScrim(edge: .bottom,
-                                  height: 104,
-                                  strength: 0.65)
-                    .frame(maxWidth: .infinity)
-                    .offset(y: DesignTokens
-                        .windowBottomSafeInset)
-                    .allowsHitTesting(false)
-            }
-        }
+        // 底雾根层单源（UI2RootView），Dock
+        // 不再自带，避免与根层叠层
     }
 
     // MARK: 左：导入菜单
@@ -535,7 +520,13 @@ struct UI2DockCoverButton: View {
             Button(action: action) {
                 Color.clear
                     .frame(width: size, height: size)
+                    .liquidGlassButton(in: Circle())
                     .contentShape(Circle())
+                    .expandedTouchTarget(
+                        horizontal: max(
+                            0, (44 - size) / 2),
+                        vertical: max(
+                            0, (44 - size) / 2))
             }
             .buttonStyle(PressScaleButtonStyle())
             .accessibilityLabel(accessibilityText)
@@ -646,6 +637,8 @@ struct UI2RootView: View {
     @ObservedObject private var desktop = DesktopStore.shared
     /// zoom 转场命名空间：Dock 封面钮→播放页
     @Namespace private var zoomNamespace
+    @Environment(\.verticalSizeClass)
+    private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -719,6 +712,36 @@ struct UI2RootView: View {
                         .frame(maxWidth: .infinity,
                                maxHeight: .infinity)
                         .environment(\.ui2PhoneForm, true)
+                        // 根层顶/底雾单源：压内容、
+                        // 在 Dock 之下（safeAreaInset
+                        // 后挂），各页不再自带顶雾、
+                        // 曲库/Dock 不再自带底雾
+                        .overlay(alignment: .top) {
+                            GradientBlurScrim(
+                                edge: .top,
+                                height: UI2Landscape
+                                    .isCompact(
+                                        verticalSizeClass)
+                                    ? 96 : 132,
+                                strength: 0.55)
+                                .ignoresSafeArea(
+                                    .container,
+                                    edges: .top)
+                                .allowsHitTesting(false)
+                        }
+                        .overlay(alignment: .bottom) {
+                            GradientBlurScrim(
+                                edge: .bottom,
+                                height: UI2Landscape
+                                    .isCompact(
+                                        verticalSizeClass)
+                                    ? 80 : 112,
+                                strength: 0.65)
+                                .ignoresSafeArea(
+                                    .container,
+                                    edges: .bottom)
+                                .allowsHitTesting(false)
+                        }
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             UI2Dock(
                                 tab: $tab,
@@ -731,8 +754,6 @@ struct UI2RootView: View {
                                 zoomNamespace: zoomNamespace)
                         }
                 }
-                // 27.8.37 根层顶雾删除：各页自带一层，
-                // 根层再叠一层三层洗白封面。
             }
             .frame(width: geo.size.width,
                    height: geo.size.height)

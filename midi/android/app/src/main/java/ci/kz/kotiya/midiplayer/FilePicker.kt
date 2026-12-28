@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,9 +33,7 @@ import androidx.compose.foundation.layout.safeContent
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import ui.feice.mochi.icons.MochiLucideIcon
 import androidx.compose.material3.Text
@@ -94,6 +91,8 @@ import ui.feice.mochi.basic.MochiWavyProgressBar
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import java.io.File
 import java.util.Locale
+import ci.kz.kotiya.midiplayer.ui2.ScrollFadeLazyColumn
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeHorizontal
 
 /**
  * 自研 Windows 样式文件选择器（v0.1.6）：强制不用官方文件选择器，
@@ -735,7 +734,7 @@ internal fun WinFilePickerDialog(
                                     Win.DisplayBg,
                                     MochiRoundedRectangle(12.dp),
                                 )
-                                .horizontalScroll(rememberScrollState())
+                                .scrollEdgeFadeHorizontal()
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1100,7 +1099,7 @@ internal fun WinFilePickerDialog(
                                             },
                                         )
                                     }
-                                    else -> LazyColumn(
+                                    else -> ScrollFadeLazyColumn(
                                         Modifier.weight(1f).fillMaxWidth()
                                             .background(Win.LaneEven)
                                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1511,7 +1510,7 @@ private fun PickerNavIconButton(
             if (!enabled) stateDescription = "已禁用"
         },
         enabled = enabled,
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         colors = pickerMochiColors(
             container = Win.ButtonBg,
             content = if (enabled) Win.TextMain else Win.TextDisabled,

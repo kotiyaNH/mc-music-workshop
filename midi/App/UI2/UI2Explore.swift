@@ -362,26 +362,8 @@ struct UI2ExploreView: View {
             // 可见，不靠滑动动画证明）。
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 顶栏/头像行下渐变模糊：内容滑入 overlay
-            // 区先化开，不锐利透字（50清单#1）
-            // 色雾铺满到状态栏：旧版只在安全区内，
-            // 卡片色透进状态栏且在安全区边切出黑线
-            // （真机实证）；延到屏顶渐变同相位。
-            GradientBlurScrim(edge: .top,
-                              height: isLandscape ? 80 : 112,
-                              strength: 0.7)
-                .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
-            // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                GradientBlurScrim(edge: .bottom,
-                                      height: isLandscape ? 80 : 112,
-                                  strength: 0.65)
-                    .ignoresSafeArea(.container,
-                                     edges: .bottom)
-            }
-            .allowsHitTesting(false)
+            // 顶/底雾根层单源（UI2RootView），
+            // 曲库不再自带，避免叠层洗白封面
             // 最上面标签栏恒显不隐藏；只隐藏头像行圆形/
             // 刻度/转盘，且移出层级（只设 opacity 头像
             // 圆圈真机残留不隐，实证）。
@@ -1061,8 +1043,9 @@ extension UI2ExploreView {
                 stops: [
                     .init(color: .clear,
                           location: start + 0.14),
-                    .init(color: .black.opacity(0.50),
-                          location: start + 0.38),
+                    // 文字区黑罩地板 ≥0.58
+                    .init(color: .black.opacity(0.58),
+                          location: start + 0.34),
                     .init(color: .black.opacity(0.74),
                           location: 1),
                 ],
@@ -1176,7 +1159,7 @@ extension UI2ExploreView {
                                : (isNarrowCard ? 52 : 64),
                            height: isLandscape ? 48
                                : (isNarrowCard ? 52 : 64))
-                    .background(Circle().fill(.white))
+                    .liquidGlassButton(in: Circle(), tint: .white)
                     .contentShape(Circle())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -1211,8 +1194,9 @@ extension UI2ExploreView {
                         .foregroundStyle(.white)
                         .frame(width: isLandscape ? 34 : 38,
                                height: isLandscape ? 34 : 38)
-                        .background(.black.opacity(0.55), in: Circle())
-                        .liquidGlassSurface(in: Circle())
+                        .background(.black.opacity(0.85), in: Circle())
+                        .liquidGlassSurface(in: Circle(),
+                                            interactive: true)
                         .contentShape(Circle())
                         // 视觉 38/横 34，命中扩到 48
                         .expandedTouchTarget(
@@ -1523,20 +1507,30 @@ extension UI2ExploreView {
     private func trackManagePanel(
         _ track: CoreTrack
     ) -> some View {
-        let cap = workshopSession.bucketLineCap
         let split = WCMcFolder.splitEstimate(
             noteCount: track.noteCount,
             durationTicks: Int(track.duration * 20),
-            bucketLineCap: cap)
-        let recommendation = WCMcFolder.recommendedSplit(
-            noteCount: track.noteCount,
-            durationTicks: Int(track.duration * 20))
+            bucketLineCap: workshopSession.bucketLineCap)
+        // 已清空（""）保持空不回填默认；
+        // 未设置才自动填净化名
+        let storedName = TrackCommandStore.get(track.id)
         let draft = commandDrafts[track.id]
-            ?? TrackCommandStore.get(track.id)
+            ?? storedName
             ?? WCMcFolder.functionName(
                 outputName: displayTitle(track))
-        let error = WCMcFolder
-            .customCommandNameError(draft)
+        let trimmedDraft = draft.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        let error = trimmedDraft.isEmpty ? nil
+            : WCMcFolder.customCommandNameError(draft)
+        // 与其它曲已存自定义名重名提示
+        let duplicateError = error == nil
+            ? WCMcFolder.duplicateCommandError(
+                trimmedDraft,
+                batchOthers: TrackCommandStore.all()
+                    .filter { $0.key != track.id }
+                    .map(\.value)
+                    .filter { !$0.isEmpty })
+            : nil
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button("改曲名") {
@@ -1557,8 +1551,21 @@ extension UI2ExploreView {
                 get: { draft },
                 set: { value in
                     commandDrafts[track.id] = value
-                    if WCMcFolder.customCommandNameError(
-                        value) == nil {
+                    // 单源直写：同曲已在工坊 session
+                    // 时填名直进 session（其内落盘
+                    // store），不再只写 store 等重选
+                    if workshopSession.song?.id
+                        == track.id {
+                        workshopSession
+                            .setCommandName(value)
+                    } else if value.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                        .isEmpty {
+                        TrackCommandStore.set(
+                            "", for: track.id)
+                    } else if WCMcFolder
+                        .customCommandNameError(value)
+                        == nil {
                         TrackCommandStore.set(
                             value, for: track.id)
                     }
@@ -1569,115 +1576,44 @@ extension UI2ExploreView {
             .textFieldStyle(.roundedBorder)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
-            Text(error ?? "播放 /function \(draft)")
+            .frame(minHeight: 44)
+            Text(error ?? duplicateError
+                 ?? (trimmedDraft.isEmpty
+                     ? "已清空：生成时用默认函数名"
+                         + "（净化名+内容哈希，以完成卡"
+                         + "为准），不回填输入框"
+                     : storedName == nil
+                         && commandDrafts[track.id] == nil
+                     ? "未填自定义：生成时用默认函数名"
+                         + "（\(draft)+内容哈希，以完成"
+                         + "卡为准）；改名后原样生成"
+                     : "播放 /function \(trimmedDraft)"
+                         + "（自定义原样生成，不加哈希）"))
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(error == nil
+                    && duplicateError == nil
                     ? DesignTokens.inkSecondary
-                    : DesignTokens.accent)
+                    : DesignTokens.danger)
             Text("预计拆分约 \(split.fileCount) 个文件"
                  + "（\(split.bucketCount) 桶 · 单文件最多 "
                  + "\(split.maxBucketLines.formatted()) 行）")
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
-            HStack(spacing: 8) {
-                Text("每桶 \(cap) 行"
-                    + (workshopSession
-                        .bucketLineCapManual
-                        ? "" : " 自动"))
-                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
-                    .frame(minWidth: 92, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { Double(cap) },
-                        set: {
-                            workshopSession
-                                .setBucketLineCapManual(
-                                    max(10,
-                                        Int($0 / 10) * 10))
-                        }),
-                    in: 10...9000, step: 10)
-                .accessibilityLabel("每桶行数")
-                Button("自动建议") {
-                    workshopSession
-                        .useRecommendedBucketLineCap(
-                            recommendation.cap)
-                }
-                .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
-                .textButtonHitTarget()
+            SplitModePicker(
+                session: workshopSession,
+                noteCount: track.noteCount,
+                durationTicks: Int(track.duration * 20))
+            if let warning = split.warning {
+                Text(warning)
+                    .scaledFont(size: 12, relativeTo: .footnote)
+                    .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(
-                        WCMcFolder.bucketLineCapOptions,
-                        id: \.self
-                    ) { option in
-                        let optionSplit = WCMcFolder
-                            .splitEstimate(
-                                noteCount: track.noteCount,
-                                durationTicks:
-                                    Int(track.duration * 20),
-                                bucketLineCap: option)
-                        Button {
-                            workshopSession
-                                .setBucketLineCapManual(
-                                    option)
-                        } label: {
-                            Text(WCMcFolder
-                                .bucketLineCapLabel(
-                                    option,
-                                    recommendedCap:
-                                        recommendation.cap,
-                                    fileCount:
-                                        optionSplit.fileCount,
-                                    evalPerTick:
-                                        optionSplit
-                                            .maxBucketLines
-                                        + optionSplit
-                                            .bucketCount))
-                                .scaledFont(
-                                    size: 12,
-                                    weight: .semibold,
-                                    relativeTo: .footnote)
-                                .lineLimit(1)
-                                .foregroundStyle(
-                                    cap == option
-                                        ? DesignTokens
-                                            .primaryInk
-                                        : DesignTokens.ink)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    cap == option
-                                        ? DesignTokens
-                                            .primaryFill
-                                        : DesignTokens.card,
-                                    in: Capsule())
-                                .contentShape(Capsule())
-                                .expandedTouchTarget(
-                                    vertical: 6)
-                        }
-                        .buttonStyle(
-                            PressScaleButtonStyle())
-                    }
-                }
-                .frame(height: 44)
-            }
-            Text(split.warning ?? recommendation.reason)
-                .scaledFont(size: 12, relativeTo: .footnote)
-                .foregroundStyle(DesignTokens.inkSecondary)
         }
         .padding(12)
         .background(DesignTokens.card,
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
-        .onChange(of: recommendation.cap,
-                  initial: true) { _, cap in
-            // 0 音曲目不自动应用建议档（同工坊门）
-            guard track.noteCount > 0 else { return }
-            workshopSession
-                .applyRecommendedBucketLineCap(cap)
-        }
     }
 }
 
@@ -1765,9 +1701,10 @@ extension UI2ExploreView {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
-                .background(selected
-                    ? DesignTokens.primaryFill
-                    : Color.clear, in: Capsule())
+                .liquidGlassButton(
+                    in: Capsule(),
+                    tint: selected
+                        ? DesignTokens.primaryFill : nil)
                 .contentShape(Capsule())
                 .expandedTouchTarget(vertical: 6)
         }
@@ -2625,7 +2562,7 @@ extension UI2ExploreView {
                                 .frame(
                                     width: isLandscape ? 48 : 64,
                                     height: isLandscape ? 48 : 64)
-                                .background(Circle().fill(.white))
+                                .liquidGlassButton(in: Circle(), tint: .white)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(PressScaleButtonStyle())
@@ -2752,7 +2689,7 @@ extension UI2ExploreView {
         }
         .background {
             (exploreScheme == .light
-                ? Color.clear : Color.black.opacity(0.55))
+                ? Color.clear : Color.black.opacity(0.58))
                 .allowsHitTesting(false)
         }
     }
@@ -2885,11 +2822,14 @@ extension UI2ExploreView {
                             || !UI2Motion.elegantEnabled)
                         ? false : on)
                 .font(.system(size: size * 0.36, weight: .bold))
-                .foregroundStyle(on ? DesignTokens.accent
-                                     : Color.white)
+                .foregroundStyle(on
+                    ? DesignTokens.accentOnDark
+                    : Color.white)
                 .frame(width: size, height: size)
-                .background(.black.opacity(0.55), in: Circle())
-                .liquidGlassSurface(in: Circle())
+                .background(.black.opacity(0.85),
+                            in: Circle())
+                .liquidGlassSurface(in: Circle(),
+                                    interactive: true)
                 .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())

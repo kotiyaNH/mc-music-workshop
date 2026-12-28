@@ -1130,6 +1130,9 @@ struct LyricsChordsView: View {
                     .padding(.vertical, 2)
                 }
                 .frame(height: stripHeight)
+                .scrollEdgeGradientBlur(
+                    axis: .horizontal,
+                    leading: 24, trailing: 24)
                 .onChange(of: currentId) { _, newValue in
                     guard follow, newValue >= 0 else { return }
                     withAnimation(UI2Motion.resolve(

@@ -36,7 +36,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -473,7 +472,7 @@ private fun <T> FeatureGrid(
 ) {
     val safeCols = cols.coerceAtLeast(1)
     val rows = (items.size + safeCols - 1) / safeCols
-    LazyVerticalGrid(
+    ScrollFadeLazyVerticalGrid(
         columns = GridCells.Fixed(safeCols),
         modifier = Modifier.fillMaxWidth().height(
             minOf(
@@ -552,7 +551,7 @@ private fun PlaylistsTab(
     // 懒加载：歌单上限 100 张卡，旧版 verticalScroll
     // 全量组合（每卡还 resolve 一遍曲目）。改 LazyColumn
     // 只组合可见卡；展开卡内的曲目网格同样懒加载封顶。
-    LazyColumn(
+    ScrollFadeLazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -1067,7 +1066,7 @@ private fun RecommendTab(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                LazyVerticalGrid(
+                ScrollFadeLazyVerticalGrid(
                     columns = GridCells.Fixed(cols.coerceAtLeast(1)),
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1197,7 +1196,7 @@ private fun SmartTab(
         }
         // 懒加载：大曲库只组合可见行，旧版 verticalScroll+
         // chunked 全量组合，几百首打开智能列表就卡/吃内存
-        LazyVerticalGrid(
+        ScrollFadeLazyVerticalGrid(
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1348,7 +1347,7 @@ private fun LinkImportTab(library: CoreLibrary) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().scrollEdgeFadeVertical(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Ui2Card(Modifier.fillMaxWidth()) {
@@ -2036,7 +2035,7 @@ private fun BatchTab(
         if (tracks.isEmpty()) {
             FeatureEmptyState("曲库是空的", "先导入 MIDI。")
         }
-        LazyVerticalGrid(
+        ScrollFadeLazyVerticalGrid(
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2710,7 +2709,7 @@ private fun ToolsTab(wide: Boolean) {
         }
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().scrollEdgeFadeVertical(),
     ) {
         if (wide) {
             Row(

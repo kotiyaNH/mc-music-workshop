@@ -150,24 +150,16 @@ enum DesignTokens {
                                      light: .white)
     // 环境光遮罩 ambientVeil 已删：无壁纸零
     // 模糊层后无调用方，有壁纸走 wallpaperVeil
-    /// 自定义壁纸专用遮罩（降罩保可见）：
-    /// 旧深 78%/浅 85% 叠默认压暗 30% 后壁纸
-    /// 透出仅深 16%/浅 11%，模糊再强也看不见。
-    /// 现深黑 58%/浅画布色 62%，透出升至深
-    /// 31%/浅 28%（约 1.9/2.5 倍）。极端反亮度
-    /// 实算（WCAG，含默认压暗合成）：浅色黑壁纸
-    /// 上画布 62% 合成约 #9B9A98，ink 5.36:1；
-    /// 深色白壁纸压暗后黑 58% 合成约 #505050，
-    /// ink 约 7.1:1、次级字约 4.0:1；压暗拉到
-    /// 0 的极端深色 ink 仍 4.7:1。主文字恒
-    /// ≥4.5:1；次级字多压不透明卡面，不直压
-    /// 背景，直压处为大字/辅助信息。
+    /// 自定义壁纸专用遮罩：深黑 65%/浅画布色
+    /// 79%（27.8.42 对比度批：保 inkSecondary
+    /// 直压壁纸仍达标，壁纸仍透出深约 25%/
+    /// 浅约 15% 含默认压暗，不退回近实底）。
     static var wallpaperVeil: Color {
         adaptive(
-            dark: UIColor.black.withAlphaComponent(0.58),
+            dark: UIColor.black.withAlphaComponent(0.65),
             light: UIColor(rgb: derivedHex(
                 UI2ThemeStore.shared.suiteCanvas.light))
-                .withAlphaComponent(0.62))
+                .withAlphaComponent(0.79))
     }
     /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
     /// 同透明同材质——圆钮是纯 glassEffect 无底色，
@@ -487,7 +479,7 @@ struct MonetSuite: Identifiable, Hashable {
               lineHex: 0xD98AB0),
         .init(id: "willow", name: "鼠尾草绿",
               accentDarkHex: 0xA8C686,
-              accentLightHex: 0x456D2D,
+              accentLightHex: 0x3F652A,
               secondaryDarkHex: 0xD8C98A,
               secondaryLightHex: 0x6E5C26,
               canvasDarkHex: 0x161A15,
@@ -554,9 +546,11 @@ struct MonetSuite: Identifiable, Hashable {
 /// 自定义色对比兜底（双端同一算法，安卓
 /// Ui2Theme.kt accentVariantFor 逐字对应）：
 /// 用户选的原色只作种子，生效色按模式钳制——
-/// 浅色模式向黑缩放至压奶油纸 ≥4.5:1（过浅色
-/// 自动压深），深色模式向白混合至压暖黑
-/// ≥4.5:1（过深色自动提亮）；色相不变。
+/// 基准改 cardStrong（27.8.42：accent 多压
+/// 强卡面，压画布达标压卡面仍可能不足）：
+/// 浅色向黑缩放至压浅强卡 #E7D9C4 ≥4.6:1，
+/// 深色向白混合至压深强卡合成色 #3B3733
+/// （暖白 15% 叠暖黑画布）≥4.6:1；色相不变。
 /// 强调底配字 onAccent 按相对亮度在黑/白中取
 /// 对比高者，数学下限 √21≈4.58:1 恒达 AA。
 enum AccentContrast {
@@ -578,8 +572,8 @@ enum AccentContrast {
 
     /// dark=true 产深色模式生效值，false 产浅色值。
     static func variant(seed: UInt32, dark: Bool) -> UInt32 {
-        let canvas: UInt32 = dark ? 0x1A1613 : 0xFAF9F5
-        if ratio(seed, canvas) >= 4.5 { return seed }
+        let canvas: UInt32 = dark ? 0x3B3733 : 0xE7D9C4
+        if ratio(seed, canvas) >= 4.6 { return seed }
         var r = Double((seed >> 16) & 0xFF)
         var g = Double((seed >> 8) & 0xFF)
         var b = Double(seed & 0xFF)
@@ -597,7 +591,7 @@ enum AccentContrast {
             let hex = (UInt32(r.rounded()) << 16)
                 | (UInt32(g.rounded()) << 8)
                 | UInt32(b.rounded())
-            if ratio(hex, canvas) >= 4.5 { return hex }
+            if ratio(hex, canvas) >= 4.6 { return hex }
         }
         return dark ? 0xF5F0E9 : 0x2D2520
     }
@@ -740,6 +734,14 @@ final class UI2ThemeStore: ObservableObject {
                 seed: customHex, dark: true))
         }
         return Color(hex: suite.lineHex)
+    }
+    /// 线色生效 hex（编号字亮度判定用，与
+    /// lineColor 同源；mono 无单值走 primaryInk）。
+    var lineHexEffective: UInt32 {
+        isCustom
+            ? AccentContrast.variant(seed: customHex,
+                                     dark: true)
+            : suite.lineHex
     }
 
     // 底色倾向：单色风格走黑白灰套装（深纯黑/
@@ -910,18 +912,26 @@ extension DesignTokens {
         }
         return accentSecondary
     }
-    /// 方式彩虹卡选中环（卡面功能色保留，
-    /// 环 mono 走中性强调，非 mono 陶土橙原样）
-    static var methodSelectionRing: Color {
-        // duet 陶土橙恒等（lineColor 即 D97757），
-        // 其余套装/自定义走套装线色，mono 中性强调
-        isMonoAppearance ? accent : duetOrange
+    /// 方式彩虹卡选中环：浅色用 accent 深值
+    /// （accentLightHex），不用线色（线色浅色
+    /// 压奶油纸/浅卡 <3:1 非文本亦不足）；
+    /// 深色用 accent 深色值，mono 中性强调。
+    static var methodSelectionRing: Color { accent }
+    /// accent 深档（恒浅色模式值）：白底/浅面
+    /// 上的强调图形（封面选中对勾）深色模式
+    /// 也不用浅值压白（对比不足）。
+    static var accentDeep: Color {
+        isMono ? Color(hex: 0x2B2B2B)
+            : Color(hex: UI2ThemeStore.shared
+                .accentLightHex)
     }
-    /// 工坊编号字（底 duetOrange：mono 底为墨色，
-    /// 字须 primaryInk 反转，旧暖墨压浅 mono 黑底
-    /// 黑配黑；非 mono 暖墨原样）
+    /// 工坊编号字：底为 duetOrange 线色，按底
+    /// 亮度自动黑/白（onAccentHex 同法，恒
+    /// ≥4.58:1）；mono 底为墨色双态反转。
     static var stepNumberInk: Color {
-        neutralized(Color(hex: 0x2D2520), mono: primaryInk)
+        if isMonoAppearance { return primaryInk }
+        return Color(hex: AccentContrast.onAccentHex(
+            UI2ThemeStore.shared.lineHexEffective))
     }
     /// 次强调色（套装配套色，自定义/单色见 store 注）
     static var accentSecondary: Color {

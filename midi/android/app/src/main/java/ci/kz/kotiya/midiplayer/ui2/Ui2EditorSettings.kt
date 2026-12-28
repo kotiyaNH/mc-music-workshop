@@ -14,7 +14,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,7 +34,6 @@ import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -234,7 +232,7 @@ internal fun Ui2EditorPanel(
                     Spacer(Modifier.width(16.dp))
                     Column(
                         Modifier.width(264.dp).fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
+                            .scrollEdgeFadeVertical(),
                     ) { inspector() }
                 }
             } else {
@@ -359,7 +357,7 @@ internal fun Ui2SettingsPanel(
                         modifier = Modifier.semantics {
                             contentDescription = "返回设置分类"
                         },
-                        style = MochiButtonStyle.Tonal,
+                        style = MochiButtonStyle.Glass,
                         size = 48.dp,
                     ) {
                         Text("‹", color = Win.TextMain, fontSize = 20.sp,
@@ -402,7 +400,7 @@ private fun Ui2SettingsCats(
 ) {
     Column(
         modifier.fillMaxHeight()
-            .verticalScroll(rememberScrollState())
+            .scrollEdgeFadeVertical()
             // 手机分类模块组：页边 24 / 卡间 16；
             // 平板分类轨保持 16/8
             .padding(
@@ -812,7 +810,7 @@ private fun Ui2SettingsDetail(
                     Ui2SectionHeader("01", "播放")
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.scrollEdgeFadeHorizontal(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Ui2Chip(
@@ -830,7 +828,7 @@ private fun Ui2SettingsDetail(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.scrollEdgeFadeHorizontal(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (speed in CorePlayer.speeds) {
@@ -872,7 +870,7 @@ private fun Ui2SettingsDetail(
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.scrollEdgeFadeHorizontal(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Ui2Chip("关", state.sleepMinutes == null) {
@@ -991,7 +989,7 @@ private fun Ui2SettingsDetail(
                     // verticalScroll 全量组合每首。改
                     // LazyColumn 只组合可见行，高按行数
                     // 估（行约 52+间距 8）封顶原 260。
-                    LazyColumn(
+                    ScrollFadeLazyColumn(
                         Modifier.fillMaxWidth().height(
                             minOf(
                                 260.dp,
@@ -1063,7 +1061,7 @@ private fun Ui2SettingsDetail(
                     Spacer(Modifier.height(8.dp))
                     // 懒加载：回收站无上限，旧版整卡全量
                     // 组合。改限高 LazyColumn 只组合可见行。
-                    LazyColumn(
+                    ScrollFadeLazyColumn(
                         Modifier.fillMaxWidth().height(
                             minOf(
                                 260.dp,
@@ -1351,7 +1349,7 @@ private fun Ui2SettingsDetail(
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.scrollEdgeFadeHorizontal(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Ui2GhostButton("刷新") { logTick++ }
@@ -1372,7 +1370,7 @@ private fun Ui2SettingsDetail(
                     // 懒加载：日志环形缓冲上限 500 条，旧版
                     // 限高 verticalScroll 全量组合。改
                     // LazyColumn 只组合可见行，封顶原 300。
-                    LazyColumn(
+                    ScrollFadeLazyColumn(
                         Modifier.fillMaxWidth().height(
                             minOf(
                                 300.dp,
@@ -1452,9 +1450,7 @@ private fun Ui2SetPickCard(
                 // 强调底配勾：非 mono 白勾同旧，mono
                 // 深强调 E8E8E8 上白勾会糊、换配字色
                 color = Win.Accent,
-                contentColor = Ui2AccentStore.monoOr(
-                    Color.White, Win.OnAccent,
-                ),
+                contentColor = Win.OnAccent,
             )
         }
     }
@@ -2317,7 +2313,7 @@ private fun Ui2SetModuleGrid(
                                 contentColor = if (hidden) {
                                     Win.TextDim
                                 } else {
-                                    Ui2.Accent
+                                    Win.AccentBadgeText
                                 },
                             )
                             Spacer(Modifier.height(8.dp))
@@ -2347,7 +2343,8 @@ private fun Ui2SetMiniButton(text: String, onClick: () -> Unit) {
         modifier = Modifier.semantics {
             contentDescription = text
         },
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
+        colors = ui2SecondaryButtonColors(),
         minHeight = 44.dp,
         contentPadding = PaddingValues(
             horizontal = 8.dp, vertical = 0.dp,

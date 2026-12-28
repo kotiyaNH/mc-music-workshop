@@ -1734,6 +1734,9 @@ struct MidiEditorView: View {
                 rollControls(pal, document)
             }
         }
+        .scrollEdgeGradientBlur(axis: .horizontal,
+                                leading: 24,
+                                trailing: 24)
         .accessibilityElement(children: .contain)
         .accessibilityHint("点选音符，点空白设光标，长按空白加音")
     }
@@ -2043,6 +2046,9 @@ struct MidiEditorView: View {
                 }
             }
         }
+        .scrollEdgeGradientBlur(axis: .horizontal,
+                                leading: 24,
+                                trailing: 24)
     }
 
     /// 力度编辑行：步进 chip + 滑杆，松手提交入撤销栈。

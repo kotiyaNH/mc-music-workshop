@@ -289,6 +289,15 @@ struct UI2SettingsSheet: View {
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
         }
+        .overlay(alignment: .bottom) {
+            GradientBlurScrim(
+                edge: .bottom,
+                height: isLandscape ? 80 : 112,
+                strength: 0.8)
+                .ignoresSafeArea(.container,
+                                 edges: .bottom)
+                .allowsHitTesting(false)
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
             // 悬浮顶栏（首页口径）：中间纯标题文字
             // （无胶囊底）、右玻璃圆钮，无整宽实底、
@@ -687,11 +696,7 @@ struct UI2SettingsSheet: View {
                                     ? DesignTokens.primaryInk : DesignTokens.ink)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(
-                                selection.wrappedValue == option.0
-                                    ? DesignTokens.primaryFill
-                                    : DesignTokens.cardStrong,
-                                in: Capsule())
+                            .liquidGlassButton(in: Capsule(), tint: selection.wrappedValue == option.0 ? DesignTokens.primaryFill : DesignTokens.cardStrong)
                             .contentShape(Capsule())
                             // 视觉约 35 高，命中扩到 44
                             .expandedTouchTarget(vertical: 5)
@@ -727,11 +732,7 @@ struct UI2SettingsSheet: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity,
                                minHeight: 36)
-                        .background(
-                            selection.wrappedValue == option.0
-                                ? DesignTokens.primaryFill
-                                : Color.clear,
-                            in: Capsule())
+                        .liquidGlassButton(in: Capsule(), tint: selection.wrappedValue == option.0 ? DesignTokens.primaryFill : nil)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())
@@ -1236,7 +1237,7 @@ struct UI2SettingsSheet: View {
                             .foregroundStyle(DesignTokens.primaryInk)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(DesignTokens.primaryFill))
+                            .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     }
                 }
                 .contentShape(Rectangle())

@@ -145,7 +145,7 @@ internal val WinDarkPalette = WinPalette(
     playhead = Color(0xFFE8A09A),
     // 绿色点缀（v2.0.12 模块化）：只给状态点/选中/已覆盖，无绿框无光晕
     green = Color(0xFF3DDC84),
-    greenSoft = Color.White.copy(alpha = 0.24f), // 弱选中 SelectedSoft：与强黑选中拉开档差
+    greenSoft = Color.White.copy(alpha = 0.22f), // 弱选中 SelectedSoft：与强黑选中拉开档差
 )
 
 internal val WinLightPalette = WinPalette(
@@ -163,7 +163,7 @@ internal val WinLightPalette = WinPalette(
     border = Color.Black.copy(alpha = 0.20f),
     textMain = Color(0xFF2D2520),
     textDim = Color(0xFF5E5247),
-    textDisabled = Color(0xFF75685B),
+    textDisabled = Color(0xFF675C50),
     displayBg = Color(0xFFFAF9F5),
     displayText = Color(0xFF2D2520),
     accent = Color(0xFFB44A24),
@@ -887,6 +887,14 @@ internal object Win {
      * 深/浅各算各的，恒 ≥4.58:1（默认深值配黑
      * 8.0:1、浅值配白 5.3:1）。 */
     val OnAccent: Color get() = Ui2AccentStore.onAccent(isDark)
+    /** 强调徽章字色（强调 alpha 底上）：深 F0A583 /
+     *  浅 7A2E12，压强调 0.20 底双态过 AA；彩色套装
+     *  经 suiteDerived 转套装色相，mono 走强调配字。 */
+    val AccentBadgeText: Color
+        get() = Ui2AccentStore.monoOr(
+            if (isDark) Color(0xFFF0A583) else Color(0xFF7A2E12),
+            TextMain,
+        )
     /** 危险/关闭红字：深色提亮保证黑底可读，浅色走调色板。 */
     val Danger: Color get() = if (isDark) Color(0xFFF2A9B8) else palette.closeHover
 }
@@ -1041,7 +1049,7 @@ internal fun TitleBarButton(
     // 半透明底透出标题栏、按压放大/高光由库给），圆角 10
     // 与旧内芯一致，芯宽 30 同旧、芯高随库方形 30（旧 24，
     // 仍在 42 热区内不顶栏）。关闭钮红底/红字语义不变。
-    val style = MochiButtonStyle.Tonal
+    val style = MochiButtonStyle.Glass
     // 外层本身可点，44x44 热区名实相符（旧版只撑 44x42
     // 尺寸、内芯仅 30，点芯外空白无反应）；内芯子级消费。
     Box(

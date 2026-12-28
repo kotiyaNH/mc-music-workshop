@@ -42,9 +42,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -104,6 +101,9 @@ import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.icons.MochiLucideIcon
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeHorizontal
+import androidx.compose.foundation.border
 
 /** 导入动作：必填非空，杜绝死按钮（parent 接文件选择器）。 */
 data class ShellImportActions(
@@ -182,8 +182,7 @@ internal fun shellMochiColors(
 ): MochiButtonColors = MochiButtonColors(
     container = container,
     content = content,
-    // 零装饰描边：outline 恒透明，靠底色色阶区分
-    outline = Color.Transparent,
+    outline = Win.GlassHighlight,
     pressedContainer = ShellTokens.TextPrimary.copy(alpha = 0.16f),
     glow = Color.White.copy(alpha = 0.12f),
     disabledContainer = container,
@@ -331,8 +330,8 @@ fun ShellDock(
     // 不再自配实色底+玻璃色字；莫奈取色仍由主题供给
     // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
     // mono 强调底+配字）
-    val selectedBg = Win.SelectedBg
-    val selectedFg = Win.SelectedFg
+    val selectedBg = Win.Accent.copy(alpha = 0.32f) // 选中 tint 玻璃，不再纯黑
+    val selectedFg = Win.TextMain // tint 玻璃上用正文色
     Row(
         modifier
             // 胶囊 inset：底距取设计边距与系统导航栏
@@ -423,7 +422,7 @@ fun ShellDock(
         Row(
             Modifier
                 .weight(1f, fill = false)
-                .horizontalScroll(rememberScrollState()),
+                .scrollEdgeFadeHorizontal(),
             horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -605,7 +604,11 @@ private fun DockNativeButton(
                 scaleY = scale
             }
             .clip(shape)
+            // 液态玻璃背景层 + 高光描边（选中 tint 由
+            // 调用方 container 给，不再纯黑）
+            .background(Win.GlassFill)
             .background(bg)
+            .border(1.dp, Win.GlassHighlight, shape)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = ripple(
@@ -660,8 +663,8 @@ private fun DockIcon(
     val haptic = LocalHapticFeedback.current
     // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
     // mono 强调底+配字）
-    val selectedBg = Win.SelectedBg
-    val selectedFg = Win.SelectedFg
+    val selectedBg = Win.Accent.copy(alpha = 0.32f) // 选中 tint 玻璃，不再纯黑
+    val selectedFg = Win.TextMain // tint 玻璃上用正文色
     fun menuAction(action: () -> Unit) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onMenuAction(action)
@@ -941,8 +944,8 @@ fun StartMenu(
     // 选中同源：电源展开态与 Dock 选中同一套库默认色
     // 选中对走 Win 单源（非 mono 黑滑块白字同旧，
     // mono 强调底+配字）
-    val selectedBg = Win.SelectedBg
-    val selectedFg = Win.SelectedFg
+    val selectedBg = Win.Accent.copy(alpha = 0.32f) // 选中 tint 玻璃，不再纯黑
+    val selectedFg = Win.TextMain // tint 玻璃上用正文色
     val recentExports = exports.take(3)
 
     fun play(track: CoreTrack) {
@@ -1034,7 +1037,7 @@ fun StartMenu(
               Column(
                 Modifier
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .scrollEdgeFadeVertical()
                     .padding(
                         start = panelPaddingH,
                         end = panelPaddingH,
@@ -1336,7 +1339,7 @@ fun StartMenu(
                         modifier = Modifier.semantics(mergeDescendants = true) {
                             contentDescription = "kotiya，打开关于"
                         },
-                        style = MochiButtonStyle.Tonal,
+                        style = MochiButtonStyle.Glass,
                         colors = shellMochiColors(
                             container = Color.Transparent,
                             content = ShellTokens.TextPrimary,
@@ -1378,7 +1381,7 @@ fun StartMenu(
                             contentDescription = "电源与布局"
                             stateDescription = if (powerOpen) "已展开" else "已收起"
                         },
-                        style = MochiButtonStyle.Tonal,
+                        style = MochiButtonStyle.Glass,
                         colors = shellMochiColors(
                             container = if (powerOpen) {
                                 selectedBg
@@ -1673,7 +1676,7 @@ private fun ImportChip(
         modifier = modifier.semantics(mergeDescendants = true) {
             contentDescription = title
         },
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         colors = shellMochiColors(
             container = ShellTokens.TextPrimary.copy(alpha = 0.14f),
             content = ShellTokens.TextPrimary,

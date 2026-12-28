@@ -5,8 +5,6 @@ import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +83,9 @@ import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiSurface
+import ci.kz.kotiya.midiplayer.ui2.ScrollFadeLazyColumn
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeHorizontal
 
 /**
  * MIDI 编辑器（安卓版，与 iOS MidiEditorView.swift 同规格）。
@@ -1677,7 +1678,7 @@ fun MidiEditorScreen(
             }
             .then(
                 if (compactHeight) {
-                    Modifier.verticalScroll(rootScroll)
+                    Modifier.scrollEdgeFadeVertical(rootScroll)
                 } else {
                     Modifier
                 },
@@ -1715,9 +1716,7 @@ fun MidiEditorScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(
-                    rememberScrollState(),
-                ),
+                modifier = Modifier.scrollEdgeFadeHorizontal(),
             ) {
                 Text(
                     title,
@@ -1769,7 +1768,7 @@ fun MidiEditorScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.scrollEdgeFadeHorizontal(),
             ) {
                 Text(
                     "${state.notes.size} 音符 · ${state.channels.size} 通道",
@@ -1823,9 +1822,7 @@ fun MidiEditorScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(
-                    rememberScrollState(),
-                ),
+                modifier = Modifier.scrollEdgeFadeHorizontal(),
             ) {
                 Text(
                     "点选音符 · 点空白设光标 · 长按空白加音",
@@ -1922,7 +1919,7 @@ fun MidiEditorScreen(
             Spacer(Modifier.height(8.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.scrollEdgeFadeHorizontal(),
             ) {
                 val has = selected != null
                 EditorChip("音高 −12", enabled = has) {
@@ -2011,7 +2008,7 @@ fun MidiEditorScreen(
                     },
                 )
             } else {
-                LazyColumn(Modifier.weight(1f)) {
+                ScrollFadeLazyColumn(Modifier.weight(1f)) {
                     itemsIndexed(visibleNotes, key = { _, note -> note.id }) { index, note ->
                         val isSelected = note.id == state.selectedId
                         // 音符行：MochiSurface 整行按压高光+
@@ -2061,7 +2058,7 @@ fun MidiEditorScreen(
                             }
                             Text(
                                 "%04d".format(index + 1),
-                                color = Win.TextDisabled,
+                                color = Win.TextDim,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                             )
@@ -2096,7 +2093,7 @@ fun MidiEditorScreen(
                             )
                             Text(
                                 "力度 ${note.velocity}",
-                                color = Win.TextDisabled,
+                                color = Win.TextDim,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                             )

@@ -19,13 +19,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +68,9 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiSurface
+import ci.kz.kotiya.midiplayer.ui2.ScrollFadeLazyColumn
+import ci.kz.kotiya.midiplayer.ui2.ScrollFadeLazyRow
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
 
 /**
  * 歌词 + 和弦（同步 iOS LyricsChordsView.swift，安卓多窗口形态）：
@@ -813,7 +812,7 @@ fun LyricsChordsPanel(
             ) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .verticalScroll(rememberScrollState()),
+                        .scrollEdgeFadeVertical(),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     CurrentChordCard(
@@ -843,7 +842,7 @@ fun LyricsChordsPanel(
         } else {
             Column(
                 Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .scrollEdgeFadeVertical()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -1061,7 +1060,7 @@ private fun ProgressionCard(
                 listState.animateScrollToItem(currentListIndex)
             }
         }
-        LazyRow(
+        ScrollFadeLazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -1185,7 +1184,7 @@ private fun LyricsCard(
                 )
             }
         }
-        LazyColumn(
+        ScrollFadeLazyColumn(
             state = listState,
             modifier = listModifier,
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1313,7 +1312,7 @@ private fun lyricAnnotated(
             val sung = position >= syllable.time
             withStyle(
                 SpanStyle(
-                    color = if (sung) Win.TextMain else Win.TextDisabled,
+                    color = if (sung) Win.TextMain else Win.TextDim,
                     fontWeight = if (sung) {
                         FontWeight.ExtraBold
                     } else {

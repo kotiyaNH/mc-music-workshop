@@ -73,9 +73,10 @@ internal val Ui2CapsuleShape = MochiCapsule
  */
 internal fun ui2PrimaryButtonColors(): MochiButtonColors =
     MochiButtonColors(
-        container = Win.Accent,
+        // ProminentGlass：强调 tint 玻璃底 + 高光描边
+        container = Win.Accent.copy(alpha = 0.88f),
         content = Win.OnAccent,
-        outline = Color.Transparent,
+        outline = Win.GlassHighlight,
         pressedContainer = Win.Accent.copy(alpha = 0.72f),
         disabledContainer = Win.SelectedSoft,
         disabledContent = Win.TextDisabled,
@@ -84,9 +85,11 @@ internal fun ui2PrimaryButtonColors(): MochiButtonColors =
 
 internal fun ui2SecondaryButtonColors(): MochiButtonColors =
     MochiButtonColors(
-        container = Ui2.CardFillSoft,
+        // Glass：玻璃填充层 + 高光描边（内容卡不玻璃，
+        // 只按钮层玻璃）
+        container = Win.GlassFill,
         content = Win.TextMain,
-        outline = Win.ButtonBorder,
+        outline = Win.GlassHighlight,
         pressedContainer = Win.SelectedSoft,
         disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
         disabledContent = Win.TextDisabled,
@@ -94,10 +97,11 @@ internal fun ui2SecondaryButtonColors(): MochiButtonColors =
     )
 
 internal fun ui2ChipColors(): MochiChipColors = MochiChipColors(
-    container = Ui2.CardFillSoft,
+    // Chip 玻璃背景层；选中纯黑改强调 tint 玻璃
+    container = Win.GlassFill,
     content = Win.TextMain,
-    selectedContainer = Win.SelectedBg,
-    selectedContent = Win.SelectedFg,
+    selectedContainer = Win.Accent.copy(alpha = 0.32f),
+    selectedContent = Win.TextMain,
     disabledContainer = Ui2.CardFillSoft.copy(alpha = 0.55f),
     disabledContent = Win.TextDisabled,
 )
@@ -174,7 +178,7 @@ internal fun MochiBridgeButton(
 internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Filled,
+        style = MochiButtonStyle.ProminentGlass,
         guardMs = 500L,
         minHeight = 48.dp,
         horizontalPadding = 16.dp,
@@ -191,7 +195,7 @@ internal fun MochiPrimaryButton(text: String, onClick: () -> Unit) {
 internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         guardMs = 350L,
         minHeight = 48.dp,
         horizontalPadding = 16.dp,
@@ -208,7 +212,7 @@ internal fun MochiGhostButton(text: String, onClick: () -> Unit) {
 internal fun MochiEntryButton(text: String, onClick: () -> Unit) {
     MochiBridgeButton(
         text = text,
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         guardMs = 350L,
         minHeight = 48.dp,
         horizontalPadding = 16.dp,
@@ -238,9 +242,9 @@ internal fun MochiFilterSegmented(
         onSelect = onSelect,
         items = persistentListOf(*labels.toTypedArray()),
         colors = MochiSegmentedDefaults.colors(
-            track = Ui2.CardFillSoft,
-            thumb = Win.SelectedBg,
-            selectedContent = Win.SelectedFg,
+            track = Win.GlassFill,
+            thumb = Win.Accent.copy(alpha = 0.32f),
+            selectedContent = Win.TextMain,
             content = Win.TextMain,
             shadow = Color.Transparent,
         ),
@@ -295,7 +299,7 @@ internal fun DuetTextButton(
             .semantics(mergeDescendants = true) {
                 contentDescription = text
             },
-        style = MochiButtonStyle.Tonal,
+        style = MochiButtonStyle.Glass,
         colors = ui2SecondaryButtonColors(),
         minHeight = 44.dp,
         contentPadding = PaddingValues(

@@ -1,8 +1,6 @@
 package ci.kz.kotiya.midiplayer
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,6 +85,8 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
+import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
+import androidx.compose.foundation.border
 
 /**
  * 工坊 3D 强化（第一人称漫游，独立文件，只新建不改 McSimulator）：
@@ -957,9 +957,15 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
     }
     Box(
         Modifier.clip(MochiCapsule)
+            .background(Win.GlassFill)
             .background(
-                if (pressed) Win.TextMain else Win.BarGlass,
+                if (pressed) {
+                    Win.Accent.copy(alpha = 0.38f)
+                } else {
+                    Win.BarGlass
+                },
             )
+            .border(1.dp, Win.GlassHighlight, MochiCapsule)
             .semantics(mergeDescendants = true) {
                 contentDescription = "按住$label"
                 role = Role.Button
@@ -999,7 +1005,7 @@ private fun FpHoldPill(label: String, onHold: (Boolean) -> Unit) {
     ) {
         Text(
             label,
-            color = if (pressed) Win.OnAccent else Win.TextMain,
+            color = Win.TextMain,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold, maxLines = 1,
         )
@@ -1129,7 +1135,7 @@ private fun FpSelectedInfo(
                 if (compact) {
                     // 全屏矮高：选中卡限高内滚，不把播放行挤出屏
                     Modifier.heightIn(max = 112.dp)
-                        .verticalScroll(rememberScrollState())
+                        .scrollEdgeFadeVertical()
                 } else {
                     Modifier
                 },

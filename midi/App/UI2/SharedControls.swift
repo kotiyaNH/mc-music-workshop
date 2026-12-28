@@ -344,13 +344,16 @@ struct MSButton: View {
                     ? (label == "M" ? Color.white : pal.text)
                     : pal.secondary)
                 .frame(width: 26, height: 20)
-                .background(active
-                    ? (label == "M" ? (themeStore.isMono
-                           ? DesignTokens.themed(activeColor)
-                           : activeColor)
-                       : pal.greenSoft)
-                    : pal.panelAlt, in: Capsule())
-                .overlay(Capsule().stroke(pal.border))
+                .liquidGlassButton(
+                    in: Capsule(),
+                    tint: active
+                        ? (label == "M"
+                           ? (themeStore.isMono
+                              ? DesignTokens.themed(
+                                  activeColor)
+                              : activeColor)
+                           : pal.greenSoft)
+                        : pal.panelAlt)
                 .contentShape(Rectangle())
                 // 视觉 26×20，命中扩到 34×44（混音条宽
                 // 82 内双键并排，横向只能扩 4 不重叠）
@@ -626,5 +629,197 @@ struct CompactSlider: View {
         return range.lowerBound
             + Double(f) * (range.upperBound
                            - range.lowerBound)
+    }
+}
+
+/// 拆分三档智能卡 + 自定义文本框（27.8.42，
+/// 工坊单首/批量/曲库管理三处共用单源）：
+/// 更少文件/均衡/更轻每tick 约束法见
+/// WCMcFolder.splitTiers；每卡显每桶/约文件/
+/// 每刻。滑杆+16档chips退场。自定义草稿
+/// 提交才生效（10...9000 钳制），草稿编辑
+/// 中不改 cap。mode 持久化在 session。
+struct SplitModePicker: View {
+    @ObservedObject var session: WCWorkshopSession
+    var noteCount: Int
+    var durationTicks: Int
+    var tickCounts: [Int] = []
+    var foreground: Color = DesignTokens.ink
+    var secondary: Color = DesignTokens.inkSecondary
+    var unselectedTint: Color = DesignTokens.card
+    @State private var draft = ""
+    @State private var draftError: String?
+    @FocusState private var draftFocused: Bool
+
+    private var tiers: (fewer: WCMcFolder.SplitTier,
+                        balanced: WCMcFolder.SplitTier,
+                        lighter: WCMcFolder.SplitTier) {
+        WCMcFolder.splitTiers(
+            noteCount: noteCount,
+            durationTicks: durationTicks,
+            tickCounts: tickCounts)
+    }
+    private var statsKey: String {
+        "\(noteCount)|\(durationTicks)|"
+            + "\(tickCounts.count)|"
+            + "\(tickCounts.reduce(0, +))"
+    }
+
+    var body: some View {
+        let tiers = tiers
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                tierCard(.fewer, tier: tiers.fewer,
+                         note: nil)
+                tierCard(.balanced, tier: tiers.balanced,
+                         note: nil)
+                tierCard(.lighter, tier: tiers.lighter,
+                         note: tiers.lighter.cap
+                             == tiers.balanced.cap
+                             ? "已是最轻" : nil)
+            }
+            HStack(spacing: 8) {
+                Text("自定义每桶")
+                    .scaledFont(size: 12, weight: .semibold,
+                                relativeTo: .footnote)
+                    .foregroundStyle(foreground)
+                TextField("10–9000", text: $draft)
+                    .keyboardType(.numberPad)
+                    .scaledFont(size: 14, relativeTo: .body)
+                    .foregroundStyle(foreground)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(unselectedTint,
+                                in: Capsule())
+                    .overlay(Capsule().stroke(
+                        session.splitMode == .custom
+                            ? DesignTokens.methodSelectionRing
+                            : DesignTokens.glassStroke,
+                        lineWidth: session.splitMode
+                            == .custom ? 2 : 0.5))
+                    .focused($draftFocused)
+                    .submitLabel(.done)
+                    .onSubmit { submitDraft() }
+                    .accessibilityLabel("自定义每桶行数，10到9000")
+                Text("行")
+                    .scaledFont(size: 12,
+                                relativeTo: .footnote)
+                    .foregroundStyle(secondary)
+                Button("应用") { submitDraft() }
+                    .scaledFont(size: 13, weight: .bold,
+                                relativeTo: .footnote)
+                    .foregroundStyle(
+                        DesignTokens.primaryInk)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .liquidGlassButton(
+                        in: Capsule(),
+                        tint: DesignTokens.primaryFill)
+                    .contentShape(Capsule())
+                    .buttonStyle(PressScaleButtonStyle())
+            }
+            Text(draftError
+                 ?? (session.splitMode == .custom
+                     ? "自定义每桶 \(session.bucketLineCap) 行"
+                     : "当前\(session.splitMode.label)"
+                         + " · 每桶 \(session.bucketLineCap) 行"))
+                .scaledFont(size: 12, relativeTo: .footnote)
+                .foregroundStyle(draftError == nil
+                                 ? secondary
+                                 : DesignTokens.danger)
+        }
+        .onAppear {
+            draft = "\(session.bucketLineCap)"
+            session.applySplitStats(
+                noteCount: noteCount,
+                durationTicks: durationTicks,
+                tickCounts: tickCounts)
+        }
+        .onChange(of: statsKey) { _, _ in
+            session.applySplitStats(
+                noteCount: noteCount,
+                durationTicks: durationTicks,
+                tickCounts: tickCounts)
+        }
+        .onChange(of: session.bucketLineCap) { _, cap in
+            if !draftFocused {
+                draft = "\(cap)"
+            }
+        }
+    }
+
+    private func tierCard(
+        _ mode: WCWorkshopSession.SplitMode,
+        tier: WCMcFolder.SplitTier,
+        note: String?
+    ) -> some View {
+        let selected = session.splitMode == mode
+        return Button {
+            draftError = nil
+            session.setSplitMode(mode, cap: tier.cap)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(mode.label)
+                    .scaledFont(size: 13, weight: .bold,
+                                relativeTo: .subheadline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text("每桶 \(tier.cap) 行")
+                    .scaledFont(size: 11,
+                                relativeTo: .caption)
+                    .lineLimit(1)
+                Text("约 \(tier.split.fileCount) 文件"
+                     + " · 每刻 \(tier.evalPerTick) 行")
+                    .scaledFont(size: 11,
+                                relativeTo: .caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let note {
+                    Text(note)
+                        .scaledFont(size: 11,
+                                    weight: .semibold,
+                                    relativeTo: .caption)
+                }
+            }
+            .foregroundStyle(selected
+                             ? DesignTokens.primaryInk
+                             : foreground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity,
+                   minHeight: 64, alignment: .leading)
+            .liquidGlassButton(
+                in: RoundedRectangle(
+                    cornerRadius:
+                        DesignTokens.smallCardRadius,
+                    style: .continuous),
+                tint: selected
+                    ? DesignTokens.primaryFill
+                    : unselectedTint)
+            .contentShape(RoundedRectangle(
+                cornerRadius: DesignTokens.smallCardRadius,
+                style: .continuous))
+        }
+        .buttonStyle(PressScaleButtonStyle())
+        .accessibilityLabel(
+            "\(mode.label)，每桶\(tier.cap)行，"
+            + "约\(tier.split.fileCount)个文件，"
+            + "每刻\(tier.evalPerTick)行"
+            + (note.map { "，\($0)" } ?? ""))
+        .accessibilityAddTraits(selected
+                                ? .isSelected : [])
+    }
+
+    private func submitDraft() {
+        let trimmed = draft.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed) else {
+            draftError = "每桶行数填 10–9000 的整数"
+            return
+        }
+        draftError = nil
+        draftFocused = false
+        session.setBucketLineCapManual(value)
+        draft = "\(session.bucketLineCap)"
     }
 }

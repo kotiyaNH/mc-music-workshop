@@ -136,15 +136,14 @@ struct ChipButtonStyle: ButtonStyle {
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 10)
             .frame(minHeight: Layout.chipHeight)
-            .background(pal.glassFill, in: Capsule())
-            .overlay(Capsule().stroke(
-                LinearGradient(colors: [pal.glassHighlight, .clear],
-                               startPoint: .top, endPoint: .bottom),
-                lineWidth: 1))
+            .liquidGlassButton(in: Capsule(),
+                               tint: pal.glassFill)
             .contentShape(Capsule())
             // chip 视觉 32 高，命中扩到 44
             .expandedTouchTarget(vertical: 6)
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            // 按压只形变，不淡出（同 PressScale）
+            .scaleEffect(configuration.isPressed
+                         ? 0.96 : 1)
     }
 }
 
@@ -450,7 +449,7 @@ struct Palette {
     var keyWhite: Color { isDark ? hex(0xEDEDED) : hex(0xFFFFFF) }
     var keyBlack: Color { isDark ? hex(0x000000) : hex(0x1A1A1A) }
     var keyLabel: Color {
-        pick(0x9A8D80, 0x666666,
+        pick(0x72695F, 0x666666,
              monoDark: 0x9A9A9A, monoLight: 0x666666)
     }
 

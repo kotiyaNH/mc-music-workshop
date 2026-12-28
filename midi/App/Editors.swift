@@ -187,15 +187,13 @@ private struct ProjectChipButtonStyle: ButtonStyle {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, horizontalPadding)
             .frame(minHeight: Layout.chipHeight)
-            .background(pal.glassFill, in: Capsule())
-            .overlay(Capsule().stroke(
-                LinearGradient(colors: [pal.glassHighlight, .clear],
-                               startPoint: .top, endPoint: .bottom),
-                lineWidth: 1))
+            .liquidGlassButton(in: Capsule(),
+                               tint: pal.glassFill)
             .contentShape(Capsule())
             // chip 视觉 32 高，命中扩到 44（同 ChipButtonStyle）
             .expandedTouchTarget(vertical: 6)
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .scaleEffect(configuration.isPressed
+                         ? 0.96 : 1)
     }
 }
 
@@ -980,6 +978,9 @@ struct ProjectView: View {
         }
         .frame(height: height)
         .scrollIndicators(.hidden)
+        .scrollEdgeGradientBlur(axis: .horizontal,
+                                leading: 24,
+                                trailing: 24)
         .background(pal.headerBG)
     }
 }

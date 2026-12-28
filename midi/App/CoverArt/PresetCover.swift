@@ -728,13 +728,14 @@ struct CoverPickerView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(
-                    selected ? DesignTokens.accent
+                    selected ? DesignTokens.methodSelectionRing
                         : DesignTokens.glassStroke,
                     lineWidth: selected ? 2.5 : 0.5))
         .overlay(alignment: .topTrailing) {
             if selected {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DesignTokens.accent)
+                    // 白底对勾恒深档，深色不用浅值
+                    .foregroundStyle(DesignTokens.accentDeep)
                     .background(Circle().fill(.white))
                     .padding(5)
             }

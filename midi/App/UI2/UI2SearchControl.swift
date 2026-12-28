@@ -137,16 +137,7 @@ struct UI2SearchSoundView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            // 色雾只罩两行顶栏本体（旧三行大卡
-            // 220 高，栏外一大截白雾压列表首行）
-            GradientBlurScrim(
-                edge: .top,
-                height: isLandscape ? 132 : 176,
-                strength: 0.85)
-                .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
-        }
+        // 顶雾根层单源，本页不自带
         .safeAreaBar(edge: .top, spacing: 0) {
             // 顶栏最多两行、无大卡套胶囊：
             // 第一行分段 + 多选/排序圆钮，第二行
@@ -1022,6 +1013,7 @@ struct UI2ControlView: View {
     }
 
     @State private var appeared = false
+    @State private var recentStripScrollable = false
     /// 更换封面入口（近期封面长按菜单）
     @State private var coverTarget: UI2CoverEntryTarget?
     @State private var coverRevision = 0
@@ -1203,21 +1195,37 @@ struct UI2ControlView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)
             }
+            // 封面条渐变峰值 ≤0.55 且仅可滚时显
+            .onScrollGeometryChange(for: Bool.self) {
+                $0.contentSize.width
+                    > $0.containerSize.width + 1
+            } action: { _, scrollable in
+                recentStripScrollable = scrollable
+            }
             .overlay(alignment: .leading) {
-                LinearGradient(
-                    colors: [DesignTokens.canvas,
-                             DesignTokens.canvas.opacity(0)],
-                    startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 28)
-                    .allowsHitTesting(false)
+                if recentStripScrollable {
+                    LinearGradient(
+                        colors: [DesignTokens.canvas
+                            .opacity(0.55),
+                            DesignTokens.canvas.opacity(0)],
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                        .frame(width: 28)
+                        .allowsHitTesting(false)
+                }
             }
             .overlay(alignment: .trailing) {
-                LinearGradient(
-                    colors: [DesignTokens.canvas.opacity(0),
-                             DesignTokens.canvas],
-                    startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 28)
-                    .allowsHitTesting(false)
+                if recentStripScrollable {
+                    LinearGradient(
+                        colors: [DesignTokens.canvas
+                            .opacity(0),
+                            DesignTokens.canvas
+                                .opacity(0.55)],
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                        .frame(width: 28)
+                        .allowsHitTesting(false)
+                }
             }
             .scrollIndicators(.hidden)
             .animation(UI2Motion.resolve(

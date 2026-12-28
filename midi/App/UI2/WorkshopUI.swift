@@ -461,6 +461,9 @@ struct UI2WorkshopView: View {
     private var methodRaw =
         UI2PipelineMethod.functionSingle.rawValue
     @State private var showMethodPicker = false
+    /// 本次进页已选过方式：onAppear重触发(键盘/
+    /// sheet往返)不再弹回方式选择(27.8.42双端同步)
+    @State private var methodChosenOnce = false
     /// 勾多首自动切批量前的方式（单首/行为包）：
     /// 勾回 1 首回切它，行为包意图不被改成注入
     @AppStorage("ui2WorkshopPreBatchMethod")
@@ -478,6 +481,7 @@ struct UI2WorkshopView: View {
     /// 其它方式的控件与回执不串进来。
     private func chooseMethod(_ next: UI2PipelineMethod) {
         methodRaw = next.rawValue
+        methodChosenOnce = true
         showMethodPicker = false
         receiptCard = nil
         copiedCommand = nil
@@ -520,6 +524,38 @@ struct UI2WorkshopView: View {
     @State private var batchTitleEdits: [String: String] = [:]
     @State private var batchCommandEdits: [String: String] = [:]
     @State private var batchPreparing = false
+    /// 上次选的存档已有函数名（probe 扫得）：
+    /// 自定义指令与之重名时提示并禁用生成/
+    /// 注入，改名到不重名自动恢复。
+    @State private var lastSaveExistingFunctions:
+        [String] = []
+    /// 声部网格内宽（onGeometryChange 实测）
+    @State private var voicesInnerWidth: CGFloat = 0
+    /// 单首自定义指令重名（存档已有函数）
+    private var commandDuplicateError: String? {
+        guard let custom =
+                session.effectiveCustomCommandName
+        else { return nil }
+        return WCMcFolder.duplicateCommandError(
+            custom,
+            existing: lastSaveExistingFunctions)
+    }
+    /// 批量某首重名：批量内其它首 + 存档已有
+    private func batchDuplicateError(
+        _ track: CoreTrack
+    ) -> String? {
+        guard batchIsCustomCommand(track) else {
+            return nil
+        }
+        let others = batchSelectedTracks
+            .filter { $0.id != track.id }
+            .filter { batchIsCustomCommand($0) }
+            .map { batchCommand($0) }
+        return WCMcFolder.duplicateCommandError(
+            batchCommand(track),
+            existing: lastSaveExistingFunctions,
+            batchOthers: others)
+    }
     @State private var isParsing = false
     @State private var parseError: String?
     @State private var loadGeneration = 0
@@ -724,13 +760,7 @@ struct UI2WorkshopView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            GradientBlurScrim(
-                edge: .top,
-                height: isCompactHeight ? 100 : 148,
-                strength: 0.92)
-                .ignoresSafeArea(.container, edges: .top)
-        }
+        // 顶雾根层单源，本页不自带
         .overlay(alignment: .top) { topBar }
         // D7：键盘完成条（Theme.keyboardDoneBar），
         // 覆盖本页全部输入框（含 MC 存档输出名称）。
@@ -777,7 +807,9 @@ struct UI2WorkshopView: View {
             syncAutoExportSource()
             // 流水线开局先弹卡选方式（先置位，
             // 防自动识别在选前把多首方式切走）
-            if tab == 0 { showMethodPicker = true }
+            if tab == 0, !methodChosenOnce {
+                showMethodPicker = true
+            }
             syncCheckedSingle()
             // 离开期间混音台改动不触发本页 onChange，
             // 回工坊时按常驻开关重同步，防导出带旧混音；
@@ -876,7 +908,8 @@ struct UI2WorkshopView: View {
             }
             .id(item.id)
         }
-        .sheet(isPresented: $showMethodPicker) {
+        .sheet(isPresented: $showMethodPicker,
+               onDismiss: { methodChosenOnce = true }) {
             methodPickerCard
                 .gradientBlurAppear()
         }
@@ -900,6 +933,8 @@ struct UI2WorkshopView: View {
             return
         }
         if !force, session.song?.id == track.id {
+            // 同曲早退也要重读曲库填名（单源）
+            session.refreshCommandNameFromStore()
             // 切去别曲解析中又切回当前曲：必须作废在途解析
             // 并复位 isParsing，否则旧解析完成时被代际/曲目
             // 守卫丢弃、无人复位，导出按钮永久禁用。
@@ -1230,8 +1265,7 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(DesignTokens.primaryFill,
-                                in: Capsule())
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if active {
@@ -1252,7 +1286,7 @@ struct UI2WorkshopView: View {
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(DesignTokens.primaryInk)
                         .frame(width: 48, height: 48)
-                        .background(DesignTokens.primaryFill, in: Circle())
+                        .liquidGlassButton(in: Circle(), tint: DesignTokens.primaryFill)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(notes.count == 0 && !active)
@@ -1573,75 +1607,9 @@ struct UI2WorkshopView: View {
         }
     }
 
-    /// 拆分档位 chips：16 档（含极细/极粗极限档）全可选，自动建议档
-    /// 带「荐」标记，每档标文件数+每刻翻行，
-    /// 当前档高亮；横滑不压缩。点档转手动。
-    private func splitOptionChips(
-        recommendedCap: Int, noteCount: Int,
-        durationTicks: Int,
-        tickCounts: [Int] = []
-    ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(
-                    WCMcFolder.bucketLineCapOptions,
-                    id: \.self
-                ) { option in
-                    let optionSplit = WCMcFolder
-                        .splitEstimate(
-                            noteCount: noteCount,
-                            durationTicks: durationTicks,
-                            tickCounts: tickCounts,
-                            bucketLineCap: option)
-                    Button {
-                        session
-                            .setBucketLineCapManual(option)
-                    } label: {
-                        Text(WCMcFolder
-                            .bucketLineCapLabel(
-                                option,
-                                recommendedCap:
-                                    recommendedCap,
-                                fileCount:
-                                    optionSplit.fileCount,
-                                evalPerTick:
-                                    optionSplit.maxBucketLines
-                                    + optionSplit.bucketCount))
-                            .scaledFont(
-                                size: 12, weight: .semibold,
-                                relativeTo: .footnote)
-                            .lineLimit(1)
-                            .foregroundStyle(
-                                session.bucketLineCap
-                                    == option
-                                    ? DesignTokens.primaryInk
-                                    : onCard)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                session.bucketLineCap
-                                    == option
-                                    ? DesignTokens.primaryFill
-                                    : onCardFill(0.14),
-                                in: Capsule())
-                            .contentShape(Capsule())
-                            .expandedTouchTarget(vertical: 6)
-                    }
-                    .buttonStyle(PressScaleButtonStyle())
-                    .accessibilityLabel(
-                        "每桶 \(option) 行"
-                        + (option == recommendedCap
-                            ? "，自动建议" : ""))
-                }
-            }
-            .frame(height: 44)
-        }
-    }
-
-    /// 文件拆分管理：按播放复杂度（总执行行数/
-    /// 平均与峰值密度）自动建议每桶行数，16 档（含极细/极粗极限档）
-    /// chips + 滑杆 10 步进多给选项；预估实时
-    /// 更新且与实际生成同模拟。
+    /// 文件拆分管理：三档智能卡（更少文件/
+    /// 均衡/更轻每tick，约束法同安卓）+
+    /// 自定义文本框草稿提交，滑杆+chips退场。
     private func splitManager(
         _ estimate: WCEstimate
     ) -> some View {
@@ -1650,11 +1618,7 @@ struct UI2WorkshopView: View {
             durationTicks: estimate.functionDurationTicks,
             tickCounts: estimate.functionTickCounts,
             bucketLineCap: session.bucketLineCap)
-        let recommendation = WCMcFolder.recommendedSplit(
-            noteCount: estimate.functionEvents,
-            durationTicks: estimate.functionDurationTicks,
-            tickCounts: estimate.functionTickCounts)
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("生成文件拆分")
                     .scaledFont(size: 13, weight: .bold, relativeTo: .subheadline)
@@ -1668,57 +1632,26 @@ struct UI2WorkshopView: View {
                  + " · 单文件最多 \(split.maxBucketLines.formatted()) 行")
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.8))
-            HStack(spacing: 8) {
-                Text("每桶 \(session.bucketLineCap) 行"
-                    + (session.bucketLineCapManual
-                        ? "" : " 自动"))
-                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
-                    .foregroundStyle(onCard)
-                    .frame(minWidth: 92, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { Double(session.bucketLineCap) },
-                        set: {
-                            session.setBucketLineCapManual(
-                                max(10, Int($0 / 10) * 10))
-                        }),
-                    in: 10...9000, step: 10)
-                .tint(onCard)
-                .accessibilityLabel("每桶行数")
-                Button("自动建议") {
-                    session.useRecommendedBucketLineCap(
-                        recommendation.cap)
-                }
-                .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
-                .foregroundStyle(onCard)
-                .textButtonHitTarget()
-            }
-            splitOptionChips(
-                recommendedCap: recommendation.cap,
+            SplitModePicker(
+                session: session,
                 noteCount: estimate.functionEvents,
                 durationTicks:
                     estimate.functionDurationTicks,
-                tickCounts: estimate.functionTickCounts)
-            Text(split.warning ?? recommendation.reason)
-                .scaledFont(size: 12, relativeTo: .footnote)
-                .foregroundStyle(split.warning == nil
-                    ? onCard(0.75)
-                    : canvasWarning)
+                tickCounts: estimate.functionTickCounts,
+                foreground: onCard,
+                secondary: onCard(0.8),
+                unselectedTint: onCardFill(0.14))
+            if let warning = split.warning {
+                Text(warning)
+                    .scaledFont(size: 12, relativeTo: .footnote)
+                    .foregroundStyle(canvasWarning)
+            }
         }
         .padding(12)
         .background(onCardFill(0.10),
                     in: RoundedRectangle(
                         cornerRadius: DesignTokens.smallCardRadius,
                         style: .continuous))
-        .onChange(of: recommendation.cap,
-                  initial: true) { _, cap in
-            // 无歌（0 音）不自动应用建议档，
-            // 与安卓 splitNotes>0 门同口径；
-            // 默认 4000 由 recommendedSplit 保底
-            guard estimate.functionEvents > 0
-            else { return }
-            session.applyRecommendedBucketLineCap(cap)
-        }
     }
 
     private var selectedSongPanelBody: some View {
@@ -1748,14 +1681,24 @@ struct UI2WorkshopView: View {
                         get: { session.commandName },
                         set: { session.setCommandName($0) }),
                     hint: session.commandNameError
-                        ?? (session.commandNameEdited
+                        ?? commandDuplicateError
+                        ?? (session
+                            .effectiveCustomCommandName
+                            != nil
                             ? "将原样生成 /function "
                                 + session.commandName
                                 + "，文件名 "
                                 + session.commandName
                                 + ".mcpack"
+                            : session.commandNameEdited
+                            ? "已清空：生成时用默认函数名 "
+                                + mcWorkshopFunctionName(
+                                    outputName:
+                                        effectiveExportTitle)
+                                + "（带哈希），不回填输入框"
                             : "不改带内容哈希防同名"),
-                    isError: session.commandNameError != nil,
+                    isError: session.commandNameError != nil
+                        || commandDuplicateError != nil,
                     focus: .commandName)
                     .disabled(session.isExporting)
                     .opacity(session.isExporting ? 0.5 : 1)
@@ -1810,13 +1753,19 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 54)
-                        .background(DesignTokens.primaryFill,
-                                    in: RoundedRectangle(
-                                        cornerRadius: DesignTokens.smallCardRadius,
-                                        style: .continuous))
+                        .liquidGlassButton(
+                            in: RoundedRectangle(
+                                cornerRadius: DesignTokens.smallCardRadius,
+                                style: .continuous),
+                            tint: DesignTokens.primaryFill)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                .disabled(commandDuplicateError != nil
+                          || session.commandNameError != nil)
+                .opacity(commandDuplicateError != nil
+                         || session.commandNameError != nil
+                         ? 0.45 : 1)
                 .accessibilityLabel(panelPrimaryLabel)
               }
               if method == .functionPack {
@@ -1833,13 +1782,19 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(DesignTokens.primaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 54)
-                        .background(DesignTokens.primaryFill,
-                                    in: RoundedRectangle(
-                                        cornerRadius: DesignTokens.smallCardRadius,
-                                        style: .continuous))
+                        .liquidGlassButton(
+                            in: RoundedRectangle(
+                                cornerRadius: DesignTokens.smallCardRadius,
+                                style: .continuous),
+                            tint: DesignTokens.primaryFill)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleButtonStyle())
+                .disabled(commandDuplicateError != nil
+                          || session.commandNameError != nil)
+                .opacity(commandDuplicateError != nil
+                         || session.commandNameError != nil
+                         ? 0.45 : 1)
               }
             }
             Text(method == .functionPack
@@ -1976,7 +1931,7 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(DesignTokens.primaryFill, in: Capsule())
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -2068,7 +2023,7 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 48)
-                    .background(DesignTokens.primaryFill, in: Capsule())
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .contentShape(Capsule())
             }
             .buttonStyle(PressScaleButtonStyle())
@@ -2213,8 +2168,7 @@ struct UI2WorkshopView: View {
             .foregroundStyle(DesignTokens.primaryInk)
             .padding(.horizontal, 16)
             .frame(minHeight: 48)
-            .background(DesignTokens.primaryFill,
-                        in: Capsule())
+            .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
             .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -2265,9 +2219,12 @@ struct UI2WorkshopView: View {
                             dampingFraction: 0.78)),
                     value: expanded)
             }
-            // 宽窗堆叠卡封顶 860 居中，最大化窗
-            // 不再单列拉满 1300；手机宽不变
-            .frame(maxWidth: 860)
+            // 宽窗堆叠卡封顶 860 居中；声部/布局
+            // 步展开时放全宽铺满（网格/布局卡
+            // 吃满窗宽），其余步仍 860 封顶
+            .frame(maxWidth: expanded == .voices
+                   || expanded == .layout
+                   ? .infinity : 860)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
@@ -2683,8 +2640,24 @@ struct UI2WorkshopView: View {
     private func batchIsCustomCommand(
         _ track: CoreTrack
     ) -> Bool {
-        batchCommandEdits[track.id] != nil
-            || TrackCommandStore.get(track.id) != nil
+        // 已清空（""）不算自定义：生成时用
+        // 默认函数名，输入框保持空不回填
+        (batchCommandEdits[track.id] != nil
+            || TrackCommandStore.get(track.id) != nil)
+            && !batchCommand(track)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .isEmpty
+    }
+    private func batchCommandCleared(
+        _ track: CoreTrack
+    ) -> Bool {
+        (batchCommandEdits[track.id] != nil
+            || TrackCommandStore.get(track.id) != nil)
+            && batchCommand(track)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                .isEmpty
     }
     private func batchSplit(
         _ track: CoreTrack
@@ -2700,12 +2673,10 @@ struct UI2WorkshopView: View {
         }
     }
     private var batchWarning: String? {
-        let customs = batchSelectedTracks
-            .filter { batchIsCustomCommand($0) }
-            .map { batchCommand($0) }
-        if Set(customs).count != customs.count {
-            return "指令名有重复：每首歌的 /function "
-                + "名字必须不同，先改掉重复的。"
+        for track in batchSelectedTracks {
+            if let error = batchDuplicateError(track) {
+                return "《\(batchTitle(track))》\(error)"
+            }
         }
         for track in batchSelectedTracks
         where batchIsCustomCommand(track) {
@@ -3060,8 +3031,21 @@ struct UI2WorkshopView: View {
                         .scaledFont(size: 13, relativeTo: .subheadline)
                         .foregroundStyle(onCard(0.75))
                 }
-                ForEach(song.channels) { channel in
-                    channelRow(channel)
+                // 声部网格铺满：列数按内宽
+                // clamp((innerW+12)/352, 1, 3)，
+                // flexible 等分（宽窗 2–3 列，
+                // 手机 1 列），不再单列窄排
+                let cols = min(3, max(1, Int(
+                    (voicesInnerWidth + 12) / 352)))
+                LazyVGrid(
+                    columns: Array(
+                        repeating: GridItem(
+                            .flexible(), spacing: 12),
+                        count: cols),
+                    spacing: 12) {
+                    ForEach(song.channels) { channel in
+                        channelRow(channel)
+                    }
                 }
             } else {
                 Text(isParsing
@@ -3083,8 +3067,7 @@ struct UI2WorkshopView: View {
                 .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                 .foregroundStyle(onCard)
                 .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
-            // 五 chip 总宽超 SE 卡内宽：横滑不压缩
-            ScrollView(.horizontal, showsIndicators: false) {
+            // 叠加 chip 5 等分铺满，不横滑
             HStack(spacing: 8) {
                 ForEach([WCSound.harp, .bell, .guitar, .bass, .flute]) {
                     sound in
@@ -3098,23 +3081,23 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(
                                 session.layerSound == sound
                                     ? DesignTokens.primaryInk : onCard)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                session.layerSound == sound
+                            .frame(maxWidth: .infinity,
+                                   minHeight: 44)
+                            .liquidGlassButton(
+                                in: Capsule(),
+                                tint: session.layerSound
+                                    == sound
                                     ? DesignTokens.primaryFill
-                                    : onCardFill(0.14),
-                                in: Capsule())
+                                    : onCardFill(0.14))
                             .contentShape(Capsule())
-                            // 视觉约 34 高，命中扩到 44
-                            .expandedTouchTarget(vertical: 5)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .disabled(!session.layerEnabled)
                     .opacity(session.layerEnabled ? 1 : 0.45)
+                    .accessibilityAddTraits(
+                        session.layerSound == sound
+                            ? .isSelected : [])
                 }
-            }
-            .frame(height: 44)
             }
             Divider().overlay(onCardFill(0.18))
             Toggle("带入混音台设置（静音/独奏/音量/移调）",
@@ -3142,69 +3125,36 @@ struct UI2WorkshopView: View {
                     .foregroundStyle(canvasError)
             }
         }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: { width in
+            if abs(width - voicesInnerWidth) > 1 {
+                voicesInnerWidth = width
+            }
+        }
     }
 
     private func channelRow(_ channel: WCChannel) -> some View {
         let muted = session.mutedChannels.contains(channel.channel)
         let volume = session.channelVolumes[channel.channel] ?? 1
-        return VStack(alignment: .leading, spacing: 6) {
+        let currentSound = session.soundOverrides[
+            channel.channel] ?? channel.defaultSound
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                // 音符数移入通道标签下方固定槽：
-                // 不再随音色菜单宽度左右移位/挤压
                 VStack(alignment: .leading, spacing: 1) {
                     Text("通道 \(channel.channel + 1)")
                         .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(onCard)
                         .lineLimit(1)
-                    Text("\(channel.noteCount.formatted()) 音符")
+                    Text("\(channel.noteCount.formatted()) 音符"
+                         + (currentSound == .drums
+                            ? " · 鼓组" : ""))
                         .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(onCard(0.6))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
-                .frame(width: 68, alignment: .leading)
-                Menu {
-                    ForEach(WCSound.allCases) { sound in
-                        Button {
-                            session.setSound(
-                                sound == channel.defaultSound
-                                    ? nil : sound,
-                                channel: channel.channel)
-                        } label: {
-                            if (session.soundOverrides[channel.channel]
-                                ?? channel.defaultSound) == sound {
-                                Label(sound.label,
-                                      systemImage: "checkmark")
-                            } else {
-                                Text(sound.label)
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if session.soundOverrides[channel.channel]
-                            != nil {
-                            Circle().fill(canvasSuccess)
-                                .frame(width: 6, height: 6)
-                        }
-                        Text((session.soundOverrides[channel.channel]
-                              ?? channel.defaultSound).label)
-                            .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
-                            .foregroundStyle(onCard)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10))
-                            .foregroundStyle(onCard(0.6))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(onCardFill(0.14),
-                                in: Capsule())
-                    // 菜单胶囊视觉约 32 高，命中扩到 44
-                    .expandedTouchTarget(vertical: 6)
-                }
-                Spacer()
+                Spacer(minLength: 0)
                 Button {
                     session.toggleMute(channel: channel.channel)
                 } label: {
@@ -3214,17 +3164,63 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(muted
                                          ? canvasError
                                           : onCard)
-                        .frame(width: 44, height: 36)
-                        .background(onCardFill(0.12),
-                                    in: Capsule())
+                        .frame(width: 44, height: 44)
+                        .liquidGlassButton(
+                            in: Capsule(),
+                            tint: onCardFill(0.12))
                         .contentShape(Capsule())
-                        .expandedTouchTarget(vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
-                // 混音带入中静音/音量以混音台为准，手动改
-                // 会被下次同步覆盖且与警告口径脱节，禁用
                 .disabled(mixerApplies)
                 .accessibilityLabel(muted ? "取消静音" : "静音")
+            }
+            // 音色 5 卡等分行（替 Menu）：
+            // 竖琴/铃铛/吉他/贝斯/长笛，选中
+            // tint 玻璃；鼓通道默认鼓组无卡
+            // 选中，点卡才覆盖为该音色
+            HStack(spacing: 6) {
+                ForEach([WCSound.harp, .bell, .guitar,
+                         .bass, .flute]) { sound in
+                    let selected = currentSound == sound
+                    Button {
+                        session.setSound(
+                            sound == channel.defaultSound
+                                ? nil : sound,
+                            channel: channel.channel)
+                    } label: {
+                        Text(sound.label)
+                            .scaledFont(size: 12,
+                                        weight: .semibold,
+                                        relativeTo: .footnote)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(selected
+                                ? DesignTokens.primaryInk
+                                : onCard)
+                            .frame(maxWidth: .infinity,
+                                   minHeight: 44)
+                            .liquidGlassButton(
+                                in: RoundedRectangle(
+                                    cornerRadius: DesignTokens
+                                        .smallCardRadius,
+                                    style: .continuous),
+                                tint: selected
+                                    ? DesignTokens.primaryFill
+                                    : onCardFill(0.14))
+                            .contentShape(RoundedRectangle(
+                                cornerRadius: DesignTokens
+                                    .smallCardRadius,
+                                style: .continuous))
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .disabled(mixerApplies)
+                    .accessibilityLabel(
+                        "通道\(channel.channel + 1)音色"
+                        + sound.label)
+                    .accessibilityAddTraits(selected
+                                            ? .isSelected
+                                            : [])
+                }
             }
             HStack(spacing: 8) {
                 Text("音量")
@@ -3238,6 +3234,7 @@ struct UI2WorkshopView: View {
                     }), in: 0...1)
                     .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
                     .controlSize(.small)
+                    .frame(minHeight: 44)
                     .disabled(mixerApplies)
                     .accessibilityLabel(
                         "第 \(channel.channel + 1) 通道音量")
@@ -3247,6 +3244,12 @@ struct UI2WorkshopView: View {
                     .frame(width: 42, alignment: .trailing)
             }
         }
+        .padding(10)
+        .background(onCardFill(0.08),
+                    in: RoundedRectangle(
+                        cornerRadius: DesignTokens
+                            .smallCardRadius,
+                        style: .continuous))
         .opacity(muted ? 0.8 : 1)
     }
 
@@ -3600,11 +3603,13 @@ struct UI2WorkshopView: View {
                                     .padding(4)
                             }
                         }
-                        .background(selected ? DesignTokens.primaryFill
-                                    : onCardFill(0.51),
-                                    in: RoundedRectangle(
-                                        cornerRadius: 12,
-                                        style: .continuous))
+                        .liquidGlassButton(
+                            in: RoundedRectangle(
+                                cornerRadius: 12,
+                                style: .continuous),
+                            tint: selected
+                                ? DesignTokens.primaryFill
+                                : onCardFill(0.51))
                         .overlay(RoundedRectangle(
                             cornerRadius: 12, style: .continuous)
                             .stroke(selected
@@ -3810,10 +3815,14 @@ struct UI2WorkshopView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? DesignTokens.primaryFill
-                        : onCardFill(0.12),
-                        in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
-                                             style: .continuous))
+            .liquidGlassButton(
+                in: RoundedRectangle(
+                    cornerRadius: DesignTokens
+                        .smallCardRadius,
+                    style: .continuous),
+                tint: selected
+                    ? DesignTokens.primaryFill
+                    : onCardFill(0.12))
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                       style: .continuous)
                 .stroke(onCardFill(selected ? 0 : 0.16),
@@ -3988,64 +3997,18 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(
                             canvasWarning)
                 }
-                // 每桶行数：按勾选总复杂度自动建议
-                // （总音数 + 最长时长），与单首同源
-                let batchRecommendation = WCMcFolder
-                    .recommendedSplit(
-                        noteCount: batchSelectedTracks
-                            .reduce(0) { $0 + $1.noteCount },
-                        durationTicks: batchSelectedTracks
-                            .map { Int($0.duration * 20) }
-                            .max() ?? 0)
-                HStack(spacing: 8) {
-                    Text("每桶 \(session.bucketLineCap) 行"
-                        + (session.bucketLineCapManual
-                            ? "" : " 自动"))
-                        .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
-                        .foregroundStyle(onCard)
-                        .frame(minWidth: 92, alignment: .leading)
-                    Slider(
-                        value: Binding(
-                            get: {
-                                Double(session.bucketLineCap)
-                            },
-                            set: {
-                                session
-                                    .setBucketLineCapManual(
-                                        max(10,
-                                            Int($0 / 10) * 10))
-                            }),
-                        in: 10...9000, step: 10)
-                    .tint(onCard)
-                    .accessibilityLabel("每桶行数")
-                    Button("自动建议") {
-                        session
-                            .useRecommendedBucketLineCap(
-                                batchRecommendation.cap)
-                    }
-                    .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
-                    .foregroundStyle(onCard)
-                    .textButtonHitTarget()
-                }
-                .onChange(of: batchRecommendation.cap,
-                          initial: true) { _, cap in
-                    // 勾选总音数 0 不自动应用（同上门）
-                    guard batchSelectedTracks
-                        .reduce(0, { $0 + $1.noteCount })
-                        > 0 else { return }
-                    session
-                        .applyRecommendedBucketLineCap(cap)
-                }
-                splitOptionChips(
-                    recommendedCap: batchRecommendation.cap,
+                // 拆分三档智能卡（总音数+最长时长
+                // 口径同单首），滑杆+chips退场
+                SplitModePicker(
+                    session: session,
                     noteCount: batchSelectedTracks
                         .reduce(0) { $0 + $1.noteCount },
                     durationTicks: batchSelectedTracks
                         .map { Int($0.duration * 20) }
-                        .max() ?? 0)
-                Text(batchRecommendation.reason)
-                    .scaledFont(size: 12, relativeTo: .footnote)
-                    .foregroundStyle(onCard(0.75))
+                        .max() ?? 0,
+                    foreground: onCard,
+                    secondary: onCard(0.8),
+                    unselectedTint: onCardFill(0.14))
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(batchSelectedTracks) { track in
                         batchRow(track)
@@ -4084,7 +4047,7 @@ struct UI2WorkshopView: View {
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(session.isExporting
                           || batchPreparing
-                          || batchWarning?.contains("重复") == true
+                          || batchWarning?.contains("重名") == true
                           || batchWarning?.contains("指令名") == true
                               && batchWarning?.contains("文件") != true)
                 .opacity(session.isExporting || batchPreparing
@@ -4154,21 +4117,35 @@ struct UI2WorkshopView: View {
                     get: { batchCommand(track) },
                     set: { value in
                         batchCommandEdits[track.id] = value
-                        if WCMcFolder.customCommandNameError(
-                            value) == nil {
+                        if session.song?.id == track.id {
+                            session.setCommandName(value)
+                        } else if value.trimmingCharacters(
+                            in: .whitespacesAndNewlines)
+                            .isEmpty {
+                            // 已清空持久化，不回填默认
+                            TrackCommandStore.set(
+                                "", for: track.id)
+                        } else if WCMcFolder
+                            .customCommandNameError(
+                                value) == nil {
                             TrackCommandStore.set(
                                 value, for: track.id)
                         }
                     }),
-                hint: batchIsCustomCommand(track)
+                hint: batchDuplicateError(track)
+                    ?? (batchIsCustomCommand(track)
                     ? (WCMcFolder.customCommandNameError(
                         batchCommand(track))
                        ?? "将原样生成 /function "
                            + batchCommand(track))
-                    : "已自动填好；不改带内容哈希防同名",
-                isError: batchIsCustomCommand(track)
+                    : batchCommandCleared(track)
+                    ? "已清空：生成时用默认函数名"
+                        + "（带哈希），不回填输入框"
+                    : "已自动填好；不改带内容哈希防同名"),
+                isError: batchDuplicateError(track) != nil
+                    || (batchIsCustomCommand(track)
                     && WCMcFolder.customCommandNameError(
-                        batchCommand(track)) != nil,
+                        batchCommand(track)) != nil),
                 focus: .commandName)
             if let warning = split.warning {
                 Text(warning)
@@ -4194,7 +4171,7 @@ struct UI2WorkshopView: View {
             return
         }
         if let batchWarning,
-           batchWarning.contains("重复")
+           batchWarning.contains("重名")
             || (batchWarning.contains("指令名")
                 && !batchWarning.contains("文件")) {
             session.setStatus(batchWarning, .error)
@@ -4286,6 +4263,16 @@ struct UI2WorkshopView: View {
                                                 + e.localizedDescription,
                                             .error)
                                     case .success(let p):
+                                        lastSaveExistingFunctions =
+                                            p.existingFunctionNames
+                                        if let batchWarning,
+                                           batchWarning
+                                               .contains("重名") {
+                                            session.setStatus(
+                                                batchWarning,
+                                                .error)
+                                            return
+                                        }
                                         pendingCardIncomingEncryption =
                                             p.saveEncryption
                                         _ = session
@@ -4470,6 +4457,9 @@ struct UI2WorkshopView: View {
             return session.isExporting || batchPreparing
         }
         return session.isExporting || session.song == nil || isParsing
+            || (kind.isFunctionKind
+                && (session.commandNameError != nil
+                    || commandDuplicateError != nil))
             || session.estimate == nil
             || (!kind.isFunctionKind
                 && session.estimate?.isOverLimit == true)
@@ -4604,7 +4594,8 @@ struct UI2WorkshopView: View {
             return
         }
         if kind.isFunctionKind,
-           let error = session.commandNameError {
+           let error = session.commandNameError
+               ?? commandDuplicateError {
             session.setStatus(error, .error); return
         }
         if session.applyMixer, sameTrackAsPlaying,
@@ -4642,7 +4633,8 @@ struct UI2WorkshopView: View {
             kind: kind,
             destination: exportDestination(
                 fileName: kind == .functionPack
-                    && session.commandNameEdited
+                    && session
+                        .effectiveCustomCommandName != nil
                     ? session.commandName + ".mcpack"
                     : kind.fileName(
                         base: base, syntax: syntax)))
@@ -4801,6 +4793,15 @@ struct UI2WorkshopView: View {
                                     + error.localizedDescription,
                                 .error)
                         case .success(let probe):
+                            lastSaveExistingFunctions =
+                                probe.existingFunctionNames
+                            if kind.isFunctionKind,
+                               let error =
+                                   commandDuplicateError {
+                                session.setStatus(
+                                    error, .error)
+                                return
+                            }
                             pendingCardIncomingEncryption =
                                 probe.saveEncryption
                             let effective = session

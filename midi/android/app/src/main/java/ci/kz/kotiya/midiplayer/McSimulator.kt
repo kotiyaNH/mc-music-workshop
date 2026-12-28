@@ -632,9 +632,9 @@ private fun SimPill(
         return
     }
     val style = if (primary) {
-        MochiButtonStyle.Filled
+        MochiButtonStyle.ProminentGlass
     } else {
-        MochiButtonStyle.Tonal
+        MochiButtonStyle.Glass
     }
     MochiButton(
         onClick = onClick,
@@ -646,16 +646,12 @@ private fun SimPill(
         style = style,
         colors = MochiButtonDefaults.colors(style).copy(
             container = when {
-                primary -> Win.Accent
-                selected -> Win.SelectedBg
-                else -> Ui2.CardFillSoft
+                primary -> Win.Accent.copy(alpha = 0.88f)
+                selected -> Win.Accent.copy(alpha = 0.32f)
+                else -> Win.GlassFill
             },
-            content = when { primary -> Win.OnAccent; selected -> Win.SelectedFg; else -> Win.TextMain },
-            outline = if (primary || selected) {
-                Color.Transparent
-            } else {
-                Win.ButtonBorder
-            },
+            content = when { primary -> Win.OnAccent; else -> Win.TextMain },
+            outline = Win.GlassHighlight,
         ),
         contentPadding = PaddingValues(
             horizontal = 12.dp, vertical = 0.dp,
@@ -664,7 +660,7 @@ private fun SimPill(
     ) {
         Text(
             label,
-            color = when { primary -> Win.OnAccent; selected -> Win.SelectedFg; else -> Win.TextMain },
+            color = when { primary -> Win.OnAccent; else -> Win.TextMain },
             fontSize = 12.sp,
             fontWeight = if (primary || selected) {
                 FontWeight.Bold

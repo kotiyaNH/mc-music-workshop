@@ -71,7 +71,6 @@ struct SubtlePressButtonStyle: ButtonStyle {
             && !reduceMotion
         return configuration.label
             .scaleEffect(pressed ? 0.98 : 1)
-            .opacity(pressed ? 0.88 : 1)
             .animation(UI2Motion.resolve(
                 reduceMotion: reduceMotion,
                 UI2Motion.pressCurve),
@@ -128,18 +127,48 @@ extension View {
             // 高光描边，Dock 另有色雾垫底。
     }
 
-    /// 选中态液态高光滑块（半透明折射感，非死白实心）
+    /// 按钮液态玻璃单源（27.8.42）：tint 玻璃
+    /// + interactive 按压折射 + 高光描边。
+    /// 所有按钮面（Dock 段/封面钮/WhiteCircle/
+    /// Capsule/Chip/MS/分段选中）统一走此口，
+    /// 禁 GlassEffectContainer 罩按钮（吃触摸
+    /// 定罪类），内容卡不玻璃不走此口。
+    /// tint 为 nil = 无色 regular 玻璃；有 tint
+    /// 先垫 tint 72% 保字对比、玻璃再 tint
+    /// 同色折射，不再纯黑/纯白实底冒充。
+    func liquidGlassButton<S: Shape>(
+        in shape: S, tint: Color? = nil
+    ) -> some View {
+        self
+            .background {
+                if let tint {
+                    shape.fill(tint.opacity(0.72))
+                }
+            }
+            .glassEffect(
+                tint.map {
+                    Glass.regular.tint($0).interactive()
+                } ?? Glass.regular.interactive(),
+                in: shape)
+            .overlay(shape.stroke(
+                LinearGradient(
+                    colors: [DesignTokens.glassHighlight,
+                             DesignTokens.glassHighlightLow,
+                             DesignTokens.glassStroke],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing),
+                lineWidth: 0.5)
+                .allowsHitTesting(false))
+    }
+
+    /// 选中态滑块：tint 玻璃代纯黑实底
+    /// （barSelectedFill 只作 tint 色源，
+    /// 滑块本体半透折射、字仍 barSelectedInk）。
     func liquidSelectionSlider() -> some View {
         self.background {
-            Capsule()
-                .fill(DesignTokens.barSelectedFill)
-                .overlay(Capsule().stroke(
-                    LinearGradient(
-                        colors: [DesignTokens.glassHighlight,
-                                 DesignTokens.glassHighlightLow],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing),
-                    lineWidth: 0.5))
+            Color.clear.liquidGlassButton(
+                in: Capsule(),
+                tint: DesignTokens.barSelectedFill)
         }
     }
 }
@@ -639,7 +668,8 @@ struct WhiteCircleButton: View {
             // 命中下限 44：调用方传小 size 也不缩水
             .frame(width: max(size, 44),
                    height: max(size, 44))
-            .background(Circle().fill(DesignTokens.primaryFill))
+            .liquidGlassButton(in: Circle(),
+                               tint: DesignTokens.primaryFill)
             .contentShape(Circle())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -659,7 +689,8 @@ struct WhiteCapsuleButton: View {
                 .frame(maxWidth: .infinity,
                        minHeight: DesignTokens
                            .capsulePrimaryHeight)
-                .background(Capsule().fill(DesignTokens.primaryFill))
+                .liquidGlassButton(in: Capsule(),
+                                   tint: DesignTokens.primaryFill)
                 .contentShape(Capsule())
         }
         .buttonStyle(PressScaleButtonStyle())
@@ -753,6 +784,10 @@ struct GlassSegmented<T: Hashable>: View {
                                     .liquidSelectionSlider()
                                     .matchedGeometryEffect(
                                         id: "glassSegment", in: ns)
+                            } else {
+                                Color.clear
+                                    .liquidGlassButton(
+                                        in: Capsule())
                             }
                         }
                         .contentShape(Capsule())
@@ -835,15 +870,10 @@ struct NativeCircleLabel: View {
                 ? DesignTokens.primaryInk
                 : DesignTokens.ink)
             .frame(width: diameter, height: diameter)
-            .background {
-                if filled {
-                    Circle()
-                        .fill(DesignTokens.primaryFill)
-                }
-            }
-            .glassEffect(filled ? .regular
-                         : .regular,
-                         in: Circle())
+            .liquidGlassButton(
+                in: Circle(),
+                tint: filled
+                    ? DesignTokens.primaryFill : nil)
             .contentShape(Circle())
             // 工具栏命中恒≥44：横屏视觉径40时
             // 扩命中不扩视觉（27.8.38）
@@ -1087,16 +1117,17 @@ struct GlassSegmentedBar<T: Hashable>: View {
                    ? .infinity : nil)
             .background {
                 if selected {
-                    // 选中一套（27.8.30）：与
-                    // GlassSegmented 同走
-                    // liquidSelectionSlider 渐变
-                    // （底端=barSelectedFill），
-                    // 不再一处渐变一处纯实心。
+                    // 选中 tint 玻璃滑块单源
                     Color.clear
                         .liquidSelectionSlider()
                         .matchedGeometryEffect(
                             id: "glassSegmentSlider",
                             in: ns)
+                } else {
+                    // Dock/顶栏每段本体 interactive
+                    // 玻璃（非容器罩整排）
+                    Color.clear
+                        .liquidGlassButton(in: Capsule())
                 }
             }
             .contentShape(Capsule())
@@ -1123,12 +1154,13 @@ struct GlassCircleLabel: View {
     var filled: Bool = false
     var body: some View {
         ZStack {
-            if filled {
-                Circle().fill(DesignTokens.barSelectedFill)
-                    .allowsHitTesting(false)
-            } else {
-                GlassPlatter(shape: Circle())
-            }
+            Color.clear
+                .liquidGlassButton(
+                    in: Circle(),
+                    tint: filled
+                        ? DesignTokens.barSelectedFill
+                        : DesignTokens.barGlassTint)
+                .allowsHitTesting(false)
             Image(systemName: systemImage)
                 .font(.system(size: iconSize,
                               weight: .semibold))

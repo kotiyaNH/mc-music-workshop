@@ -187,8 +187,7 @@ struct UI2OnboardingScreen: View {
                                 DesignTokens.primaryInk)
                             .frame(maxWidth: .infinity,
                                    minHeight: tablet ? 60 : 56)
-                            .background(DesignTokens.primaryFill,
-                                        in: Capsule())
+                            .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(PressScaleButtonStyle())

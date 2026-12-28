@@ -591,6 +591,15 @@ struct UI2FeaturesView: View {
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
         }
+        .overlay(alignment: .bottom) {
+            GradientBlurScrim(
+                edge: .bottom,
+                height: isCompactHeight ? 80 : 112,
+                strength: 0.8)
+                .ignoresSafeArea(.container,
+                                 edges: .bottom)
+                .allowsHitTesting(false)
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
             // 悬浮顶栏（首页口径）：左玻璃圆关闭钮
             // + 页签收进一颗可横滚玻璃胶囊，无整宽
@@ -693,9 +702,8 @@ struct UI2FeaturesView: View {
                                    ? 40 : 48)
                             .background {
                                 if tab == item {
-                                    Capsule()
-                                        .fill(Color.black
-                                            .opacity(0.72))
+                                    Color.clear
+                                        .liquidSelectionSlider()
                                 }
                             }
                             .contentShape(Capsule())
@@ -793,8 +801,7 @@ struct UI2FeaturesView: View {
                     .foregroundStyle(DesignTokens.primaryInk)
                     .padding(.horizontal, 18)
                     .frame(height: 44)
-                    .background(Capsule()
-                        .fill(DesignTokens.primaryFill))
+                    .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .buttonStyle(PressScaleButtonStyle())
                 }
                 if let status {
@@ -2992,8 +2999,7 @@ struct UI2LinkImportView: View {
                 .foregroundStyle(DesignTokens.primaryInk)
                 .padding(.horizontal, 18)
                 .frame(height: 44)
-                .background(Capsule()
-                    .fill(DesignTokens.primaryFill))
+                .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                 .buttonStyle(PressScaleButtonStyle())
                 .disabled(model.phase == .importing)
                 .opacity(model.phase == .importing ? 0.5 : 1)

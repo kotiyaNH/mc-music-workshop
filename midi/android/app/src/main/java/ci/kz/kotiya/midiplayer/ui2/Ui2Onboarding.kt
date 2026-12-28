@@ -28,8 +28,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -283,7 +281,7 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                             .semantics {
                                 contentDescription = "跳过开屏引导"
                             },
-                        style = MochiButtonStyle.Tonal,
+                        style = MochiButtonStyle.Glass,
                         colors = ui2SecondaryButtonColors(),
                         minHeight = 48.dp,
                     ) {
@@ -373,7 +371,7 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                         if (page < last) page++ else onFinish()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    style = MochiButtonStyle.Filled,
+                    style = MochiButtonStyle.ProminentGlass,
                     colors = ui2PrimaryButtonColors(),
                     minHeight = buttonH,
                 ) {
@@ -398,7 +396,7 @@ internal fun Ui2Onboarding(onFinish: () -> Unit) {
                         .widthIn(max = columnMax)
                         .fillMaxWidth()
                         .then(dragLayer)
-                        .verticalScroll(rememberScrollState())
+                        .scrollEdgeFadeVertical()
                         .padding(horizontal = padH, vertical = padV),
                 ) {
                     pageContent()
