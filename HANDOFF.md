@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.30 安卓CI首跑 tablet未解析转述核查+6ag门
+- 安卓构建 #123 失败，浏览器转述 Ui2AppShell.kt:147/154/161/170/180 Unresolved 'tablet' 5处；核查仓内无 Ui2AppShell 文件、无裸 tablet 标识符、路径包名与仓结构（midi/android + ci.kz.kotiya）对不上，转述失真，真错误未留存（失败记录已删）。
+- 同类全扫实证：tabletMode 定义 Dock.kt ShellDock 参数、引用 Dock 内 2 处 + ShellRoot 传参齐全；任务栏 taskbarMembers/lastMinimized/reportTaskbarIcon/genieTargetDp 定义引用齐全；Mochi 0.7.0 AAR 实查 PaletteStyle、ColorSchemeMode.System/Light/Dark、MochiChipColors、MochiSwitch/Segmented/Checkbox defaults colors 参数、MochiButton/Chip/Switch colors 参数全存在且参数名一致；0.8.1 已删 MochiProgressBar/MochiRoundedRectangle/MochiCapsule/mochiGlassMaterials 等旧 API，不可升版，双模块继续同钉 0.7.0。
+- preflight 新增 6ag 平板任务栏解析门（tabletMode 定义/传参/引用、裸 tablet 禁现、Mochi 双模块同钉 0.7.0），quick 全过后推送重触发双端 CI 以真日志为准。held-back workflow+release.yml 未碰。
+
 ## 2026-12-28 · v27.8.30 真机反馈批（本地提交未推送）
 - kotiya 安卓真机反馈：拖动不灵敏、对比度很乱、窗口最小化后没提示/没入口恢复、关闭全屏/最小化后 Dock/任务栏要有图标可恢复、P0 点工坊闪退。四路并行审计根因：闪退=进工坊解析+估算+预览三份全量拷贝 OOM（只 catch Exception）+播放中整屏重组+expanded 恢复模拟器首帧+batch 逐 tick 估算+prefs 裸读；拖动=Compose 默认 18dp touchSlop 全 App 无覆写+MochiSlider 相对拖动弹簧滞后+每帧写全局状态；对比度=Mochi Monet 壁纸取色泄漏（控件颜色随壁纸）+选中 10 套+容器差太小；最小化=平板撤 Dock 后「全部」钮/开始菜单无状态标识、动画飞向不存在的底部中央 Dock、关非固定窗图标消失。
 - 修复双端：工坊音符门 30 万/parseCached/方式选定前不启动重活/catch Throwable 降级/expanded 不恢复/splitEstimate 算术化/prefs safe getter/rememberSaveable 显式 key/preset 白名单；安卓 touchSlop 8dp/自研绝对定位 Ui2Slider 替换进度与推子/落盘节流/3D 补位移提速/缩放手柄 32-36dp/引导跟随/歌词跟随避让；iOS 拖动方向门减小。对比度断 Monet（System/Light/Dark+keyColor B44A24+Neutral）+桥接显式 colors+选中强黑弱两档+次级统一+Dock tint 0.60+边框抬高；iOS tertiary 倒挂修正+卡面描边抬档+选中统一。任务栏：安卓平板左下真任务栏成员制持久化（关窗/最小化不丢图标）+2dp 线条状态标识+最小化提示可点还原+Genie 吸入图标+开始菜单已最小化分区+返回先退全屏；iOS 平板四 tab 任务栏+Menu 分区计数+最小化动画焦点转移+关窗清 maximized/minimized。

@@ -1219,6 +1219,20 @@ grep -q "LEGACY_DUAL_PARSE_NOTE_LIMIT" midi/android/app/src/main/java/ci/kz/koti
 grep -q "catch (e: Throwable)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊Throwable降级丢失"
 echo "真机反馈批回归门通过"
 
+say "6ag. 平板任务栏 tabletMode 解析门 (27.8.30 CI首跑)"
+# CI转述 Ui2AppShell.kt/tablet未解析5处与仓内对不上(无此文件/无裸tablet):
+# 同类全扫实证 tabletMode 定义(Dock参数)+引用(ShellRoot传参/Dock内用)齐全,
+# Mochi 0.7.0 AAR实查 PaletteStyle/System/Light/Dark/chip/switch/segmented/
+# checkbox colors参数全存在。门锁:定义与传参不许丢,裸tablet标识符不许出现,
+# Mochi双模块版本必须同钉0.7.0(0.8.1删了ProgressBar/RoundedRectangle等旧API)。
+grep -q "tabletMode: Boolean = false" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "ShellDock tabletMode参数丢失"
+grep -q "tabletMode = true" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "ShellRoot tabletMode传参丢失"
+[ "$(grep -c "tabletMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt)" -ge 3 ] || bad "Dock tabletMode引用丢失"
+! grep -rnw "tablet" midi/android/app/src/main/java --include='*.kt' | grep -q . || bad "裸tablet标识符出现(未解析源头)"
+grep -q 'mochi-compose:0.7.0' midi/android/app/build.gradle.kts || bad "mochi-compose版本漂移(须与icons同钉0.7.0)"
+grep -q 'mochi-icons:0.7.0' midi/android/app/build.gradle.kts || bad "mochi-icons版本漂移(须与compose同钉0.7.0)"
+echo "平板任务栏解析门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
