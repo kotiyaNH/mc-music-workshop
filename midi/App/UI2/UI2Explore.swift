@@ -368,16 +368,16 @@ struct UI2ExploreView: View {
             // 卡片色透进状态栏且在安全区边切出黑线
             // （真机实证）；延到屏顶渐变同相位。
             GradientBlurScrim(edge: .top,
-                              height: isLandscape ? 96 : 160,
-                              strength: 0.85)
+                              height: isLandscape ? 80 : 112,
+                              strength: 0.7)
                 .ignoresSafeArea(.container, edges: .top)
                 .allowsHitTesting(false)
             // 转盘/刻度带下加高色雾（#2，Shell 160 不够）
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 GradientBlurScrim(edge: .bottom,
-                                      height: isLandscape ? 96 : 160,
-                                  strength: 0.8)
+                                      height: isLandscape ? 80 : 112,
+                                  strength: 0.65)
                     .ignoresSafeArea(.container,
                                      edges: .bottom)
             }
@@ -399,11 +399,8 @@ struct UI2ExploreView: View {
         // 顶栏 overlay 贴顶（同工坊页），不走
         // safeAreaBar、不挂入场 offset：栏首帧即在
         // 终位，层序 zIndex 写死压内容与色雾之上。
-        .overlay(alignment: .top) {
-            GradientBlurScrim(edge: .top, height: 148,
-                              strength: 0.92)
-                .ignoresSafeArea(.container, edges: .top)
-        }
+        // 27.8.37 删第二层顶雾：与上方 ZStack 顶雾
+        // + 根层顶雾三层叠加把封面洗白，只留一层。
         .overlay(alignment: .top) {
             topBar
                 .padding(.horizontal, DesignTokens.margin)
@@ -1011,9 +1008,9 @@ extension UI2ExploreView {
         LinearGradient(
             stops: [
                 .init(color: DesignTokens.canvas
-                    .opacity(0.55), location: 0),
+                    .opacity(0.28), location: 0),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.18), location: 0.12),
+                    .opacity(0.08), location: 0.12),
                 .init(color: .clear, location: 0.26),
             ],
             startPoint: .top, endPoint: .bottom)

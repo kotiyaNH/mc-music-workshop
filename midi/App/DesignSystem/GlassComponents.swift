@@ -141,6 +141,7 @@ struct GradientBlurMelt: View {
         let meltTarget = meltScheme == .light
             ? DesignTokens.canvas : DesignTokens.themed(melt)
         let glowAlpha = meltScheme == .light ? 0.10 : 0.32
+        let meltFactor = meltScheme == .light ? 0.5 : 1.0
         return ZStack {
             RadialGradient(
                 colors: [
@@ -155,17 +156,22 @@ struct GradientBlurMelt: View {
             // 不再叠 blur(42)——每卡/每页一份大半径
             // 离屏模糊是滚动卡顿发热主因之一。
             // 多停靠点渐变：透明→半融→全融，无硬线
+            // 浅色融底只半强：全强奶油白盖封面下半
+            // 发白（27.8.37 真机），黑罩保白字对比
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: start),
                     .init(color: meltTarget
-                        .opacity(0.28 * strength),
+                        .opacity(0.28 * strength
+                                 * meltFactor),
                           location: start + 0.22),
                     .init(color: meltTarget
-                        .opacity(0.68 * strength),
+                        .opacity(0.68 * strength
+                                 * meltFactor),
                           location: start + 0.42),
                     .init(color: meltTarget
-                        .opacity(0.96 * strength),
+                        .opacity(0.96 * strength
+                                 * meltFactor),
                           location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom)
@@ -240,11 +246,11 @@ struct ScrollEdgeGradientBlur: ViewModifier {
         return LinearGradient(
             stops: [
                 .init(color: DesignTokens.canvas
-                    .opacity(0.42), location: 0),
+                    .opacity(0.28), location: 0),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.18), location: 0.5),
+                    .opacity(0.12), location: 0.5),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.05), location: 0.82),
+                    .opacity(0.03), location: 0.82),
                 .init(color: .clear, location: 1),
             ],
             startPoint: start, endPoint: end)
@@ -291,14 +297,16 @@ struct GradientBlurScrim: View {
         // 画布色多停靠点渐变把内容化开，浓度补足。
         LinearGradient(
             stops: [
-                // 27.8.17 防压字：栏体区(0~0.45)近实，
-                // 滚动标题从浮栏下过不再叠读
+                // 27.8.37 封面发白根治：旧 0.96/0.88
+                // 近实画布色多层叠加，浅色成白雾盖
+                // 封面。只边缘淡出，栏体玻璃自带模糊
+                // 防叠读，不再靠近实色雾压内容。
                 .init(color: DesignTokens.canvas
-                    .opacity(0.96 * strength), location: 0),
+                    .opacity(0.62 * strength), location: 0),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.88 * strength), location: 0.45),
+                    .opacity(0.38 * strength), location: 0.35),
                 .init(color: DesignTokens.canvas
-                    .opacity(0.35 * strength), location: 0.75),
+                    .opacity(0.12 * strength), location: 0.65),
                 .init(color: .clear, location: 1),
             ],
             startPoint: start, endPoint: end)
@@ -438,7 +446,7 @@ struct UI2CardScrollTransition: ViewModifier {
             .animated, axis: .vertical) { view, phase in
             view
                 .opacity(motion
-                         ? 1 - abs(phase.value) * 0.45 : 1)
+                         ? 1 - abs(phase.value) * 0.18 : 1)
                 .scaleEffect(motion
                              ? 1 - abs(phase.value) * 0.05 : 1)
                 .offset(y: motion

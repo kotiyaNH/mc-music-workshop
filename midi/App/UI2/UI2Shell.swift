@@ -400,8 +400,8 @@ struct UI2Dock: View {
         // 不拦触摸，画布色随套装变。
         .background(alignment: .bottom) {
             GradientBlurScrim(edge: .bottom,
-                              height: 140,
-                              strength: 0.9)
+                              height: 104,
+                              strength: 0.65)
                 .frame(width: UIScreen.main.bounds.width)
                 .offset(y: DesignTokens
                     .windowBottomSafeInset)
@@ -700,18 +700,8 @@ struct UI2RootView: View {
                                 })
                         }
                 }
-                // 顶/底渐变模糊（双端同口径）：画布色
-                // 色雾随套装变，不拦触摸；底雾在 Dock
-                // 之下化开滑入内容，顶雾压内容上沿，
-                // 栏体本身不被洗白。
-                VStack(spacing: 0) {
-                    GradientBlurScrim(edge: .top,
-                                      height: 96,
-                                      strength: 0.85)
-                    Spacer(minLength: 0)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                // 27.8.37 根层顶雾删除：各页自带一层，
+                // 根层再叠一层三层洗白封面。
             }
             .onAppear {
                 if tabletForm == nil {

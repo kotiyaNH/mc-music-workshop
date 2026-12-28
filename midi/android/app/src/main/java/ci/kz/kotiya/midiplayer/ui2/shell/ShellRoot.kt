@@ -475,7 +475,7 @@ fun ShellRoot(
 
         }
 
-        // 顶底渐变模糊：画布色多停靠点渐变罩在窗口/
+        // 顶底渐变模糊（27.8.37 降浓度防封面发白）：画布色渐变罩在窗口/
         // 内容之上、底栏与开始菜单之下，内容滑到顶/
         // 底边缘化成色雾不锐利透出。无 pointerInput
         // 不拦触摸；颜色随套装画布（Win.DisplayBg）。
@@ -483,12 +483,12 @@ fun ShellRoot(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(96.dp)
+                .height(72.dp)
                 .zIndex(999_999f)
                 .background(
                     Brush.verticalGradient(
-                        0f to Win.DisplayBg.copy(alpha = 0.92f),
-                        0.45f to Win.DisplayBg.copy(alpha = 0.55f),
+                        0f to Win.DisplayBg.copy(alpha = 0.58f),
+                        0.35f to Win.DisplayBg.copy(alpha = 0.30f),
                         1f to Color.Transparent,
                     ),
                 ),
@@ -497,13 +497,13 @@ fun ShellRoot(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(104.dp)
                 .zIndex(999_999f)
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.55f to Win.DisplayBg.copy(alpha = 0.55f),
-                        1f to Win.DisplayBg.copy(alpha = 0.94f),
+                        0.65f to Win.DisplayBg.copy(alpha = 0.28f),
+                        1f to Win.DisplayBg.copy(alpha = 0.62f),
                     ),
                 ),
         )

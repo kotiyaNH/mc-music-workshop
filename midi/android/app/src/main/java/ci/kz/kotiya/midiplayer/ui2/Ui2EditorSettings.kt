@@ -1573,13 +1573,13 @@ private fun Ui2SetSuiteCard(
                 for (color in swatches) {
                     // 色块轮廓靠内衬色阶（不新增 .border）
                     Box(
-                        Modifier.size(28.dp)
+                        Modifier.size(24.dp)
                             .clip(MochiRoundedRectangle(8.dp))
                             .background(Win.Border),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
-                            Modifier.size(26.dp)
+                            Modifier.size(22.dp)
                                 .clip(
                                     MochiRoundedRectangle(7.dp),
                                 )
@@ -1659,13 +1659,13 @@ private fun Ui2SetCustomColor() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(28.dp)
+            Modifier.size(24.dp)
                 .clip(MochiRoundedRectangle(8.dp))
                 .background(Win.Border),
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.size(26.dp)
+                Modifier.size(22.dp)
                     .clip(MochiRoundedRectangle(7.dp))
                     .background(
                         hexColor(Ui2AccentStore.customHex),

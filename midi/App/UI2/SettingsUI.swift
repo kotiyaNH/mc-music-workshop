@@ -300,9 +300,13 @@ struct UI2SettingsSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        FloatingTopCircleLabel(
+                        // 完成钮视觉 44 与标题 17 同档，
+                        // 不再 56 白圆压屏（27.8.37）；
+                        // 命中仍 44 达标
+                        NativeCircleLabel(
                             systemImage: "checkmark",
-                            landscape: isLandscape,
+                            diameter: isLandscape ? 40 : 44,
+                            iconSize: 17,
                             filled: true)
                     }
                     .buttonStyle(PressScaleButtonStyle())
@@ -696,12 +700,50 @@ struct UI2SettingsSheet: View {
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
     }
 
+    /// 等宽分段（主题模式三档）：同宽同高同胶囊轨，
+    /// 不再 chip 按字宽不等宽 + 横滚雾黑带
+    /// （27.8.37 按钮不协调根源）。
+    private func segmentedRow<T: Hashable>(
+        options: [(T, String)], selection: Binding<T>
+    ) -> some View {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.0) { option in
+                Button {
+                    selection.wrappedValue = option.0
+                } label: {
+                    Text(option.1)
+                        .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
+                        .foregroundStyle(
+                            selection.wrappedValue == option.0
+                                ? DesignTokens.primaryInk
+                                : DesignTokens.ink)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity,
+                               minHeight: 36)
+                        .background(
+                            selection.wrappedValue == option.0
+                                ? DesignTokens.primaryFill
+                                : Color.clear,
+                            in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressScaleButtonStyle())
+                .accessibilityAddTraits(
+                    selection.wrappedValue == option.0
+                        ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(DesignTokens.cardStrong,
+                    in: Capsule())
+    }
+
     // MARK: 外观
 
     private var appearanceGroup: some View {
         group("外观", icon: "paintpalette",
               color: DesignTokens.themed(hex: 0xC026D3)) {
-            chipRow(options: ThemeMode.allCases.map {
+            segmentedRow(options: ThemeMode.allCases.map {
                 ($0.rawValue, $0.label)
             }, selection: $themeModeRaw)
             // 主题风格双卡（预览色块可视化选择）
@@ -793,15 +835,15 @@ struct UI2SettingsSheet: View {
                 HStack(spacing: 8) {
                     ForEach(Array(swatches.enumerated()),
                             id: \.offset) { _, color in
-                        // 圆角方色块 16（禁圆点装饰）：
-                        // SE 双卡内宽放得下 4 块+对勾
+                        // 色块与套装卡同档 24（27.8.37
+                        // 统一，旧 16/28 两套不协调）
                         RoundedRectangle(
-                            cornerRadius: 5,
+                            cornerRadius: 7,
                             style: .continuous)
                             .fill(color)
-                            .frame(width: 16, height: 16)
+                            .frame(width: 24, height: 24)
                             .overlay(RoundedRectangle(
-                                cornerRadius: 5,
+                                cornerRadius: 7,
                                 style: .continuous)
                                 .stroke(
                                     DesignTokens.glassStroke,
@@ -812,10 +854,14 @@ struct UI2SettingsSheet: View {
                     if selected {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(DesignTokens.primaryInk)
+                            .foregroundStyle(
+                                DesignTokens.onAccent)
                             .frame(width: 24, height: 24)
-                            .background(DesignTokens.primaryFill,
-                                        in: Circle())
+                            .background(
+                                DesignTokens.accent,
+                                in: RoundedRectangle(
+                                    cornerRadius: 7,
+                                    style: .continuous))
                     }
                 }
                 Text(style.label)
@@ -860,12 +906,12 @@ struct UI2SettingsSheet: View {
                                    canvasTint].enumerated()),
                             id: \.offset) { _, color in
                         RoundedRectangle(
-                            cornerRadius: 8,
+                            cornerRadius: 7,
                             style: .continuous)
                             .fill(color)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 24, height: 24)
                             .overlay(RoundedRectangle(
-                                cornerRadius: 8,
+                                cornerRadius: 7,
                                 style: .continuous)
                                 .stroke(
                                     DesignTokens.glassStroke,
@@ -923,12 +969,12 @@ struct UI2SettingsSheet: View {
     private var customColorRow: some View {
         let selected = themeStore.isCustom
         return HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8,
+            RoundedRectangle(cornerRadius: 7,
                              style: .continuous)
                 .fill(Color(hex: themeStore.customHex))
-                .frame(width: 28, height: 28)
+                .frame(width: 24, height: 24)
                 .overlay(RoundedRectangle(
-                    cornerRadius: 8, style: .continuous)
+                    cornerRadius: 7, style: .continuous)
                     .stroke(DesignTokens.glassStroke,
                             lineWidth:
                                 DesignTokens.glassStrokeWidth))
@@ -946,16 +992,9 @@ struct UI2SettingsSheet: View {
                         DesignTokens.inkSecondary)
             }
             Spacer(minLength: 0)
-            if !selected {
-                Button("使用") {
-                    themeStore.accentID =
-                        UI2ThemeStore.customID
-                }
-                .scaledFont(size: 13, weight: .medium,
-                            relativeTo: .subheadline)
-                .foregroundStyle(DesignTokens.accent)
-                .frame(minWidth: 44, minHeight: 44)
-            }
+            // 27.8.37 删「使用」文字钮：与色轮双入口
+            // 不协调，选色即使用；已选过自定义时
+            // 点色块区恢复（见下方 onTapGesture）
             ColorPicker(
                 "自定义颜色",
                 selection: Binding(
@@ -992,6 +1031,16 @@ struct UI2SettingsSheet: View {
             style: .continuous)
             .stroke(DesignTokens.accent, lineWidth: 2)
             .opacity(selected ? 1 : 0))
+        .contentShape(RoundedRectangle(
+            cornerRadius: DesignTokens.smallCardRadius,
+            style: .continuous))
+        .onTapGesture {
+            if !selected {
+                themeStore.accentID =
+                    UI2ThemeStore.customID
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: 播放

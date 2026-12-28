@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.36}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-134}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-100}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.37}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-135}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-101}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1391,7 +1391,7 @@ grep -q "0xFF5F57" midi/App/UI2/UI2Shell.swift || bad "iOS红绿灯红圆丢失"
 grep -q "var cardColor" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹色丢失"
 grep -q "0xB3261E" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹红丢失"
 grep -q "min(size - 16, 40)" midi/App/UI2/UI2Shell.swift || bad "iOS底栏封面圆未缩小"
-grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "iOS顶渐变模糊丢失"
+grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Explore.swift || bad "iOS顶渐变模糊丢失"
 grep -q "GradientBlurScrim(edge: .bottom" midi/App/UI2/UI2Shell.swift || bad "iOS底渐变模糊丢失"
 # 设置层级：分组17/行15 双端，旧14行标题与非4倍数间距清零
 grep -q "scaledFont(size: 17, weight: .bold, relativeTo: .headline)" midi/App/UI2/SettingsUI.swift || bad "iOS设置分组标题非17"
@@ -1407,6 +1407,24 @@ awk '/enum UI2PipelineMethod/,/var steps/' midi/App/UI2/WorkshopUI.swift | grep 
 ! awk '/enum UI2WorkshopStep/,/enum UI2PipelineMethod/' midi/App/UI2/WorkshopUI.swift | grep -q "var cardColor" || bad "iOS cardColor误入UI2WorkshopStep"
 ! grep -rq "doubleTapSlop" midi/android/app/src/main/java --include='*.kt' || bad "安卓Compose无doubleTapSlop编译挂"
 echo "27.8.36 编译修复门通过"
+
+say "6aq. 封面发白/设置按钮协调门 (27.8.37)"
+# 封面发白根因:顶雾三层叠加(根+页+overlay)+近实画布色
+# 0.96/0.88+卡片滚动半透明0.45+浅色融底全强白
+! grep -q "opacity(0.96 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾近实浓度回归封面发白"
+grep -q "opacity(0.62 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾降浓度丢失"
+! grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "根层顶雾回归三层叠加洗白封面"
+[ "$(grep -c 'GradientBlurScrim(edge: .top' midi/App/UI2/UI2Explore.swift)" = "1" ] || bad "曲库顶雾非一层叠加洗白"
+grep -q "abs(phase.value) \* 0.18" midi/App/DesignSystem/GlassComponents.swift || bad "卡片滚动半透明未降封面发白"
+grep -q "meltFactor" midi/App/DesignSystem/GlassComponents.swift || bad "浅色融底半强丢失"
+! grep -q "alpha = 0.92f\|alpha = 0.94f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓顶底雾近实回归封面发白"
+# 设置按钮协调:完成钮44/等宽分段/色块24统一/删使用双入口
+grep -q "diameter: isLandscape ? 40 : 44" midi/App/UI2/SettingsUI.swift || bad "设置完成钮未缩44"
+grep -q "segmentedRow(options: ThemeMode" midi/App/UI2/SettingsUI.swift || bad "主题模式未等宽分段"
+! grep -q 'Button("使用")' midi/App/UI2/SettingsUI.swift || bad "自定义颜色使用双入口回归"
+! grep -q "frame(width: 28, height: 28)" midi/App/UI2/SettingsUI.swift || bad "iOS设置色块28未统一24"
+! grep -q "size(28.dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "安卓设置色块28未统一24"
+echo "27.8.37 封面/按钮门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
