@@ -1853,12 +1853,18 @@ extension UI2ExploreView {
         // 目标卡宽横屏 180/其余 210，卡宽封顶
         // 180/240 填满行宽；手机竖屏仍 2 列同宽，
         // iPhone 横屏仍 4×180，数值零变化。
-        let target: CGFloat = isLandscape ? 180 : 210
+        let target: CGFloat = isLandscape ? 165 : 210
         let count = min(6, max(2, Int(
             (available + spacing) / (target + spacing))))
-        let cardWidth = min(isLandscape ? 180 : 240,
-            (available - spacing * CGFloat(count - 1))
-                / CGFloat(count))
+        // 横屏不封顶卡宽：封顶 180 时 3 列只占
+        // 572/730，右侧整片黑（真机截图）；按
+        // 列数均分填满可用宽。竖屏封顶不变。
+        let cardWidth = isLandscape
+            ? (available - spacing * CGFloat(count - 1))
+                / CGFloat(count)
+            : min(240,
+                (available - spacing * CGFloat(count - 1))
+                    / CGFloat(count))
         let columns = Array(
             repeating: GridItem(.fixed(cardWidth),
                                 spacing: spacing),

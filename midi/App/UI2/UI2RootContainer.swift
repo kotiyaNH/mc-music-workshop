@@ -139,11 +139,11 @@ struct UI2RootContainer: View {
                        reduceMotion: reduceMotion,
                        .easeInOut(duration: 0.3)),
                    value: onboardingSeen)
-        // 旋转切横竖屏：布局尺寸经闸门平滑过渡
-        .animation(UI2Motion.resolve(
-                       reduceMotion: reduceMotion,
-                       .easeInOut(duration: 0.3)),
-                   value: isLandscape)
+        // 旋转不动画整树布局：根层 animation 挂
+        // isLandscape 会把窗口尺寸变化一起插值，
+        // 横屏首帧内容只占左半、底栏被推出屏外
+        // （真机截图）。尺寸即时到位，各页内部
+        // 紧凑切换自带局部动画。
         .sheet(isPresented: $showSettings) {
             UI2SettingsSheet(
                 onOpenWorkshop: { openTab(.workshop) },

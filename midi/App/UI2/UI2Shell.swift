@@ -418,7 +418,7 @@ struct UI2Dock: View {
             GradientBlurScrim(edge: .bottom,
                               height: 104,
                               strength: 0.65)
-                .frame(width: UIScreen.main.bounds.width)
+                .frame(maxWidth: .infinity)
                 .offset(y: DesignTokens
                     .windowBottomSafeInset)
                 .allowsHitTesting(false)
@@ -706,6 +706,8 @@ struct UI2RootView: View {
                     tabletWindows(size: geo.size)
                 } else {
                     page(for: tab)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
                         .environment(\.ui2PhoneForm, true)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             UI2Dock(
@@ -722,6 +724,8 @@ struct UI2RootView: View {
                 // 27.8.37 根层顶雾删除：各页自带一层，
                 // 根层再叠一层三层洗白封面。
             }
+            .frame(width: geo.size.width,
+                   height: geo.size.height)
             .onAppear {
                 if tabletForm == nil {
                     tabletForm = shortSide >= 600

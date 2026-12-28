@@ -1468,6 +1468,14 @@ grep -q "GlassSearchField(" midi/App/UI2/WorkshopUI.swift || bad "工坊搜索�
 grep -q "MochiSearchBar(" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓工坊搜索未统一MochiSearchBar"
 echo "27.8.39 封面同饱和/搜索统一门通过"
 
+say "6at. 横屏手机全宽门 (27.8.39)"
+# 根层禁挂isLandscape布局动画(横屏半屏/底栏出屏);根ZStack锁geo全宽;横屏网格不封顶填满;Dock雾禁UIScreen旧宽
+! grep -q "value: isLandscape" midi/App/UI2/UI2RootContainer.swift || bad "根层横屏布局动画回归"
+grep -q "frame(width: geo.size.width" midi/App/UI2/UI2Shell.swift || bad "根容器未锁全宽"
+! grep -q "UIScreen.main.bounds.width" midi/App/UI2/UI2Shell.swift || bad "Dock雾旧屏宽回归"
+grep -q "isLandscape ? 165 : 210" midi/App/UI2/UI2Explore.swift || bad "横屏网格目标宽丢失"
+echo "27.8.39 横屏全宽门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
