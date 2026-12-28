@@ -214,37 +214,37 @@ internal data class MonetSuite(
         val all: List<MonetSuite> = listOf(
             MonetSuite(
                 "duet", "陶土橙",
-                0xE08A6B, 0xB44A24, 0xC9A227, 0x8A5F0E,
+                0xE08A6B, 0x9E4020, 0xC9A227, 0x7D560C,
                 0x1A1613, 0xFAF9F5, 0xEFE6D8, 0xE7D9C4,
                 0x241D18, 0xD97757,
             ),
             MonetSuite(
                 "lily", "睡莲紫蓝",
-                0xA9A3E3, 0x5548A0, 0x5EC8B8, 0x147D6E,
+                0xA9A3E3, 0x5548A0, 0x5EC8B8, 0x10685B,
                 0x17171F, 0xF7F5FA, 0xE9E6F2, 0xDDD8EC,
                 0x22222E, 0x8B84D6,
             ),
             MonetSuite(
                 "rose", "雾粉",
-                0xE8A9C9, 0xA83E72, 0xF0B48C, 0xA85A32,
+                0xE8A9C9, 0xA83E72, 0xF0B48C, 0x8A4828,
                 0x1D1618, 0xFAF5F3, 0xF2E4E2, 0xEAD3D2,
                 0x2C2124, 0xD98AB0,
             ),
             MonetSuite(
                 "willow", "鼠尾草绿",
-                0xA8C686, 0x466E2D, 0xD8C98A, 0x77662A,
+                0xA8C686, 0x466E2D, 0xD8C98A, 0x6E5C26,
                 0x161A15, 0xF6F8F2, 0xE6ECDC, 0xD9E2C9,
                 0x21271F, 0x8FB573,
             ),
             MonetSuite(
                 "cobalt", "雾蓝灰",
-                0x9FB6CC, 0x3E5C76, 0xC4B5A5, 0x6E6053,
+                0x9FB6CC, 0x3E5C76, 0xC4B5A5, 0x685A4E,
                 0x15191D, 0xF4F6F8, 0xE2E8EE, 0xD2DCE5,
                 0x20262C, 0x7E9DB8,
             ),
             MonetSuite(
                 "wheat", "暖金",
-                0xE8C46A, 0x8A5F0E, 0xE08A6B, 0xB44A24,
+                0xE8C46A, 0x7D560C, 0xE08A6B, 0x9A3F1F,
                 0x1B1811, 0xFAF7EE, 0xF0E7D2, 0xE7D9BC,
                 0x2A2519, 0xD9AE4A,
             ),

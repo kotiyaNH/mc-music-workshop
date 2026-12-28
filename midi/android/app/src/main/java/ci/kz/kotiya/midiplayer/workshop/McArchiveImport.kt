@@ -815,7 +815,16 @@ object McArchiveImport {
         } else {
             McSaveEncryptionState.PLAIN
         }
-        if (before == targetState) {
+        // 魔数优先于小文件/活文件判定：before 只看活文件，
+        // 空文件无魔数=明文、孤儿状态相反时不能报已是目标
+        // 就收工，全部范围内文件逐个魔数对齐才免写。
+        val allAligned = transformableDbFiles(File(saveDir, "db"))
+            .all { file ->
+                val header = readHeader(file)
+                header != null &&
+                    SaveCrypto.hasMagic(header) == toEncrypted
+            }
+        if (before == targetState && allAligned) {
             return TransformResult(
                 skipped = true,
                 changedFiles = emptyList(),

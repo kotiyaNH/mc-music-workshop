@@ -500,13 +500,13 @@ object MusicExporter {
             val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
             val existing = groups[key]
             groups[key] = if (existing == null) {
-                ev to ev.volume * ev.volume
+                ev to ev.volume
             } else {
-                existing.first to existing.second + ev.volume * ev.volume
+                existing.first to existing.second + ev.volume
             }
         }
         return groups.values.mapNotNull { (ev, energy) ->
-            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
+            val vol = min(1.0, round(energy * 100.0) / 100.0)
             // 合并取整后音量归零的命令不导出并计数
             if (vol <= 0.0) {
                 if (droppedZeroVolume != null) {
@@ -797,11 +797,11 @@ object MusicExporter {
         )
         var live = 0
         fun isLive(e: Double): Boolean =
-            min(1.0, round(sqrt(e) * 100.0) / 100.0) > 0.0
+            min(1.0, round(e * 100.0) / 100.0) > 0.0
         for (ev in notes) {
             val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
             val before = energy[key] ?: 0.0
-            val after = before + ev.volume * ev.volume
+            val after = before + ev.volume
             energy[key] = after
             if (!isLive(before) && isLive(after)) {
                 live += 1
@@ -954,7 +954,7 @@ object MusicExporter {
                 if (group != null) {
                     val vol = min(
                         1.0,
-                        round(sqrt(group.second) * 100.0) / 100.0,
+                        round(group.second * 100.0) / 100.0,
                     )
                     if (vol > 0.0) finalizedLive += 1
                 }
@@ -964,16 +964,16 @@ object MusicExporter {
             val key = Triple(ev.gameTick, soundIdOf(ev), fmtPitch(ev))
             val existing = groups[key]
             if (existing == null) {
-                groups[key] = ev to ev.volume * ev.volume
+                groups[key] = ev to ev.volume
                 order.add(key)
             } else {
                 groups[key] =
-                    existing.first to existing.second + ev.volume * ev.volume
+                    existing.first to existing.second + ev.volume
             }
         }
         val commands = order.mapNotNull { key ->
             val (ev, energy) = groups[key] ?: return@mapNotNull null
-            val vol = min(1.0, round(sqrt(energy) * 100.0) / 100.0)
+            val vol = min(1.0, round(energy * 100.0) / 100.0)
             if (vol <= 0.0) null else commandOf(ev, vol, opt.syntax)
         }
         return listOf(head) + commands.take(limit)

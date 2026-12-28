@@ -272,7 +272,7 @@ enum WCEngine {
         var note: WCNote
     }
 
-    /// 同刻同音色同音高合并，音量按能量 sqrt(Σv²) 封顶 1。
+    /// 同刻同音色同音高合并，音量增益相加 Σv 封顶 1。
     /// forFunction=true 时生成函数包正文（@s 单份），
     /// 否则生成命令方块塔命令（按语法 execute 形式）。
     static func dedupCommands(_ notes: [WCNote],
@@ -316,9 +316,9 @@ enum WCEngine {
                           pitch: formatPitch(keyNote))
             if let existing = groups[key] {
                 groups[key] = (existing.0,
-                               existing.1 + ev.volume * ev.volume)
+                               existing.1 + ev.volume)
             } else {
-                groups[key] = (ev, ev.volume * ev.volume)
+                groups[key] = (ev, ev.volume)
                 order.append(key)
             }
         }
@@ -327,7 +327,7 @@ enum WCEngine {
         let commands = order.compactMap {
             key -> DedupedCommand? in
             guard let (ev, energy) = groups[key] else { return nil }
-            let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            let vol = min(1.0, (energy * 100.0).rounded() / 100.0)
             guard vol > 0 else {
                 droppedZeroVolume += 1
                 return nil
@@ -399,7 +399,7 @@ enum WCEngine {
         // 不用 Σv²>=0.005² 近似——浮点边缘会差 1 组，
         // 估算块数与真导出对不上（自测实测抓到）
         func isLive(_ e: Double) -> Bool {
-            min(1.0, (sqrt(e) * 100.0).rounded() / 100.0) > 0
+            min(1.0, (e * 100.0).rounded() / 100.0) > 0
         }
         for ev in notes {
             let sound = soundId(of: ev)
@@ -407,7 +407,7 @@ enum WCEngine {
                 let key = Key(tick: ev.gameTick, sound: sound,
                               pitch: formatPitch(ev))
                 let before = energy[key] ?? 0
-                let after = before + ev.volume * ev.volume
+                let after = before + ev.volume
                 energy[key] = after
                 if !isLive(before), isLive(after) {
                     live += 1
@@ -425,7 +425,7 @@ enum WCEngine {
                 tick: ev.gameTick, sound: sound,
                 pitch: formatPitch(folded))
             functionEnergy[functionKey, default: 0]
-                += ev.volume * ev.volume
+                += ev.volume
         }
         let functionTicks = functionEnergy
             .filter { isLive($0.value) }
@@ -500,7 +500,7 @@ enum WCEngine {
                   order[finalizeIndex].tick < ev.gameTick {
                 if let (_, e) = groups[order[finalizeIndex]] {
                     let vol = min(1.0,
-                                  (sqrt(e) * 100.0).rounded() / 100.0)
+                                  (e * 100.0).rounded() / 100.0)
                     if vol > 0 { finalizedLive += 1 }
                 }
                 finalizeIndex += 1
@@ -510,15 +510,15 @@ enum WCEngine {
                           pitch: formatPitch(ev))
             if let existing = groups[key] {
                 groups[key] = (existing.0,
-                               existing.1 + ev.volume * ev.volume)
+                               existing.1 + ev.volume)
             } else {
-                groups[key] = (ev, ev.volume * ev.volume)
+                groups[key] = (ev, ev.volume)
                 order.append(key)
             }
         }
         let commands = order.compactMap { key -> String? in
             guard let (ev, energy) = groups[key] else { return nil }
-            let vol = min(1.0, (sqrt(energy) * 100.0).rounded() / 100.0)
+            let vol = min(1.0, (energy * 100.0).rounded() / 100.0)
             guard vol > 0 else { return nil }
             return command(for: ev, volume: vol, syntax: opt.syntax)
         }

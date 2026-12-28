@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.37}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-135}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-101}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.38}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-136}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-102}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1425,6 +1425,35 @@ grep -q "segmentedRow(options: ThemeMode" midi/App/UI2/SettingsUI.swift || bad "
 ! grep -q "frame(width: 28, height: 28)" midi/App/UI2/SettingsUI.swift || bad "iOS设置色块28未统一24"
 ! grep -q "size(28.dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "安卓设置色块28未统一24"
 echo "27.8.37 封面/按钮门通过"
+
+say "6ar. 防重复加密魔数优先小文件门 (27.8.38)"
+# 空/<4字节无魔数=明文:加密输出必须补魔数,不能小文件捷径原样拷贝
+grep -q "魔数优先于小文件捷径" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS小文件魔数优先丢失"
+grep -q "return outputEncryption == .encrypted" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS空条目加密补魔数丢失"
+grep -q "if size == 0 { return target != .encrypted }" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS空文件全对齐误判回归"
+grep -q "魔数优先于小文件/活文件判定" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McArchiveImport.kt || bad "安卓小文件魔数优先丢失"
+grep -q "before == targetState && allAligned" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McArchiveImport.kt || bad "安卓已是目标免写未查全文件魔数"
+# 按钮对比度4.5:1不四舍五入:浅强调/次强调压强卡实算精确值>=4.5
+python3 - <<'PYEOF' || bad "按钮对比度<4.5(不四舍五入)"
+def lum(h):
+ c=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+ c=[x/12.92 if x<=0.04045 else ((x+.055)/1.055)**2.4 for x in c]
+ return .2126*c[0]+.7152*c[1]+.0722*c[2]
+def cr(a,b):
+ x,y=sorted([lum(a),lum(b)],reverse=True);return (x+.05)/(y+.05)
+pairs=[('9E4020','E7D9C4'),('7D560C','E7D9C4'),('10685B','DDD8EC'),
+ ('8A4828','EAD3D2'),('6E5C26','D9E2C9'),('685A4E','D2DCE5'),
+ ('7D560C','E7D9BC'),('9A3F1F','E7D9BC')]
+for a,b in pairs:
+ r=cr(a,b);print(f"按钮对比 {a}/{b}={r:.4f}:1");assert r>=4.5,(a,b,r)
+PYEOF
+# 工具栏44命中:圆钮面扩命中+安卓槽>=44
+[ "$(grep -c '工具栏命中恒≥44' midi/App/DesignSystem/GlassComponents.swift)" = "2" ] || bad "iOS工具栏圆钮44命中丢失"
+grep -q "desktopWidthDp < 400f -> 44.dp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "安卓工具栏槽<44"
+grep -q "func preloadSoundFont" midi/App/Core/CorePlayer.swift || bad "iOS SF2预载丢失"
+grep -q "engine.preloadSoundFont()" midi/App/MIDIPlayerApp.swift || bad "iOS启动未预载SF2"
+grep -q "SF2 预载不分模式" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlayer.kt || bad "安卓SF2预载仍限真实乐器模式"
+echo "27.8.38 魔数优先/按钮4.5/工具栏44/SF2预载门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

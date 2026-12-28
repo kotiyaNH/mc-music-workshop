@@ -2046,9 +2046,10 @@ object McPlaysoundScan {
             .findAll(text).map { it.groupValues[1] }
             .filter { it != "values" }.toList()
         if (!text.contains("\"values\"")) return null
+        // tick 叠加防线：同名注册去重保序
         val kept = values.filter {
             !isFunctionFamilyStem(it, sanitized)
-        }
+        }.distinct()
         return "{\"values\":[" +
             kept.joinToString(",") { jsonString(it) } +
             "]}\n"
@@ -2145,17 +2146,17 @@ object McPlaysoundScan {
                 ScheduledNote(
                     tick, parsed.first, vol, pitch,
                     rawPitch = parsed.third ?: 1.0,
-                ) to vol * vol
+                ) to vol
             } else {
                 mergedNotes++
-                old.first to old.second + vol * vol
+                old.first to old.second + vol
             }
         }
         val merged = groups.values.mapNotNull { (note, energy) ->
             val vol = minOf(
                 1.0,
                 kotlin.math.round(
-                    kotlin.math.sqrt(energy) * 100.0,
+                    energy * 100.0,
                 ) / 100.0,
             )
             if (vol <= 0.0) {
@@ -2322,15 +2323,22 @@ object McPlaysoundScan {
             mix(byteArrayOf(0xFF.toByte()))
         }
         val contentHash = "%016x".format(hash.toLong())
+        // 行为包抬 version：时间单调版（同 iOS），
+        // 主段 300 高于旧哈希版上限 256，后两段
+        // 2020 年起分钟数高低 16 位，每分钟抬升
+        val minutes = maxOf(
+            0L, System.currentTimeMillis() / 60_000L -
+                26_297_280L,
+        )
         val version = listOf(
-            1 + ((hash shr 48) and 0xFFuL).toInt(),
-            ((hash shr 24) and 0xFFFFuL).toInt(),
-            (hash and 0xFFFFuL).toInt(),
+            300,
+            (minutes shr 16).toInt(),
+            (minutes and 0xFFFFL).toInt(),
         )
         return Triple(
             contentHash,
-            stableUUID("header:$base:$contentHash") to
-                stableUUID("module:$base:$contentHash"),
+            stableUUID("header:$base") to
+                stableUUID("module:$base"),
             version,
         )
     }

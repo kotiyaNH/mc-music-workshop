@@ -593,6 +593,11 @@ final class CorePlayer: ObservableObject {
     /// 播放、滑杆连发重建）只登记意图不重复整库加载
     private var inFlightSoundKey: String?
     private var inFlightStartPosition: Double?
+    /// SF2 预载探针播放器（启动后台整库加载选中库，
+    /// 保留实例暖 OS 音色缓存；首次切真实乐器/试听
+    /// 不再等整库加载）。id 对不上即重预载。
+    private var preloadedSoundFontPlayer: AVMIDIPlayer?
+    private var preloadedSoundFontID: String?
     /// 后台准备串行队列+代际闸门：旧版 global 并发，
     /// 连点 seek/滑杆叠多个整库加载抢内存 CPU，最新
     /// 一次反而最慢。串行且过期任务开工前自弃。
@@ -1065,6 +1070,7 @@ final class CorePlayer: ObservableObject {
         // 停播清当前连合成引擎一并停，不留空转渲染
         synth.stopEngine()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        LiveActivityManager.end()
         try? AVAudioSession.sharedInstance().setActive(
             false, options: .notifyOthersOnDeactivation)
     }
@@ -1413,6 +1419,35 @@ final class CorePlayer: ObservableObject {
         rebuildAtCurrentPosition()
     }
 
+    /// SF2 预载：启动/换库时后台整库加载选中库
+    /// （探针 SMF 实例化+prepareToPlay），不分当前
+    /// 模式；失败静默，正式播放走原回退链明说。
+    func preloadSoundFont() {
+        let id = soundFontID
+        guard preloadedSoundFontID != id else { return }
+        preloadedSoundFontID = id
+        Self.soundPrepQueue.async { [weak self] in
+            guard let url = CoreSoundFontLocator.url(forID: id),
+                  CoreSoundFontLocator
+                    .isStructurallyValidSF2(url: url)
+            else { return }
+            let probe = Data([0x4D, 0x54, 0x68, 0x64,
+                              0, 0, 0, 6, 0, 0, 0, 1,
+                              0x01, 0xE0, 0x4D, 0x54,
+                              0x72, 0x6B, 0, 0, 0, 4,
+                              0, 0xFF, 0x2F, 0])
+            guard let player = try? AVMIDIPlayer(
+                data: probe, soundBankURL: url)
+            else { return }
+            player.prepareToPlay()
+            Task { @MainActor [weak self] in
+                guard let self, self.soundFontID == id
+                else { return }
+                self.preloadedSoundFontPlayer = player
+            }
+        }
+    }
+
     func setSoundMode(_ mode: CoreSoundMode) {
         guard mode != soundMode else { return }
         // 音色口径变了：旧预览停下防冒充新参数
@@ -1426,6 +1461,7 @@ final class CorePlayer: ObservableObject {
         let previous = soundFontID
         soundFontID = id
         UserDefaults.standard.set(id, forKey: "selectedSoundFont")
+        preloadSoundFont()
         guard soundMode == .soundFont else { return }
         // 同 id 且已实际生效：不重载（旧版无条件重建，
         // 音色页 onAppear/下载回调重复 set 即整库重载
@@ -3882,6 +3918,12 @@ final class CorePlayer: ObservableObject {
             refreshNowPlayingArtwork(for: track)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        LiveActivityManager.sync(
+            title: CoreTitleFormatter.title(
+                for: track, aliases: aliases, unnamed: [:]),
+            isPlaying: isPlaying,
+            position: currentPositionNow(),
+            duration: duration, rate: Double(rate))
     }
 
     private func refreshNowPlayingArtwork(for track: CoreTrack) {

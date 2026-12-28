@@ -487,7 +487,7 @@ class Synth {
         // -1dB（0.891，膝点按原比例缩放，零点斜率仍为 1）。
         // 本函数只用于音符盒独立 render（模拟器）；主引擎
         // renderMix 走 native_synth.cpp 的统一 softClip。
-        constexpr float kCeiling = 0.891f;  // -1dB
+        constexpr float kCeiling = 0.794f;  // -2dB 限幅-1+SRC余量-1
         return kCeiling * std::tanh(x / kCeiling);
     }
 

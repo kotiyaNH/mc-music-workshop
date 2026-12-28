@@ -2174,7 +2174,9 @@ struct UI2WorkshopView: View {
                alignment: .topLeading)
         }
         .background(DesignTokens.canvas)
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(
+                    .enabled(upThrough: .medium))
     }
 
     /// 当前方式条：流水线顶部常驻，点开重选方式。
@@ -3877,8 +3879,7 @@ struct UI2WorkshopView: View {
                 Text(commandSampleTitle)
                     .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(onCard(0.8))
-                ForEach(Array(session.commandPreview.enumerated()),
-                        id: \.offset) { _, command in
+                ForEach(session.commandPreview, id: \.self) { command in
                     Text(command)
                         .scaledFont(size: 10.5, design: .monospaced, relativeTo: .caption)
                         .foregroundStyle(onCard(0.85))
@@ -5223,6 +5224,6 @@ struct UI2WorkshopView: View {
         // 横屏 medium 档只剩约 195 高，说明文字
         // 会被截；横屏直接全高
         .presentationDetents(isCompactHeight
-                             ? [.large] : [.medium])
+                             ? [.large] : [.medium, .large])
     }
 }

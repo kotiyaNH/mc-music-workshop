@@ -669,10 +669,14 @@ enum WCInjector {
                 entry.name, dbPrefix: dbPrefix)
             else { return false }
             if stateMismatch || entry.method != 0 { return true }
+            // 魔数优先于小文件捷径：<4 字节（含空）无魔数
+            // 即明文，加密输出必须变换补魔数头，不能因
+            // 太小原样拷贝留下无魔数文件；解密输出本就
+            // 明文，无需变换。
             guard entry.rawSize >= 4,
                   let head = try? reader.readExact(
                       at: entry.dataOffset, count: 4)
-            else { return entry.rawSize > 0 }
+            else { return outputEncryption == .encrypted }
             return WCSaveCrypto.isEncrypted(head)
                 != (outputEncryption == .encrypted)
                 || WCSaveCrypto.isOldEncrypted(head)

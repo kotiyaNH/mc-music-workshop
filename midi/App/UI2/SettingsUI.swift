@@ -833,8 +833,7 @@ struct UI2SettingsSheet: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    ForEach(Array(swatches.enumerated()),
-                            id: \.offset) { _, color in
+                    ForEach(swatches, id: \.self) { color in
                         // 色块与套装卡同档 24（27.8.37
                         // 统一，旧 16/28 两套不协调）
                         RoundedRectangle(
@@ -901,10 +900,8 @@ struct UI2SettingsSheet: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    ForEach(Array([suite.color,
-                                   suite.secondaryColor,
-                                   canvasTint].enumerated()),
-                            id: \.offset) { _, color in
+                    ForEach([suite.color, suite.secondaryColor,
+                                   canvasTint], id: \.self) { color in
                         RoundedRectangle(
                             cornerRadius: 7,
                             style: .continuous)

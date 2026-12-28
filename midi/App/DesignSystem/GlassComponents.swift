@@ -763,6 +763,11 @@ struct NativeCircleLabel: View {
                          : .regular,
                          in: Circle())
             .contentShape(Circle())
+            // 工具栏命中恒≥44：横屏视觉径40时
+            // 扩命中不扩视觉（27.8.38）
+            .expandedTouchTarget(
+                horizontal: max(0, (44 - diameter) / 2),
+                vertical: max(0, (44 - diameter) / 2))
     }
 }
 
@@ -1052,6 +1057,10 @@ struct GlassCircleLabel: View {
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
+        // 工具栏命中恒≥44（同 NativeCircleLabel）
+        .expandedTouchTarget(
+            horizontal: max(0, (44 - diameter) / 2),
+            vertical: max(0, (44 - diameter) / 2))
     }
 }
 

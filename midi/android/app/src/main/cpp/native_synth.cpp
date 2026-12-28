@@ -160,7 +160,7 @@ float softClip(float x) {
     // 膝点按原比例缩放（输入膝点同步 ×0.891），零点斜率
     // 仍为 1，小信号音量不变，峰值平滑渐近 ±0.891，
     // 给后级重采样/编码留 1dB 余量防真峰值过冲。
-    constexpr float kCeiling = 0.891f;  // -1dB
+    constexpr float kCeiling = 0.794f;  // -2dB 限幅-1+SRC余量-1
     return kCeiling * std::tanh(x / kCeiling);
 }
 

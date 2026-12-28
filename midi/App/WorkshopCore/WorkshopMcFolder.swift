@@ -1953,8 +1953,12 @@ enum WCMcFolder {
                 .jsonObject(with: data) as? [String: Any],
               let values = object["values"] as? [String]
         else { return nil }
+        // tick 叠加防线：同名注册去重保序，同一
+        // tick 函数被注册两遍会每 tick 双跑叠播
+        var seen = Set<String>()
         let kept = values.filter {
             !isFunctionFamilyStem($0, sanitized: sanitized)
+                && seen.insert($0).inserted
         }
         var out = object
         out["values"] = kept
@@ -2058,19 +2062,22 @@ enum WCMcFolder {
         }
         let contentHash = String(
             format: "%016llx", hash)
-        // 版本随哈希派生：三段各取哈希不同位段，
-        // 内容一变版本即变（不恒 [1,0,0]）。
-        let version = [
-            1 + Int((hash >> 48) & 0xFF),
-            Int((hash >> 24) & 0xFFFF),
-            Int(hash & 0xFFFF),
-        ]
+        // 行为包抬 version：旧哈希派生版本随机
+        // 大小，重导出可能比已装版低被游戏忽略。
+        // 改时间单调版：主段 300 高于旧哈希版
+        // 上限 256，后两段为 2020 年起分钟数
+        // 高低 16 位，每分钟必抬升。
+        let minutes = max(0, Int(
+            Date().timeIntervalSince1970 / 60)
+            - 26_297_280)
+        let version = [300, minutes >> 16,
+                       minutes & 0xFFFF]
         return (
             contentHash: contentHash,
             headerUUID: stableUUID(
-                seed: "header:\(base):\(contentHash)"),
+                seed: "header:\(base)"),
             moduleUUID: stableUUID(
-                seed: "module:\(base):\(contentHash)"),
+                seed: "module:\(base)"),
             version: version)
     }
 
@@ -2719,7 +2726,7 @@ enum WCMcFolder {
             return (a.pitch ?? 1) < (b.pitch ?? 1)
         }
         // 同 tick 同声同音高合并（并行轨同音
-        // 只播一份，能量 sqrt(Σv²) 合并音量）：
+        // 只播一份，增益相加 Σv 合并音量）：
         // 不合并会叠音爆音、还白占 24/tick 名额
         // 把真音挤去顺延。选曲路径 dedupCommands
         // 早已合并，扫描路径此前漏了。
@@ -2738,17 +2745,17 @@ enum WCMcFolder {
                     event.pitch ?? 1).bitPattern)
             let vol = event.volume ?? 0
             if let at = mergeIndex[key] {
-                mergeEnergy[at] += vol * vol
+                mergeEnergy[at] += vol
                 mergedNoteCount += 1
             } else {
                 mergeIndex[key] = merged.count
-                mergeEnergy.append(vol * vol)
+                mergeEnergy.append(vol)
                 merged.append(event)
             }
         }
         for index in merged.indices
         where mergeEnergy[index] > 0 {
-            let vol = min(1.0, sqrt(mergeEnergy[index]))
+            let vol = min(1.0, mergeEnergy[index])
             merged[index].volume = vol
             merged[index].command = normalizedPlaysoundCommand(
                 sound: merged[index].sound, volume: vol,
@@ -4357,7 +4364,9 @@ enum WCMcFolder {
                 .allSatisfy { file in
                     let size = (try? file.resourceValues(
                         forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                    if size == 0 { return true }
+                    // 空文件无魔数=明文，只与解密目标对齐；
+                    // 加密目标须补魔数头，不能算已对齐。
+                    if size == 0 { return target != .encrypted }
                     guard let header = readHeader(file)
                     else { return false }
                     return WCSaveCrypto.isEncrypted(header)

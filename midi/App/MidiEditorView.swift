@@ -1602,14 +1602,20 @@ struct MidiEditorView: View {
                     .foregroundStyle(pal.secondary)
                     .fixedSize()
             }
-            chip(pal, "撤销", enabled: state.canUndo,
-                 compact: isCompactHeight) {
-                state.undo()
+            // 原生工具栏分组：撤销/重做同组胶囊，
+            // 导出主操作与关闭独立（27.8.38）
+            HStack(spacing: 2) {
+                chip(pal, "撤销", enabled: state.canUndo,
+                     compact: isCompactHeight) {
+                    state.undo()
+                }
+                chip(pal, "重做", enabled: state.canRedo,
+                     compact: isCompactHeight) {
+                    state.redo()
+                }
             }
-            chip(pal, "重做", enabled: state.canRedo,
-                 compact: isCompactHeight) {
-                state.redo()
-            }
+            .padding(2)
+            .background(pal.glassFill, in: Capsule())
             chip(pal, exporting ? "导出中…" : "导出保存",
                  enabled: !exporting, filled: true,
                  compact: isCompactHeight) {

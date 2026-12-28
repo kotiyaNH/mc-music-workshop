@@ -156,7 +156,9 @@ struct UI2RootContainer: View {
                     \.ui2PhoneForm,
                     UIDevice.current.userInterfaceIdiom != .pad)
                 // 横屏高只有约 390pt，恒大 detent 占满
-                .presentationDetents([.large])
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(
+                    .enabled(upThrough: .medium))
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
         }

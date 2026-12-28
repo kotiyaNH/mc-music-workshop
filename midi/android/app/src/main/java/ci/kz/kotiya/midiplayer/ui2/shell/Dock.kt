@@ -35,6 +35,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -323,7 +326,16 @@ fun ShellDock(
     val selectedFg = Color.White
     Row(
         modifier
-            .padding(bottom = ShellTokens.DockBottomMargin)
+            // 胶囊 inset：底距取设计边距与系统导航栏
+            // inset 较大者，手势条/三键栏不压胶囊
+            .padding(
+                bottom = maxOf(
+                    ShellTokens.DockBottomMargin,
+                    WindowInsets.navigationBars
+                        .asPaddingValues()
+                        .calculateBottomPadding() + 8.dp,
+                ),
+            )
             .widthIn(
                 max = (desktopWidthDp - ShellTokens.PageMargin.value * 2f)
                     .coerceAtLeast(240f).dp,

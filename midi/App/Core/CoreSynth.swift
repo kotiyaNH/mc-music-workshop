@@ -544,8 +544,11 @@ final class CoreNoteBlockSynth {
         try? session.setPreferredSampleRate(48_000)
         // 20ms 缓冲：播放非实时演奏，唤醒减半省电
         try? session.setPreferredIOBufferDuration(0.02)
-        let sessionRate = session.sampleRate > 0
-            ? session.sampleRate : 44_100
+        // 采样全局上限 48k：高采样设备不让渲染
+        // 成本翻倍，偏好已请求 48k，此处硬钳。
+        let sessionRate = min(
+            session.sampleRate > 0
+                ? session.sampleRate : 44_100, 48_000)
         if sourceNode != nil,
            abs(nodeSampleRate - sessionRate) > 1 {
             // 采样率变了（换耳机/蓝牙）：旧版只改
@@ -1119,7 +1122,7 @@ final class CoreNoteBlockSynth {
     /// 靠 CorePlayer 动态增益近似同一 -1dB 目标。
     @inline(__always)
     private func softLimit(_ x: Float) -> Float {
-        let ceiling: Float = 0.891
+        let ceiling: Float = 0.794 // -2dB:限幅-1+SRC造峰余量-1
         return ceiling * tanhf(x / ceiling)
     }
 

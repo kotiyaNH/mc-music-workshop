@@ -591,7 +591,9 @@ object CorePlayer {
         // ensure* 会重试并按原口径报错/回退。
         controlExecutor.execute {
             runCatching { ensureNoteBlockLocked() }
-            if (soundMode == SoundMode.REAL) {
+            // SF2 预载不分模式：音符盒模式也后台装好
+            // 选中库句柄，首次切真实乐器不等整库加载
+            run {
                 val entry = selectedFont
                 if (entry != null && fontHandle == 0L) {
                     runCatching {
@@ -658,14 +660,16 @@ object CorePlayer {
             (48_000 in deviceRates || nativeRate == 48_000) &&
                 bufferOk(48_000) -> 48_000
             deviceRates.isNotEmpty() -> when {
-                nativeRate != null && nativeRate in deviceRates &&
+                // 采样全局上限 48k：原生高采样不跟
+                nativeRate != null && nativeRate <= 48_000 &&
+                    nativeRate in deviceRates &&
                     bufferOk(nativeRate) -> nativeRate
                 44_100 in deviceRates && bufferOk(44_100) -> 44_100
                 bufferOk(48_000) -> 48_000
                 else -> 44_100
             }
             bufferOk(48_000) -> 48_000
-            nativeRate != null && nativeRate in 22_050..96_000 &&
+            nativeRate != null && nativeRate in 22_050..48_000 &&
                 bufferOk(nativeRate) -> nativeRate
             else -> 44_100
         }

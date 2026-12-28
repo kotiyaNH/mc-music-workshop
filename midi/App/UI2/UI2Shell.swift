@@ -318,12 +318,26 @@ struct UI2Backdrop: View {
 /// 进度环 + 玻璃环底衬，点击开播放页。三件同高
 /// 56（横屏缩放），每钮按压缩放 + 点按震动
 /// （含点已选中 tab），无死按钮。
+/// zoom 转场源标记（无命名空间时直通）
+struct ZoomSource: ViewModifier {
+    var namespace: Namespace.ID?
+    func body(content: Content) -> some View {
+        if let namespace {
+            content.matchedTransitionSource(
+                id: "studio", in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
 struct UI2Dock: View {
     @Binding var tab: UI2Tab
     let onImportMidi: () -> Void
     let onImportSoundFont: () -> Void
     let onImportSync: () -> Void
     let onOpenStudio: () -> Void
+    var zoomNamespace: Namespace.ID? = nil
 
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -380,6 +394,8 @@ struct UI2Dock: View {
                     dockHaptic()
                     onOpenStudio()
                 }
+                .modifier(ZoomSource(
+                    namespace: zoomNamespace))
             }
         }
         // 宽屏单页（Stage Manager）胶囊封顶 560，
@@ -618,6 +634,8 @@ struct UI2RootView: View {
     private let onImportSync: () -> Void
 
     @ObservedObject private var desktop = DesktopStore.shared
+    /// zoom 转场命名空间：Dock 封面钮→播放页
+    @Namespace private var zoomNamespace
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -697,7 +715,8 @@ struct UI2RootView: View {
                                 onImportSync: onImportSync,
                                 onOpenStudio: {
                                     showStudio = true
-                                })
+                                },
+                                zoomNamespace: zoomNamespace)
                         }
                 }
                 // 27.8.37 根层顶雾删除：各页自带一层，
@@ -720,6 +739,9 @@ struct UI2RootView: View {
         }
         .fullScreenCover(isPresented: $showStudio) {
             studio()
+                .navigationTransition(.zoom(
+                    sourceID: "studio",
+                    in: zoomNamespace))
         }
         .onChange(of: tab) { _, newTab in
             if newTab != .explore {
@@ -934,6 +956,8 @@ struct UI2RootView: View {
                         UI2DockCoverButton(size: 56) {
                             showStudio = true
                         }
+                        .modifier(ZoomSource(
+                            namespace: zoomNamespace))
                     }
                 }
                 .padding(.horizontal, DesignTokens.margin)

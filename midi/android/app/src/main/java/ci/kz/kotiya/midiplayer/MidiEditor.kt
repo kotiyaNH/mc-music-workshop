@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
+import ui.feice.mochi.shape.MochiCapsule
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1736,11 +1737,22 @@ fun MidiEditorScreen(
                         contentColor = Color.White,
                     )
                 }
-                EditorChip("撤销", enabled = state.canUndo) {
-                    act { state.undo() }
-                }
-                EditorChip("重做", enabled = state.canRedo) {
-                    act { state.redo() }
+                // 原生工具栏分组：撤销/重做同组，
+                // 导出主操作与关闭独立（27.8.38）
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .clip(MochiCapsule)
+                        .background(Win.GlassFill)
+                        .padding(2.dp),
+                ) {
+                    EditorChip("撤销", enabled = state.canUndo) {
+                        act { state.undo() }
+                    }
+                    EditorChip("重做", enabled = state.canRedo) {
+                        act { state.redo() }
+                    }
                 }
                 EditorChip(
                     if (exporting) "导出中…" else "导出另存",

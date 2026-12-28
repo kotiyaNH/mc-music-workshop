@@ -2306,7 +2306,7 @@ var body: some View {
     return ScrollView(.vertical, showsIndicators: false) {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()),
-                    id: \.offset) { index, row in
+                    id: \.element.0) { index, row in
                 HStack(spacing: 20) {
                     lcdCell(row.0, row.1)
                     lcdCell(row.2, row.3)

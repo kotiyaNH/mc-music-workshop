@@ -170,6 +170,9 @@ struct MIDIPlayerApp: App {
                 engine.removeFromQueue(trackID: trackID)
             }
         }
+        // SF2 预载：启动后台整库加载选中库，
+        // 首次切真实乐器不等加载（27.8.38）
+        engine.preloadSoundFont()
         Self.bootstrapped = (library: library, engine: engine)
         _library = StateObject(wrappedValue: library)
         _engine = StateObject(wrappedValue: engine)
