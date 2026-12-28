@@ -782,8 +782,11 @@ private fun Modifier.windowDragGesture(
                                     .doubleTapTimeoutMillis &&
                                 (downPos - lastTapPos)
                                     .getDistance() <=
+                                // Compose ViewConfiguration
+                                // 无双击距离字段(安卓原生
+                                // 才有),用 touchSlop 两倍
                                 viewConfiguration
-                                    .doubleTapSlop
+                                    .touchSlop * 2
                             ) {
                                 change.consume()
                                 lastTapTime = 0L

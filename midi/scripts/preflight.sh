@@ -1400,6 +1400,14 @@ grep -q "scaledFont(size: 17, weight: .bold, relativeTo: .headline)" midi/App/UI
 grep -q "fontSize = 17.sp" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "安卓设置分组标题非17"
 echo "27.8.36 双端批门通过"
 
+say "6ap. 编译修复门 cardColor枚举归属+doubleTapSlop清零 (27.8.36)"
+# cardColor 必须在 UI2PipelineMethod 内(方式卡 item 类型),
+# 加进 UI2WorkshopStep 会 switch case 全无成员编译挂
+awk '/enum UI2PipelineMethod/,/var steps/' midi/App/UI2/WorkshopUI.swift | grep -q "var cardColor" || bad "iOS cardColor不在UI2PipelineMethod枚举内"
+! awk '/enum UI2WorkshopStep/,/enum UI2PipelineMethod/' midi/App/UI2/WorkshopUI.swift | grep -q "var cardColor" || bad "iOS cardColor误入UI2WorkshopStep"
+! grep -rq "doubleTapSlop" midi/android/app/src/main/java --include='*.kt' || bad "安卓Compose无doubleTapSlop编译挂"
+echo "27.8.36 编译修复门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
