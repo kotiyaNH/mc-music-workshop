@@ -3028,12 +3028,96 @@ enum WCMcFolder {
     /// （调用方 selectGeneration/选曲去重负责并
     /// 计数进报告）；这里发现超限/归零/坏声音名
     /// 直接抛错，绝不静默删音让报告对不上。
-    /// 每桶行数：推荐最优 4000（默认，文件尽量少且
-    /// 远低于 functionCommandLimit 10000，不丢音）；
-    /// 可调 500...8000，>4000 警告可能卡，8000 硬上限
-    /// 留调度余量。调小文件多、加载慢；调大每 tick 重。
+    /// 每桶行数：无曲目信息时的默认 4000；有曲目时
+    /// 按播放复杂度自动建议（recommendedSplit）。
+    /// 执行模型：每 tick 调度只进当前桶，但桶内每行
+    /// 都带 clock 精确门控逐行求值，调度文件每 tick
+    /// 还要扫全部桶的 dispatch 行——每 tick 求值量
+    /// 约 = 单桶行数 + 桶数，整曲求值量约 =
+    /// 时长 tick ×（单桶行数 + 桶数）。桶越小每 tick
+    /// 越轻但文件越多、首次加载越慢；自动建议在
+    /// 全部档位里按两者总成本取最优，不再固定 4000
+    /// （小歌 4000 一桶到底，每 tick 白扫整曲）。
+    /// 可调 100...8000，8000 硬上限留
+    /// functionCommandLimit 10000 调度余量。
     static let recommendedBucketLineCap = 4000
-    static let bucketLineCapRange = 500...8000
+    static let bucketLineCapRange = 100...8000
+    /// 可选档位（多给选项）：小歌可细拆到 100，
+    /// 大曲可粗拆到 8000，滑杆另可 100 步进微调。
+    static let bucketLineCapOptions = [
+        100, 200, 300, 500, 750, 1000, 1500,
+        2000, 3000, 4000, 6000, 8000,
+    ]
+
+    struct SplitRecommendation: Equatable {
+        var cap: Int
+        /// 总执行行数（音符 + 活动栏，每行实际
+        /// 执行一次；求值次数远多于执行次数）。
+        var totalLines: Int
+        var avgNotesPerTick: Double
+        var peakNotesPerTick: Int
+        /// 建议档下每 tick 约求值行数
+        /// （单桶最多行 + 调度 dispatch 桶数）。
+        var evalPerTick: Int
+        var bucketCount: Int
+        var fileCount: Int
+        var reason: String
+    }
+
+    /// 按播放复杂度自动建议每桶行数：输入总执行
+    /// 次数（音数+活动栏）、时长、每 tick 分布
+    /// （平均/峰值密度），逐档模拟拆分，成本 =
+    /// 时长 ×（单桶行数 + 桶数）+ 每文件加载
+    /// 折算 3000 次求值 × 文件数，取成本最低档；
+    /// 同成本取文件更少的大档。
+    static func recommendedSplit(
+        noteCount: Int, durationTicks: Int,
+        tickCounts: [Int] = []
+    ) -> SplitRecommendation {
+        let duration = max(durationTicks, 1)
+        let avg = Double(max(noteCount, 0))
+            / Double(duration)
+        let peak = tickCounts.max()
+            ?? max(1, Int(avg.rounded(.up)))
+        var best: (cap: Int, split: SplitEstimate,
+                   cost: Double)?
+        for cap in bucketLineCapOptions {
+            let split = splitEstimate(
+                noteCount: noteCount,
+                durationTicks: durationTicks,
+                tickCounts: tickCounts,
+                bucketLineCap: cap)
+            let cost = Double(duration)
+                * Double(split.maxBucketLines
+                    + split.bucketCount)
+                + 3000 * Double(split.fileCount)
+            if best == nil || cost <= best!.cost {
+                best = (cap, split, cost)
+            }
+        }
+        let chosen = best!
+        let evalPerTick = chosen.split.maxBucketLines
+            + chosen.split.bucketCount
+        let avgText = String(
+            format: "%.2f", avg)
+        let reason = "自动建议每桶 \(chosen.cap) 行："
+            + "共 \(chosen.split.totalLines) 行执行 · "
+            + "平均 \(avgText) 音/tick · "
+            + "峰值 \(peak) 音/tick，每 tick 约求值 "
+            + "\(evalPerTick) 行、约 "
+            + "\(chosen.split.fileCount) 个文件。"
+            + "桶越小每 tick 越轻、文件越多加载越慢，"
+            + "已按总成本取最优。"
+        return SplitRecommendation(
+            cap: chosen.cap,
+            totalLines: chosen.split.totalLines,
+            avgNotesPerTick: avg,
+            peakNotesPerTick: peak,
+            evalPerTick: evalPerTick,
+            bucketCount: chosen.split.bucketCount,
+            fileCount: chosen.split.fileCount,
+            reason: reason)
+    }
 
     struct SplitEstimate: Equatable {
         var bucketCount: Int
@@ -3051,7 +3135,7 @@ enum WCMcFolder {
         noteCount: Int, durationTicks: Int,
         tickCounts: [Int] = [], bucketLineCap: Int
     ) -> SplitEstimate {
-        let cap = min(max(bucketLineCap, 500), 8000)
+        let cap = min(max(bucketLineCap, 100), 8000)
         let duration = max(durationTicks, 0)
         var perTick: [Int: Int] = [:]
         if tickCounts.isEmpty {
@@ -3105,12 +3189,14 @@ enum WCMcFolder {
         // 文件 = 桶 + 主函数/tick/sched/stop/tick.json/manifest
         let files = buckets + 6
         let warning: String?
-        if cap > recommendedBucketLineCap {
+        if cap >= 6000 {
             warning = "每桶 \(cap) 行偏大：文件更少，但每 tick "
-                + "求值更重，网易可能卡；推荐 4000。"
-        } else if cap < 2000 {
-            warning = "每桶 \(cap) 行偏小：文件变多，"
-                + "第一次进游戏加载更慢；推荐 4000。"
+                + "要逐行求值整桶，网易可能卡；"
+                + "可点自动建议按这首歌的复杂度取档。"
+        } else if files > 200 {
+            warning = "约 \(files) 个文件偏多："
+                + "第一次进游戏加载会变慢；"
+                + "可调大每桶行数减少文件。"
         } else if maxLines > cap {
             warning = "单 tick 音符过量，单文件超上限，"
                 + "已按整 tick 入桶不丢音。"
@@ -3130,7 +3216,7 @@ enum WCMcFolder {
         syntax: WCCommandSyntax,
         bucketLineCap: Int = recommendedBucketLineCap
     ) throws -> [(name: String, text: String)] {
-        let bucketLineCap = min(max(bucketLineCap, 500), 8000)
+        let bucketLineCap = min(max(bucketLineCap, 100), 8000)
         let clock = objective
         let playing = objective + "p"
         let seen = objective + "s"

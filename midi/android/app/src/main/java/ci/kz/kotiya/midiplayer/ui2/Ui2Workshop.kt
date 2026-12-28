@@ -24,6 +24,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -826,8 +827,8 @@ internal fun Ui2WorkshopPanel(
     var sourceCommandEdits by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
     }
-    // 每首歌折叠管理 + 每桶行数（默认推荐最优
-    // 4000，滑杆 500..8000，持久化）
+    // 每首歌折叠管理 + 每桶行数（无曲目默认 4000，
+    // 有曲目按复杂度自动建议，滑杆 100..8000）
     var songManageExpanded by rememberSaveable(key = "ws_song_manage") {
         mutableStateOf(true)
     }
@@ -839,11 +840,11 @@ internal fun Ui2WorkshopPanel(
                 "bucketLineCap",
                 McPlaysoundScan
                     .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(500, 8000),
+            ).coerceIn(100, 8000),
         )
     }
     fun setBucketLineCap(value: Int) {
-        bucketLineCap = value.coerceIn(500, 8000)
+        bucketLineCap = value.coerceIn(100, 8000)
         context.getSharedPreferences(
             "workshop", Context.MODE_PRIVATE,
         ).edit().putInt("bucketLineCap", bucketLineCap)
@@ -1319,7 +1320,7 @@ internal fun Ui2WorkshopPanel(
         val result = McPlaysoundScan.splitEstimate(
             item.noteCount,
             (item.duration * 20).toInt(),
-            bucketLineCap = bucketLineCap.coerceIn(500, 8000),
+            bucketLineCap = bucketLineCap.coerceIn(100, 8000),
         )
         batchSplitCache[key] = result
         return result
@@ -1347,7 +1348,7 @@ internal fun Ui2WorkshopPanel(
                 "总文件数 $total 个偏多：第一次进游戏" +
                     "加载会很慢（几百个文件可能卡在" +
                     "加载）。建议减少勾选，或把每桶" +
-                    "行数调大到推荐 4000 以上。"
+                    "行数调大减少文件。"
             total > 60 ->
                 "总文件数 $total 个：第一次进游戏" +
                     "加载会变慢，文件越多越慢；" +
@@ -2050,7 +2051,7 @@ internal fun Ui2WorkshopPanel(
             layerEnabled = layerEnabled,
             layerSound = layerSound,
             saveEncryption = effectiveSaveEncryption,
-            bucketLineCap = bucketLineCap.coerceIn(500, 8000),
+            bucketLineCap = bucketLineCap.coerceIn(100, 8000),
             towerOriginCustom = towerOriginCustom,
             towerX = towerXText.toIntOrNull()
                 ?.coerceIn(-30_000_000, 30_000_000) ?: 0,
@@ -4945,6 +4946,15 @@ internal fun Ui2WorkshopPanel(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
+                        // 按勾选总复杂度自动建议
+                        val batchRecommendation =
+                            McPlaysoundScan.recommendedSplit(
+                                batchSongs()
+                                    .sumOf { it.noteCount },
+                                batchSongs().maxOfOrNull {
+                                    (it.duration * 20).toInt()
+                                } ?: 0,
+                            )
                         Row(
                             verticalAlignment =
                                 Alignment.CenterVertically,
@@ -4959,10 +4969,14 @@ internal fun Ui2WorkshopPanel(
                                 value = bucketLineCap.toFloat(),
                                 onValueChange = {
                                     setBucketLineCap(
-                                        (it / 500).toInt() * 500,
+                                        maxOf(
+                                            100,
+                                            (it / 100)
+                                                .roundToInt() * 100,
+                                        ),
                                     )
                                 },
-                                valueRange = 500f..8000f,
+                                valueRange = 100f..8000f,
                                 modifier = Modifier.weight(1f)
                                     .semantics {
                                         contentDescription =
@@ -4970,13 +4984,41 @@ internal fun Ui2WorkshopPanel(
                                     },
                             )
                             DuetTextButton(
-                                text = "推荐",
+                                text = "自动建议",
                                 color = WsInk,
-                            ) { setBucketLineCap(
-                                        McPlaysoundScan
-                                            .RECOMMENDED_BUCKET_LINE_CAP,
-                                    ) }
+                            ) {
+                                setBucketLineCap(
+                                    batchRecommendation.cap,
+                                )
+                            }
                         }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .horizontalScroll(
+                                    rememberScrollState(),
+                                ),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (option in McPlaysoundScan
+                                .BUCKET_LINE_CAP_OPTIONS) {
+                                Ui2Chip(
+                                    if (option ==
+                                        batchRecommendation.cap
+                                    ) {
+                                        "$option 荐"
+                                    } else {
+                                        "$option"
+                                    },
+                                    bucketLineCap == option,
+                                ) { setBucketLineCap(option) }
+                            }
+                        }
+                        Text(
+                            batchRecommendation.reason,
+                            color = wsInk(0.75f),
+                            fontSize = 12.sp,
+                        )
                         for (item in batchSongs()) {
                             val split = batchSplit(item)
                             Spacer(Modifier.height(8.dp))
@@ -6061,8 +6103,8 @@ internal fun Ui2WorkshopPanel(
                         fontSize = 11.sp,
                     )
                     Spacer(Modifier.height(8.dp))
-                    // 文件拆分管理：滑杆调每桶行数，
-                    // 预估实时更新，默认推荐最优 4000
+                    // 文件拆分管理：按播放复杂度自动
+                    // 建议 + 12 档 chips + 滑杆微调
                     run {
                         val splitNotes = archiveScan
                             ?.playsoundCount
@@ -6080,6 +6122,13 @@ internal fun Ui2WorkshopPanel(
                                 splitNotes, splitTicks,
                                 bucketLineCap =
                                     bucketLineCap,
+                            )
+                        }
+                        val recommendation = remember(
+                            splitNotes, splitTicks,
+                        ) {
+                            McPlaysoundScan.recommendedSplit(
+                                splitNotes, splitTicks,
                             )
                         }
                         Column(
@@ -6137,11 +6186,15 @@ internal fun Ui2WorkshopPanel(
                                         .toFloat(),
                                     onValueChange = {
                                         setBucketLineCap(
-                                            (it / 500)
-                                                .toInt() * 500,
+                                            maxOf(
+                                                100,
+                                                (it / 100)
+                                                    .roundToInt() *
+                                                    100,
+                                            ),
                                         )
                                     },
-                                    valueRange = 500f..8000f,
+                                    valueRange = 100f..8000f,
                                     modifier = Modifier
                                         .weight(1f)
                                         .semantics {
@@ -6149,14 +6202,42 @@ internal fun Ui2WorkshopPanel(
                                                 "每桶行数"
                                         },
                                 )
-                                DuetTextButton(text = "推荐", color = WsInk) { setBucketLineCap(
-                                                McPlaysoundScan
-                                                    .RECOMMENDED_BUCKET_LINE_CAP,
-                                            ) }
+                                DuetTextButton(
+                                    text = "自动建议",
+                                    color = WsInk,
+                                ) {
+                                    setBucketLineCap(
+                                        recommendation.cap,
+                                    )
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .horizontalScroll(
+                                        rememberScrollState(),
+                                    ),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                for (option in McPlaysoundScan
+                                    .BUCKET_LINE_CAP_OPTIONS) {
+                                    Ui2Chip(
+                                        if (option ==
+                                            recommendation.cap
+                                        ) {
+                                            "$option 荐"
+                                        } else {
+                                            "$option"
+                                        },
+                                        bucketLineCap == option,
+                                    ) {
+                                        setBucketLineCap(option)
+                                    }
+                                }
                             }
                             Text(
                                 split.warning
-                                    ?: "推荐最优：文件尽量少，不卡不丢音。",
+                                    ?: recommendation.reason,
                                 color = if (
                                     split.warning == null
                                 ) {

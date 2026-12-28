@@ -1545,9 +1545,58 @@ struct UI2WorkshopView: View {
         }
     }
 
-    /// 文件拆分管理：每桶行数滑杆（默认推荐最优
-    /// 4000 文件最少不卡），预估实时更新且与实际
-    /// 生成同模拟；过量/偏小警告明示。
+    /// 拆分档位 chips：12 档全可选，自动建议档
+    /// 带「荐」标记，当前档高亮；横滑不压缩。
+    private func splitOptionChips(
+        recommendedCap: Int
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(
+                    WCMcFolder.bucketLineCapOptions,
+                    id: \.self
+                ) { option in
+                    Button {
+                        session.bucketLineCap = option
+                    } label: {
+                        Text(option == recommendedCap
+                            ? "\(option) 荐"
+                            : "\(option)")
+                            .scaledFont(
+                                size: 12, weight: .semibold,
+                                relativeTo: .footnote)
+                            .lineLimit(1)
+                            .foregroundStyle(
+                                session.bucketLineCap
+                                    == option
+                                    ? DesignTokens.primaryInk
+                                    : onCard)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                session.bucketLineCap
+                                    == option
+                                    ? DesignTokens.primaryFill
+                                    : onCardFill(0.14),
+                                in: Capsule())
+                            .contentShape(Capsule())
+                            .expandedTouchTarget(vertical: 6)
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .accessibilityLabel(
+                        "每桶 \(option) 行"
+                        + (option == recommendedCap
+                            ? "，自动建议" : ""))
+                }
+            }
+            .frame(height: 44)
+        }
+    }
+
+    /// 文件拆分管理：按播放复杂度（总执行行数/
+    /// 平均与峰值密度）自动建议每桶行数，12 档
+    /// chips + 滑杆 100 步进多给选项；预估实时
+    /// 更新且与实际生成同模拟。
     private func splitManager(
         _ estimate: WCEstimate
     ) -> some View {
@@ -1556,6 +1605,10 @@ struct UI2WorkshopView: View {
             durationTicks: estimate.functionDurationTicks,
             tickCounts: estimate.functionTickCounts,
             bucketLineCap: session.bucketLineCap)
+        let recommendation = WCMcFolder.recommendedSplit(
+            noteCount: estimate.functionEvents,
+            durationTicks: estimate.functionDurationTicks,
+            tickCounts: estimate.functionTickCounts)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("生成文件拆分")
@@ -1580,21 +1633,22 @@ struct UI2WorkshopView: View {
                         get: { Double(session.bucketLineCap) },
                         set: {
                             session.bucketLineCap =
-                                Int($0 / 500) * 500
+                                max(100, Int($0 / 100) * 100)
                         }),
-                    in: 500...8000, step: 500)
+                    in: 100...8000, step: 100)
                 .tint(onCard)
                 .accessibilityLabel("每桶行数")
-                Button("推荐") {
+                Button("自动建议") {
                     session.bucketLineCap =
-                        WCMcFolder.recommendedBucketLineCap
+                        recommendation.cap
                 }
                 .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .foregroundStyle(onCard)
                 .textButtonHitTarget()
             }
-            Text(split.warning
-                 ?? "推荐最优：文件尽量少，不卡不丢音。")
+            splitOptionChips(
+                recommendedCap: recommendation.cap)
+            Text(split.warning ?? recommendation.reason)
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(split.warning == nil
                     ? onCard(0.75)
@@ -2578,7 +2632,7 @@ struct UI2WorkshopView: View {
             return "总文件数 \(batchTotalFiles) 个偏多："
                 + "第一次进游戏加载会很慢（几百个文件"
                 + "可能卡在加载）。建议减少勾选，或把"
-                + "每桶行数调大到推荐 4000 以上。"
+                + "每桶行数调大减少文件。"
         }
         if batchTotalFiles > 60 {
             return "总文件数 \(batchTotalFiles) 个："
@@ -3066,7 +3120,7 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(onCard(0.6))
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 8)
                     .background(onCardFill(0.14),
                                 in: Capsule())
                     // 菜单胶囊视觉约 32 高，命中扩到 44
@@ -3778,7 +3832,7 @@ struct UI2WorkshopView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .background(onCardFill(0.64),
                                     in: RoundedRectangle(cornerRadius: DesignTokens.smallCardRadius,
                                                          style: .continuous))
@@ -3855,7 +3909,15 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(
                             canvasWarning)
                 }
-                // 每桶行数滑杆（与单首同源持久化）
+                // 每桶行数：按勾选总复杂度自动建议
+                // （总音数 + 最长时长），与单首同源
+                let batchRecommendation = WCMcFolder
+                    .recommendedSplit(
+                        noteCount: batchSelectedTracks
+                            .reduce(0) { $0 + $1.noteCount },
+                        durationTicks: batchSelectedTracks
+                            .map { Int($0.duration * 20) }
+                            .max() ?? 0)
                 HStack(spacing: 8) {
                     Text("每桶 \(session.bucketLineCap) 行")
                         .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
@@ -3868,19 +3930,25 @@ struct UI2WorkshopView: View {
                             },
                             set: {
                                 session.bucketLineCap =
-                                    Int($0 / 500) * 500
+                                    max(100,
+                                        Int($0 / 100) * 100)
                             }),
-                        in: 500...8000, step: 500)
+                        in: 100...8000, step: 100)
                     .tint(onCard)
                     .accessibilityLabel("每桶行数")
-                    Button("推荐") {
-                        session.bucketLineCap = WCMcFolder
-                            .recommendedBucketLineCap
+                    Button("自动建议") {
+                        session.bucketLineCap =
+                            batchRecommendation.cap
                     }
                     .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                     .foregroundStyle(onCard)
                     .textButtonHitTarget()
                 }
+                splitOptionChips(
+                    recommendedCap: batchRecommendation.cap)
+                Text(batchRecommendation.reason)
+                    .scaledFont(size: 12, relativeTo: .footnote)
+                    .foregroundStyle(onCard(0.75))
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(batchSelectedTracks) { track in
                         batchRow(track)
@@ -4260,7 +4328,7 @@ struct UI2WorkshopView: View {
                             .foregroundStyle(selected
                                              ? DesignTokens.primaryInk : onCard)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .background(
                                 selected ? DesignTokens.primaryFill
                                     : onCardFill(0.14),

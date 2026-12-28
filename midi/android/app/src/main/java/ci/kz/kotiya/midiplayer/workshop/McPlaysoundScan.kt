@@ -2388,9 +2388,100 @@ object McPlaysoundScan {
         )
     }
 
-    /** 每桶行数推荐最优 4000（默认文件最少不卡），
-     * 可调 500..8000，>4000 警告，8000 硬上限。 */
+    /** 每桶行数：无曲目信息时默认 4000；有曲目时
+     * 按播放复杂度自动建议（recommendedSplit）。
+     * 执行模型：每 tick 调度只进当前桶，但桶内每行
+     * 都带 clock 精确门控逐行求值，调度文件每 tick
+     * 还要扫全部桶的 dispatch 行——每 tick 求值量
+     * 约 = 单桶行数 + 桶数，整曲求值量约 =
+     * 时长 tick ×（单桶行数 + 桶数）。桶越小每 tick
+     * 越轻但文件越多、首次加载越慢；自动建议在
+     * 全部档位里按两者总成本取最优，不再固定 4000
+     * （小歌 4000 一桶到底，每 tick 白扫整曲）。
+     * 可调 100..8000，8000 硬上限留
+     * functionCommandLimit 10000 调度余量。 */
     const val RECOMMENDED_BUCKET_LINE_CAP = 4000
+
+    /** 可选档位（多给选项）：小歌可细拆到 100，
+     * 大曲可粗拆到 8000，滑杆另可 100 步进微调。 */
+    val BUCKET_LINE_CAP_OPTIONS = listOf(
+        100, 200, 300, 500, 750, 1000, 1500,
+        2000, 3000, 4000, 6000, 8000,
+    )
+
+    data class SplitRecommendation(
+        val cap: Int,
+        /** 总执行行数（音符 + 活动栏）。 */
+        val totalLines: Int,
+        val avgNotesPerTick: Double,
+        val peakNotesPerTick: Int,
+        /** 建议档下每 tick 约求值行数。 */
+        val evalPerTick: Int,
+        val bucketCount: Int,
+        val fileCount: Int,
+        val reason: String,
+    )
+
+    /**
+     * 按播放复杂度自动建议每桶行数：输入总执行
+     * 次数（音数+活动栏）、时长、每 tick 分布
+     * （平均/峰值密度），逐档模拟拆分，成本 =
+     * 时长 ×（单桶行数 + 桶数）+ 每文件加载
+     * 折算 3000 次求值 × 文件数，取成本最低档；
+     * 同成本取文件更少的大档。
+     */
+    fun recommendedSplit(
+        noteCount: Int,
+        durationTicks: Int,
+        tickCounts: List<Int> = emptyList(),
+    ): SplitRecommendation {
+        val duration = maxOf(durationTicks, 1)
+        val avg = maxOf(noteCount, 0).toDouble() /
+            duration
+        val peak = tickCounts.maxOrNull()
+            ?: maxOf(1, kotlin.math.ceil(avg).toInt())
+        var bestCap = RECOMMENDED_BUCKET_LINE_CAP
+        var bestSplit: SplitEstimate? = null
+        var bestCost = Double.MAX_VALUE
+        for (cap in BUCKET_LINE_CAP_OPTIONS) {
+            val split = splitEstimate(
+                noteCount, durationTicks, tickCounts,
+                bucketLineCap = cap,
+            )
+            val cost = duration.toDouble() *
+                (split.maxBucketLines +
+                    split.bucketCount) +
+                3000.0 * split.fileCount
+            if (cost <= bestCost) {
+                bestCost = cost
+                bestCap = cap
+                bestSplit = split
+            }
+        }
+        val chosen = bestSplit!!
+        val evalPerTick = chosen.maxBucketLines +
+            chosen.bucketCount
+        val avgText = String.format(
+            java.util.Locale.US, "%.2f", avg,
+        )
+        return SplitRecommendation(
+            cap = bestCap,
+            totalLines = chosen.totalLines,
+            avgNotesPerTick = avg,
+            peakNotesPerTick = peak,
+            evalPerTick = evalPerTick,
+            bucketCount = chosen.bucketCount,
+            fileCount = chosen.fileCount,
+            reason = "自动建议每桶 $bestCap 行：" +
+                "共 ${chosen.totalLines} 行执行 · " +
+                "平均 $avgText 音/tick · " +
+                "峰值 $peak 音/tick，每 tick 约求值 " +
+                "$evalPerTick 行、约 " +
+                "${chosen.fileCount} 个文件。" +
+                "桶越小每 tick 越轻、文件越多加载越慢，" +
+                "已按总成本取最优。",
+        )
+    }
 
     data class SplitEstimate(
         val bucketCount: Int,
@@ -2419,7 +2510,7 @@ object McPlaysoundScan {
         tickCounts: List<Int> = emptyList(),
         bucketLineCap: Int,
     ): SplitEstimate {
-        val cap = bucketLineCap.coerceIn(500, 8000).toLong()
+        val cap = bucketLineCap.coerceIn(100, 8000).toLong()
         val duration = durationTicks.coerceAtLeast(0).toLong()
         val notes = noteCount.coerceAtLeast(0).toLong()
         var buckets = 0L
@@ -2578,12 +2669,14 @@ object McPlaysoundScan {
             if (lines > maxLines) maxLines = lines
         }
         val warning = when {
-            cap > RECOMMENDED_BUCKET_LINE_CAP ->
+            cap >= 6000L ->
                 "每桶 $cap 行偏大：文件更少，但每 tick " +
-                    "求值更重，网易可能卡；推荐 4000。"
-            cap < 2000L ->
-                "每桶 $cap 行偏小：文件变多，第一次" +
-                    "进游戏加载更慢；推荐 4000。"
+                    "要逐行求值整桶，网易可能卡；" +
+                    "可点自动建议按这首歌的复杂度取档。"
+            buckets + 6L > 200L ->
+                "约 ${buckets + 6L} 个文件偏多：" +
+                    "第一次进游戏加载会变慢；" +
+                    "可调大每桶行数减少文件。"
             maxLines > cap ->
                 "单 tick 音符过量，单文件超上限，" +
                     "已按整 tick 入桶不丢音。"
@@ -2679,7 +2772,7 @@ object McPlaysoundScan {
         customCommandName: String? = null,
         bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): Pair<List<ExportFile>, GenerationReceipt> {
-        val bucketCap = bucketLineCap.coerceIn(500, 8000)
+        val bucketCap = bucketLineCap.coerceIn(100, 8000)
         customCommandName?.let {
             require(customCommandNameError(it) == null) {
                 customCommandNameError(it)!!
@@ -4529,6 +4622,29 @@ object McPlaysoundScanSelfCheck {
                     splitDense.maxBucketLines == 9902,
             ) { "splitEstimate 密集值不对：$splitDense" }
             passed.add("splitEstimate算术化")
+            // 自动建议按复杂度取档：小歌细拆（不再
+            // 固定 4000 一桶白扫整曲），大曲取中档，
+            // 档位全在选项表内
+            val recSmall = McPlaysoundScan
+                .recommendedSplit(1061, 3600)
+            expect(
+                recSmall.cap == 100 &&
+                    recSmall.evalPerTick < 200,
+            ) { "小歌自动建议不对：$recSmall" }
+            val recBig = McPlaysoundScan
+                .recommendedSplit(47567, 2940)
+            expect(
+                recBig.cap in 100..500 &&
+                    recBig.evalPerTick < 600,
+            ) { "大曲自动建议不对：$recBig" }
+            val recDense = McPlaysoundScan
+                .recommendedSplit(24000, 1000)
+            expect(
+                recDense.cap in
+                    McPlaysoundScan
+                        .BUCKET_LINE_CAP_OPTIONS,
+            ) { "密集曲自动建议不在档位表：$recDense" }
+            passed.add("拆分自动建议")
 
             return "McPlaysoundScanSelfCheck 通过：" +
                 passed.joinToString("、")

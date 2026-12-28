@@ -504,7 +504,7 @@ private fun TrackRow(
                 "bucketLineCap",
                 McPlaysoundScan
                     .RECOMMENDED_BUCKET_LINE_CAP,
-            ).coerceIn(500, 8000),
+            ).coerceIn(100, 8000),
         )
     }
     var commandDraft by remember(track.id) {
@@ -704,6 +704,22 @@ private fun TrackRow(
                 (track.duration * 20).toInt(),
                 bucketLineCap = bucketLineCap,
             )
+            val recommendation = McPlaysoundScan
+                .recommendedSplit(
+                    track.noteCount,
+                    (track.duration * 20).toInt(),
+                )
+            fun persistBucketCap(value: Int) {
+                bucketLineCap = value.coerceIn(100, 8000)
+                manageContext
+                    .getSharedPreferences(
+                        "workshop",
+                        Context.MODE_PRIVATE,
+                    ).edit().putInt(
+                        "bucketLineCap",
+                        bucketLineCap,
+                    ).apply()
+            }
             val commandError = McPlaysoundScan
                 .customCommandNameError(commandDraft)
             Column(
@@ -771,8 +787,10 @@ private fun TrackRow(
                     Ui2Slider(
                         value = bucketLineCap.toFloat(),
                         onValueChange = {
-                            bucketLineCap =
-                                (it / 500).roundToInt() * 500
+                            bucketLineCap = maxOf(
+                                100,
+                                (it / 100).roundToInt() * 100,
+                            )
                         },
                         onValueChangeFinished = {
                             // 落盘只在松手，不逐帧写 prefs
@@ -785,7 +803,7 @@ private fun TrackRow(
                                     bucketLineCap,
                                 ).apply()
                         },
-                        valueRange = 500f..8000f,
+                        valueRange = 100f..8000f,
                         modifier = Modifier.weight(1f)
                             .semantics {
                                 contentDescription =
@@ -795,20 +813,33 @@ private fun TrackRow(
                         inactiveTrack =
                             Win.TextDim.copy(alpha = 0.45f),
                     )
-                    DuetTextButton(text = "推荐", color = Win.AccentBright) { bucketLineCap = McPlaysoundScan
-                                .RECOMMENDED_BUCKET_LINE_CAP
-                            manageContext
-                                .getSharedPreferences(
-                                    "workshop",
-                                    Context.MODE_PRIVATE,
-                                ).edit().putInt(
-                                    "bucketLineCap",
-                                    bucketLineCap,
-                                ).apply() }
+                    DuetTextButton(
+                        text = "自动建议",
+                        color = Win.AccentBright,
+                    ) { persistBucketCap(recommendation.cap) }
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(
+                            rememberScrollState(),
+                        ),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                ) {
+                    for (option in McPlaysoundScan
+                        .BUCKET_LINE_CAP_OPTIONS) {
+                        Ui2Chip(
+                            if (option == recommendation.cap) {
+                                "$option 荐"
+                            } else {
+                                "$option"
+                            },
+                            bucketLineCap == option,
+                        ) { persistBucketCap(option) }
+                    }
                 }
                 Text(
-                    split.warning
-                        ?: "推荐最优 4000：文件尽量少，不卡不丢音。",
+                    split.warning ?: recommendation.reason,
                     color = Win.TextDim,
                     fontSize = 12.sp,
                 )

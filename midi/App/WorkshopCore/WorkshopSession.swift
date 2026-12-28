@@ -158,15 +158,15 @@ final class WCWorkshopSession: ObservableObject {
             TrackCommandStore.set(value, for: song.id)
         }
     }
-    /// 每桶行数（27.8.25）：默认推荐最优 4000，
-    /// 滑杆 500...8000，持久化；改它不重估算
+    /// 每桶行数（27.8.25）：无曲目默认 4000，
+    /// 有曲目自动建议取档；滑杆 100...8000，持久化
     /// （预估按 tick 分布实时模拟）。
     @Published var bucketLineCap: Int = {
         let saved = UserDefaults.standard
             .integer(forKey: "bucketLineCap")
         return saved == 0
             ? WCMcFolder.recommendedBucketLineCap
-            : min(max(saved, 500), 8000)
+            : min(max(saved, 100), 8000)
     }() {
         didSet {
             UserDefaults.standard.set(

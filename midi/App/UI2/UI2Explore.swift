@@ -1542,6 +1542,9 @@ extension UI2ExploreView {
             noteCount: track.noteCount,
             durationTicks: Int(track.duration * 20),
             bucketLineCap: cap)
+        let recommendation = WCMcFolder.recommendedSplit(
+            noteCount: track.noteCount,
+            durationTicks: Int(track.duration * 20))
         let draft = commandDrafts[track.id]
             ?? TrackCommandStore.get(track.id)
             ?? WCMcFolder.functionName(
@@ -1596,19 +1599,60 @@ extension UI2ExploreView {
                         get: { Double(cap) },
                         set: {
                             workshopSession.bucketLineCap =
-                                Int($0 / 500) * 500
+                                max(100, Int($0 / 100) * 100)
                         }),
-                    in: 500...8000, step: 500)
+                    in: 100...8000, step: 100)
                 .accessibilityLabel("每桶行数")
-                Button("推荐") {
+                Button("自动建议") {
                     workshopSession.bucketLineCap =
-                        WCMcFolder.recommendedBucketLineCap
+                        recommendation.cap
                 }
                 .scaledFont(size: 12, weight: .bold, relativeTo: .footnote)
                 .textButtonHitTarget()
             }
-            Text(split.warning
-                 ?? "推荐最优 4000：文件尽量少，不卡不丢音。")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(
+                        WCMcFolder.bucketLineCapOptions,
+                        id: \.self
+                    ) { option in
+                        Button {
+                            workshopSession.bucketLineCap =
+                                option
+                        } label: {
+                            Text(option
+                                == recommendation.cap
+                                ? "\(option) 荐"
+                                : "\(option)")
+                                .scaledFont(
+                                    size: 12,
+                                    weight: .semibold,
+                                    relativeTo: .footnote)
+                                .lineLimit(1)
+                                .foregroundStyle(
+                                    cap == option
+                                        ? DesignTokens
+                                            .primaryInk
+                                        : DesignTokens.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    cap == option
+                                        ? DesignTokens
+                                            .primaryFill
+                                        : DesignTokens.card,
+                                    in: Capsule())
+                                .contentShape(Capsule())
+                                .expandedTouchTarget(
+                                    vertical: 6)
+                        }
+                        .buttonStyle(
+                            PressScaleButtonStyle())
+                    }
+                }
+                .frame(height: 44)
+            }
+            Text(split.warning ?? recommendation.reason)
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }
