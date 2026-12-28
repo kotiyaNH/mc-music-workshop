@@ -1125,7 +1125,9 @@ struct TrackContextSheet: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollDismissesKeyboard(.interactively)
-        .presentationDetents([.fraction(0.68), .large])
+        .presentationDetents([.medium, .large])
+        .presentationBackgroundInteraction(
+            .enabled(upThrough: .medium))
         .presentationDragIndicator(.visible)
     }
 

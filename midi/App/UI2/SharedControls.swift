@@ -414,7 +414,10 @@ struct TrackLevelMeterH: View {
             ? (engine.parsed.map { coreLevel($0, channel: channel, at: clock.position) } ?? 0)
                 * Double(engine.channelVolume(channel))
             : 0
-        SegmentMeter(level: level, pal: pal)
+        // 电平表封顶 30fps：120Hz 屏不逐帧重绘
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+            SegmentMeter(level: level, pal: pal)
+        }
     }
 }
 
@@ -426,7 +429,9 @@ struct TrackLevelMeterV: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let pal = Palette(isDark: scheme == .dark)
-        SegmentMeter(level: level, pal: pal, vertical: true, segments: 18)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+            SegmentMeter(level: level, pal: pal, vertical: true, segments: 18)
+        }
     }
     private var level: Double {
         guard engine.isPlaying, let parsed = engine.parsed else { return 0 }

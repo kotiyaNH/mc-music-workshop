@@ -11,6 +11,9 @@ MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部
 - LiveActivity系统计时：新增Widget扩展（锁屏+灵动岛），状态只带倍速折算起止日期，Text/ProgressView timerInterval系统逐秒推进不手动刷；播放起、暂停/切曲/seek/变速随updateNowPlaying更新区间、停播结束。安卓胶囊inset：Dock底距取设计边距与导航栏inset较大者。tick叠加：prunedTickJSON同名注册去重保序双端，防tick函数双跑。selection稳定ID：色块/命令预览/信息行去offset改内容ID。面板两档：设置/方式/说明面板medium+large两档（横屏全高不变）。采样全局上限48k双端硬钳（iOS sessionRate、安卓原生率分支）。
 - 签名轮换留证明：docs/signing-rotation-proof.md 落现行debug证书SHA-256 f31b725b…与27.8.36包哈希、轮换须留旧/新指纹+lineage+双验摘录。重复音合并核对：选曲/扫描/函数三路径双端均已同tick同声同音高能量sqrt(Σv²)合并并计数上报，无漏路径，不重复造。
 - 采样率限幅同采样全局上限48k（SF2链偏好48k不变）。玻璃合并省GPU核对：iOS滚动雾已单层渐变+原生scrollEdge、Dock雾无材质层；安卓单环境光层半分辨率录制+缓存复用，无重复玻璃层可再合并。zoom转场：Dock封面钮matchedTransitionSource→播放页navigationTransition(.zoom)（手机/平板双源）。
+- 第18-21条审计：18横屏开关已全局UI2Landscape.isCompact(verticalSizeClass)单口径（iPhone横屏compact、iPad regular），紧凑版式各页已切单行/缩高。19电平表TimelineView封30fps（横/纵双表，橙线原已30fps）。20玻璃容器与历史翻车冲突不回归：不罩按钮层，玻璃各自non-interactive、命中层在上。21音符盒密堆不适用：本塔为命令块playsound塔、pitch直算不折叠为既定规矩，无音符盒模式，不折叠0-24。
+- 第22条安卓审计已符合：BlurEffect仅挂自录环境光快照层（半分辨率录制+缓存键复用），不读兄弟层；静态壁纸模糊预生成缓存。
+- 第23条全仓扫：面板5处全medium+large（Editors fraction改medium）；selection无下标ID（onboarding页序恒定除外）；玻璃层iOS单层glassEffect/材质雾、安卓单快照层；白字压最亮底黑0.55=4.69:1≥4.5（54%门槛4.588）。
 - SF2预载：双端启动后台整库加载选中库不分模式（iOS探针AVMIDIPlayer保留暖缓存、换库重预载；安卓句柄预装），首次切真实乐器不等加载，失败静默正式播放原回退链。
 - 升版27.8.38/build136/vc102配套同步+preflight 6ar门。held-back release.yml未碰。未验：双端编译CI首跑、真机空/小 db 文件加解密往返。
 
