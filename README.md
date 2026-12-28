@@ -1,6 +1,6 @@
 # 为解决问题的人打造的移动端应用
 
-![MC音乐工坊](docs/release-banner.webp)
+![MC音乐工坊](docs/release-banner.png)
 
 ## MC音乐工坊
 

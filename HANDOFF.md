@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · README/Release 横幅换随机游荡线条头图
+- kotiya 要求：头图只留口号居中不规则字、其它全删，线条改不规则游荡，每张图线条都不一样随机生成。新增 docs/make_release_banner.py（默认系统随机播种，每跑一次线条走向/打圈/粗细顺序/不规则字排版都不同，--seed 可复现某一张；7 根线随机边缘入场、曲率随机游走、横穿竖穿打圈后出屏，无图标无圆点）；连跑 3 张样本哈希全不同验证随机性，成品 docs/release-banner.png（1600×900）同步 ~/workspace/your_files/mc-2829-release-header.png。
+- README.md 与 docs/release-27.8.29.md 横幅引用同步改 release-banner.png，旧 docs/release-banner.webp（含旧图标+27.8.28 字样）删除。版本不变 27.8.29/build127/vc93，held-back workflow+release.yml 未碰未带；纯文档/图片改动不触发双端构建。
+
 ## 2026-12-28 · v27.8.29 双端首跑编译四错修复（本地提交未推送）
 - 安卓：Ui2CoverPicker produceState 委托 bitmap 不可 smartcast，落本地 shownBitmap；WindowFrame onStep 原误插标题栏 windowDragGesture（无此参），移至 ResizeHandle 调用点，读屏放大/缩小 40dp 动作真接通。
 - iOS：UI2Shell tabletForm ?? 比较加括号（优先级）；WorkshopUI doneCardView 调用参数序改 stale 在 saveState 前，与签名/另一调用点一致。
