@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.29 双端首跑编译四错修复（本地提交未推送）
+- 安卓：Ui2CoverPicker produceState 委托 bitmap 不可 smartcast，落本地 shownBitmap；WindowFrame onStep 原误插标题栏 windowDragGesture（无此参），移至 ResizeHandle 调用点，读屏放大/缩小 40dp 动作真接通。
+- iOS：UI2Shell tabletForm ?? 比较加括号（优先级）；WorkshopUI doneCardView 调用参数序改 stale 在 saveState 前，与签名/另一调用点一致。
+- 全仓同类扫：Kotlin 委托 smartcast 候选 10 处逐个核（均 !!/?:/orEmpty/等值，无需 smartcast）、when(委托枚举) 无 is 分支、Swift ?? 比较其余均已加括号或数值口径。preflight 新增 6ae 双端编译回归门，quick 全过（15s，版本 27.8.29/127/vc93）。held-back workflow+release.yml 未带。待父级推送重建双端验包。
+
 ## 2026-12-28 · v27.8.29 升版（五轮58提交已批准，本地提交未推送）
 - kotiya 已批准凌晨五轮审批清单全部执行。本批升版 27.8.29/build127/vc93：midi/project.yml、安卓 build.gradle.kts、preflight 期望值默认值三处同步；README 当前版本行、AGENT_HANDOVER 现行版本同步；新建 docs/release-27.8.29.md（口号首行，五轮要点：点按热区/读屏合并、顶栏方式隔离/弯音明示/完成卡指纹/保存分享取消/指令名与存档指纹、AA地板/壁纸遮罩/动画总闸/Dynamic Type、窄分屏段宽/iPad增列/形态滞回/IME挖孔/3D横屏/DAW最小高、封面异步解码/正则预编译/橙线30fps/死代码删约970行；头图用 docs/release-banner.webp，旧 27.8.28 头图含旧版本号不复用）；preflight 6t 口号门改查 release-27.8.29.md 首行。
 - held-back workflow+release.yml 未碰未带。下一步（父级）：推送 699729a..本提交触发双端构建，实时看双端进度，失败读日志修并删失败记录，验包（版本/包名/签名/包体/图标/最低系统）全过后发 27.8.29 正式版 Latest 并直发双包。单独项（R8/零圆点化/零调用API与Supabase骨架删）发版后单独推进不混批，ABI分包不做。

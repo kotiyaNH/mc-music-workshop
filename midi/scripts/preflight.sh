@@ -1190,6 +1190,27 @@ grep -q 'min_engine_version\\": \[1, 16, 0\]' midi/android/app/src/main/java/ci/
 ! grep -rq "modalCurve" midi/App --include=*.swift || bad "modalCurve死定义回潮"
 echo "夜审第5轮门通过"
 
+say "6ae. 双端编译回归门 (27.8.29首跑四错)"
+# 安卓委托属性不可smartcast: produceState bitmap须落本地val
+grep -q "val shownBitmap = bitmap" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2CoverPicker.kt || bad "CoverPicker委托smartcast回归"
+! grep -q "if (bitmap != null)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2CoverPicker.kt || bad "CoverPicker委托bitmap直用回归"
+# onStep只属ResizeHandle,不得传windowDragGesture(无此参)
+[ "$(grep -c "onStep = " midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt)" -eq 1 ] || bad "WindowFrame onStep调用点数目异常"
+grep -q "onStep: (Int) -> Unit" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "ResizeHandle onStep参数丢失"
+# iOS ??优先级: 比较须加括号,不得 tabletForm ?? shortSide >=
+grep -q "tabletForm ?? (shortSide >= 600)" midi/App/UI2/UI2Shell.swift || bad "tabletForm括号回归"
+# doneCardView参数序 stale在saveState前(两调用点)
+[ "$(grep -c "saveState:" midi/App/UI2/WorkshopUI.swift)" -ge 2 ] || bad "doneCard saveState调用丢失"
+python3 - <<'PYEOF' || bad "doneCardView参数序回归"
+import re,sys
+t=open("midi/App/UI2/WorkshopUI.swift").read()
+for m in re.finditer(r"doneCardView\((.*?)\) \{",t,re.S):
+    a=m.group(1)
+    if "stale:" in a and "saveState:" in a and a.index("saveState:")<a.index("stale:"):
+        sys.exit(1)
+PYEOF
+echo "双端编译回归门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

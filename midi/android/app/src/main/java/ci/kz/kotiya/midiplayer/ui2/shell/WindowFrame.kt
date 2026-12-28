@@ -381,33 +381,7 @@ fun Win2Frame(
                                             )
                                         }
                                     },
-                                    onStep = { dir ->
-                            // 读屏替代：放大/缩小各 40dp，
-                            // 同拖动钳制口径并落盘
-                            if (desktopWidthDp > 0f &&
-                                desktopHeightDp > 0f
-                            ) {
-                                val cur = displayRectNow.clamped(
-                                    minWFrac, minHFrac,
-                                    bottomLimit, keepXFrac,
-                                    keepYFrac, minYFrac,
-                                )
-                                gestureRect = cur.copy(
-                                    w = cur.w + dir * 40f /
-                                        desktopWidthDp,
-                                    h = cur.h + dir * 40f /
-                                        desktopHeightDp,
-                                ).clamped(
-                                    minWFrac, minHFrac,
-                                    bottomLimit, keepXFrac,
-                                    keepYFrac, minYFrac,
-                                )
-                                manager.focus(kind)
-                                manager.move(kind, gestureRect)
-                                manager.commitLayout()
-                            }
-                        },
-                        onEnd = { released ->
+                                    onEnd = { released ->
                                         dragging = false
                                         if (released) {
                                             manager.snapWindow(kind)
@@ -527,6 +501,33 @@ fun Win2Frame(
                                     bottomLimit = bottomLimit,
                                 )
                                 manager.move(kind, gestureRect)
+                            }
+                        },
+                        onStep = { dir ->
+                            // 读屏替代：放大/缩小各 40dp，
+                            // 同拖动钳制口径并落盘
+                            if (desktopWidthDp > 0f &&
+                                desktopHeightDp > 0f
+                            ) {
+                                val cur = displayRectNow
+                                    .clamped(
+                                        minWFrac, minHFrac,
+                                        bottomLimit, keepXFrac,
+                                        keepYFrac, minYFrac,
+                                    )
+                                gestureRect = cur.copy(
+                                    w = cur.w + dir * 40f /
+                                        desktopWidthDp,
+                                    h = cur.h + dir * 40f /
+                                        desktopHeightDp,
+                                ).clamped(
+                                    minWFrac, minHFrac,
+                                    bottomLimit, keepXFrac,
+                                    keepYFrac, minYFrac,
+                                )
+                                manager.focus(kind)
+                                manager.move(kind, gestureRect)
+                                manager.commitLayout()
                             }
                         },
                         onEnd = { released ->

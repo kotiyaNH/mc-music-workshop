@@ -641,7 +641,7 @@ struct UI2RootView: View {
                                 geo.size.height)
             let isTablet =
                 UIDevice.current.userInterfaceIdiom == .pad
-                && (tabletForm ?? shortSide >= 600)
+                && (tabletForm ?? (shortSide >= 600))
             ZStack {
                 UI2Backdrop()
                 if isTablet {

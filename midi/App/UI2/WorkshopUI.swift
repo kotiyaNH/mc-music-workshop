@@ -1756,11 +1756,6 @@ struct UI2WorkshopView: View {
                     && receipt.fileName.hasSuffix(".zip"))
             doneCardView(
                 card,
-                saveState: recordedReceiptIDs
-                    .contains(receipt.id)
-                    ? "已分享/保存（导出记录已落）"
-                    : "待保存/分享（生成完成不等于"
-                        + "已落到你手里）",
                 // 参数指纹：只比真正影响该产物形式
                 // 的参数；批量比勾选/曲名/指令名/
                 // 共享参数，不再整卡豁免。
@@ -1775,7 +1770,12 @@ struct UI2WorkshopView: View {
                         && session.commandStyle.resolve(
                             suggested: receipt.kind
                                 .suggestedSyntax)
-                            != receipt.syntax)) {
+                            != receipt.syntax),
+                saveState: recordedReceiptIDs
+                    .contains(receipt.id)
+                    ? "已分享/保存（导出记录已落）"
+                    : "待保存/分享（生成完成不等于"
+                        + "已落到你手里）") {
                 reshare(receipt)
             }
         } else if method == .archiveMusic,

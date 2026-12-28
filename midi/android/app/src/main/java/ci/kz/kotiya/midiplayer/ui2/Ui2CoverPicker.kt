@@ -315,9 +315,11 @@ private fun PresetThumb(presetId: String, modifier: Modifier) {
             }
         }
     }
-    if (bitmap != null) {
+    // 委托属性不能 smartcast，先落本地 val
+    val shownBitmap = bitmap
+    if (shownBitmap != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = shownBitmap.asImageBitmap(),
             contentDescription = "预制封面 $presetId",
             contentScale = ContentScale.Crop,
             modifier = modifier.aspectRatio(1f),
