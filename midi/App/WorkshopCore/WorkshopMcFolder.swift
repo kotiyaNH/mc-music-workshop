@@ -2948,6 +2948,7 @@ enum WCMcFolder {
             "scoreboard objectives add \(seen) dummy",
             "scoreboard objectives add \(ownerObjective) dummy",
             "gamerule maxcommandchainlength 1000000",
+            "gamerule functioncommandlimit 1000000",
             // 先清理其它歌：停掉正在响的音，owner
             // 改写后其它歌 tick 不再推进/发声。
             "stopsound @a",
@@ -3019,7 +3020,7 @@ enum WCMcFolder {
     /// ceil(总行数/2000) 桶。tick.json
     /// 常驻的 <base>_tick 只做单行门控 dispatch
     /// （有人在播本曲才进 <base>_sched），没播时
-    /// 每 tick 只求值两行目标初始化+一行门控，
+    /// 每 tick 只求值四行目标初始化+一行门控，
     /// 不再全量求值上百行 dispatch 拖慢世界；
     /// sched 顺序：初始化分数 -> 中途加入者同步（已停
     /// 标记 seen=1 者不拉回）-> 假持有者镜像 +1
@@ -3543,6 +3544,13 @@ enum WCMcFolder {
             "# \(commentSafe(base)) 调度（tick 门控进入，勿手动运行）"
                 + "（\(syntax.label)，tick.json 注册，"
                 + "勿手动运行）",
+            // 四目标先建齐再引用（同安卓 sched）：
+            // start 没跑过/目标被删时 players add 与
+            // 选择器 scores 引用不存在的目标会整行失效。
+            "scoreboard objectives add \(clock) dummy",
+            "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(seen) dummy",
+            "scoreboard objectives add \(ownerObjective) dummy",
             // 初始化：无分数者得 0（中途加入者识别）。
             "scoreboard players add @a \(playing) 0",
             "scoreboard players add @a \(seen) 0",
@@ -3601,7 +3609,7 @@ enum WCMcFolder {
             + "@a[scores={\(ownerObjective)=\(owner),"
             + "\(clock)=\(effectiveDuration + 1)..}] "
             + "\(playing) 0")
-        // 常驻 tick：两行目标初始化（门控选择器
+        // 常驻 tick：四行目标初始化（门控与 sched
         // 引用的目标必须存在）+ 单行门控 dispatch。
         // 没人在播本曲时上百行 dispatch/同步全部
         // 不求值；多首歌的包同时启用也不拖世界。
@@ -3609,7 +3617,9 @@ enum WCMcFolder {
             "# \(commentSafe(base)) 每 tick 门控"
                 + "（\(syntax.label)，tick.json 注册，"
                 + "勿手动运行）",
+            "scoreboard objectives add \(clock) dummy",
             "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(seen) dummy",
             "scoreboard objectives add \(ownerObjective) dummy",
             executeWrap(
                 syntax: syntax, selector: gate,
@@ -3967,6 +3977,7 @@ enum WCMcFolder {
             "scoreboard objectives add \(seen) dummy",
             "scoreboard objectives add \(ownerObjective) dummy",
             "gamerule maxcommandchainlength 1000000",
+            "gamerule functioncommandlimit 1000000",
             // 先清理其它歌再重置本曲
             "stopsound @a",
             "scoreboard players set @a \(clock) -1",
@@ -4009,7 +4020,7 @@ enum WCMcFolder {
         }
 
         // tick 门控 + sched 调度顺序与时长：
-        // 常驻 tick 只许两行目标初始化+单行门控
+        // 常驻 tick 只许四行目标初始化+单行门控
         // dispatch，全量调度在 sched 里。
         let tickLines = lines(tickName).filter {
             !$0.isEmpty && !$0.hasPrefix("#")
@@ -4028,6 +4039,10 @@ enum WCMcFolder {
                     volume: volume))
         }
         let tickExpected = [
+            "scoreboard objectives add \(clock) dummy",
+            "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(seen) dummy",
+            "scoreboard objectives add \(ownerObjective) dummy",
             "scoreboard players add @a \(playing) 0",
             "scoreboard players add @a \(seen) 0",
             "scoreboard players add @a \(ownerObjective) 0",
@@ -4045,7 +4060,9 @@ enum WCMcFolder {
                 + "= \(holder) \(clock)",
         ]
         let gateExpected = [
+            "scoreboard objectives add \(clock) dummy",
             "scoreboard objectives add \(playing) dummy",
+            "scoreboard objectives add \(seen) dummy",
             "scoreboard objectives add \(ownerObjective) dummy",
             wrap(gate, "function \(base)_sched"),
         ]

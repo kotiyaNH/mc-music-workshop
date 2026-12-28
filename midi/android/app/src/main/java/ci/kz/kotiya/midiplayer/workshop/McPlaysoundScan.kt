@@ -2961,6 +2961,7 @@ object McPlaysoundScan {
             "gamerule commandblockoutput false",
             "gamerule sendcommandfeedback false",
             "gamerule maxcommandchainlength 1000000",
+            "gamerule functioncommandlimit 1000000",
             "scoreboard objectives add $clock dummy",
             "scoreboard objectives add $playing dummy",
             "scoreboard objectives add $seen dummy",
@@ -3132,12 +3133,14 @@ object McPlaysoundScan {
                 "$clock=${endTick + 1}..}] $playing 0",
         )
         val schedText = schedLines.joinToString("\n") + "\n"
-        // 常驻 tick：两行目标初始化 + 单行门控
+        // 常驻 tick：四行目标初始化 + 单行门控
         // dispatch，没播时不全量求值上百行调度。
         val tickText = listOf(
             "# ${commentSafe(base)} 每 tick 门控" +
                 "（$syntaxLabel，tick.json 注册，勿手动运行）",
+            "scoreboard objectives add $clock dummy",
             "scoreboard objectives add $playing dummy",
+            "scoreboard objectives add $seen dummy",
             "scoreboard objectives add $OWNER_OBJECTIVE dummy",
             executeWrap(
                 syntax, gate, atEyeHeight = false,
@@ -3321,6 +3324,11 @@ object McPlaysoundScan {
             startText.contains(OWNER_OBJECTIVE) &&
                 startText.contains("stopsound @a"),
         ) { "行为包自检失败：start 未清理其它歌" }
+        require(
+            startText.contains(
+                "gamerule functioncommandlimit 1000000",
+            ),
+        ) { "行为包自检失败：start 缺 functioncommandlimit" }
         val stopText =
             text("functions/${base}_stop.mcfunction")
         require(
@@ -3331,17 +3339,42 @@ object McPlaysoundScan {
         val tickBody = tickText.lines().filter {
             it.isNotBlank() && !it.startsWith("#")
         }
+        val clockObj = "mcw_" + shortHash(base)
+        val playingObj = "${clockObj}p"
+        val seenObj = "${clockObj}s"
         require(
-            tickBody.size == 3 &&
+            tickBody.size == 5 &&
+                tickBody.take(4) == listOf(
+                    "scoreboard objectives add " +
+                        "$clockObj dummy",
+                    "scoreboard objectives add " +
+                        "$playingObj dummy",
+                    "scoreboard objectives add " +
+                        "$seenObj dummy",
+                    "scoreboard objectives add " +
+                        "$OWNER_OBJECTIVE dummy",
+                ) &&
                 tickBody.last().contains(
                     "function ${base}_sched",
                 ),
         ) {
-            "行为包自检失败：tick 不是单行门控 dispatch"
+            "行为包自检失败：tick 不是四目标+单行门控"
         }
         val schedText = text(
             "functions/${base}_sched.mcfunction",
         )
+        val schedHead = schedText.lines().filter {
+            it.isNotBlank() && !it.startsWith("#")
+        }.take(4)
+        require(
+            schedHead == listOf(
+                "scoreboard objectives add $clockObj dummy",
+                "scoreboard objectives add $playingObj dummy",
+                "scoreboard objectives add $seenObj dummy",
+                "scoreboard objectives add " +
+                    "$OWNER_OBJECTIVE dummy",
+            ),
+        ) { "行为包自检失败：sched 四目标未建齐" }
         val dispatch = schedText.lines().count {
             it.contains("function ${base}_b")
         }
@@ -3349,7 +3382,6 @@ object McPlaysoundScan {
             "导出自检没过：调度桶数不对（内部错误）"
         }
         // 调度范围真解析（同 iOS，防正则写错恒失败）
-        val clockObj = "mcw_" + shortHash(base)
         val rangeRe = Regex(
             Regex.escape(clockObj) + "=(\\d+)\\.\\.(\\d+)",
         )

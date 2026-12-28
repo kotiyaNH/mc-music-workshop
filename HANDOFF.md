@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.44 start补functioncommandlimit+iOS sched/tick四目标（本地待批准，未推）
+- start双端补 gamerule functioncommandlimit 1000000（紧随 maxcommandchainlength，生成+自检同步；单源 functionStartText/安卓 startText，导出与注入共用）。
+- iOS sched 原无 objectives add（players add/选择器引用不存在目标整行失效，安卓 sched 本有四目标）、tick 原只 playing/owner 两目标：双补齐 clock/playing/seen/owner 四目标；安卓 tick 同为两目标，配套同步补齐四目标。双端自检同步（iOS startExpected/sched顺序/gateExpected、安卓 start gamerule/tick五体/sched头四行）。
+- 升27.8.44/build142/vc108，preflight 6bb门（gamerule双端各2处、objectives iOS24/安卓20精确计数）。held-back release.yml未带。未验：CI编译、网易真机 functioncommandlimit 生效与播放。
+
 ## 2026-12-29 · v27.8.43 iOS同步+正式版
 - iOS packIdentity同步分钟三字节小版本+v2 UUID，注销清单补旧种子，自检拦版本段超255；Dock选中实底原样、根部主题墨色、平板窗口拖动松手吸附弹簧初速；回执本就跟主题。升27.8.43/build141，preflight iOS同步门。正式版v27.8.43双资产Latest，旧42保留。未验真机a6/观感。
 

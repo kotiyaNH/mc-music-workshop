@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.43}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-141}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-107}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.44}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-142}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-108}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1566,6 +1566,17 @@ grep -q "header:v2:" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS包
 grep -q "solidSelection: true" midi/App/UI2/UI2Shell.swift || bad "iOS任务栏原样丢失"
 grep -q "initialVelocity:" midi/App/UI2/UI2Shell.swift || bad "iOS拖动初速丢失"
 echo "27.8.43 iOS同步门通过"
+
+say "6bb. 27.8.44门:start补functioncommandlimit/iOS sched+tick四目标齐"
+# start 双端补 gamerule functioncommandlimit 1000000（生成+自检各1处=2）
+[ "$(grep -c 'gamerule functioncommandlimit 1000000' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "2" ] || bad "iOS start functioncommandlimit 生成/自检不齐"
+[ "$(grep -c 'gamerule functioncommandlimit 1000000' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt)" = "2" ] || bad "安卓 start functioncommandlimit 生成/自检不齐"
+# objectives 精确计数：iOS 生成 start/sched/tick 各4 + 自检 start/sched/tick 各4 =24
+# （iOS sched 原0处、tick 原2处，引用不存在目标整行失效）；安卓生成各4 + 自检 tick/sched 各4 =20
+[ "$(grep -c 'scoreboard objectives add' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "24" ] || bad "iOS objectives 不是24处(start/sched/tick生成+自检各四目标)"
+[ "$(grep -c 'scoreboard objectives add' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt)" = "20" ] || bad "安卓 objectives 不是20处(start/sched/tick生成+自检)"
+! grep -q "两行目标初始化" midi/App/WorkshopCore/WorkshopMcFolder.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "两行目标旧口径残留"
+echo "27.8.44 functioncommandlimit/四目标门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
