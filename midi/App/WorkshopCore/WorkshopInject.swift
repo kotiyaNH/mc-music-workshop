@@ -948,7 +948,12 @@ enum WCInjector {
         var removedPackDirs: [String] = []
         var prunedFunctionFiles: Set<String> = []
         var prunedTickJSON: [String: Data] = [:]
-        var staleUUIDs: Set<String> = [packUUID]
+        var staleUUIDs: Set<String> = [packUUID,
+            WCMcFolder.stableUUID(seed: "header:\(base)"),
+            WCMcFolder.stableUUID(
+                seed: "header:\(sanitized)"),
+            WCMcFolder.stableUUID(
+                seed: "header:v2:\(base)")]
         for (pack, stems) in packStems {
             let dir = packsPrefix + pack + "/"
             if dir == packDir { continue }

@@ -130,6 +130,7 @@ struct UI2RootContainer: View {
             }
         }
         .tint(themeStore.accentColor)
+        .foregroundStyle(DesignTokens.ink)
         .onAppear {
             // 冷启即恢复播放设置（循环/音量/移调/音色模式），
             // 不等进设置/播放页才 attach

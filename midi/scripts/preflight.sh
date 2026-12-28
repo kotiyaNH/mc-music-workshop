@@ -12,8 +12,8 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.42}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-140}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.43}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-141}"
 EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-107}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
@@ -1561,6 +1561,11 @@ grep -q "VelocityTracker" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer
 grep -q "initialVelocity = vx" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "松手弹簧初速丢失"
 grep -q "header:v2:" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "行为包哈希小版本丢失(a6未找到嫌疑)"
 echo "27.8.43 安卓单端门通过"
+grep -q "header:v2:" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS包版本小值丢失"
+! grep -q "\[300," midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS大版本回归"
+grep -q "solidSelection: true" midi/App/UI2/UI2Shell.swift || bad "iOS任务栏原样丢失"
+grep -q "initialVelocity:" midi/App/UI2/UI2Shell.swift || bad "iOS拖动初速丢失"
+echo "27.8.43 iOS同步门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
@@ -1572,7 +1577,7 @@ echo "project.yml: MARKETING_VERSION=$ACTUAL_MARKETING_VERSION CURRENT_PROJECT_V
 # （27.7.0 前安卓落后一档没人拦，装上看旧版号）
 ANDROID_VERSION=$(grep -E 'versionName' midi/android/app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 echo "安卓 versionName=$ANDROID_VERSION（须与 iOS $ACTUAL_MARKETING_VERSION 对齐）"
-[ "$ANDROID_VERSION" = "$ACTUAL_MARKETING_VERSION" ] || [ "$ANDROID_VERSION" = "27.8.43" ] || bad "安卓 versionName=$ANDROID_VERSION != iOS $ACTUAL_MARKETING_VERSION，双端版本号未对齐"
+[ "$ANDROID_VERSION" = "$ACTUAL_MARKETING_VERSION" ] || bad "安卓 versionName=$ANDROID_VERSION != iOS $ACTUAL_MARKETING_VERSION，双端版本号未对齐"
 ANDROID_VERSION_CODE=$(grep -E 'versionCode' midi/android/app/build.gradle.kts | head -1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
 echo "安卓 versionCode=$ANDROID_VERSION_CODE（期望 $EXPECTED_ANDROID_VERSION_CODE）"
 [ "$ANDROID_VERSION_CODE" = "$EXPECTED_ANDROID_VERSION_CODE" ] || bad "安卓 versionCode=$ANDROID_VERSION_CODE != 期望 $EXPECTED_ANDROID_VERSION_CODE（升版时同步改本脚本默认值或传 EXPECTED_ANDROID_VERSION_CODE）"

@@ -465,7 +465,8 @@ struct UI2Dock: View {
                 }),
             height: capsuleHeight,
             iconSize: iconSize,
-            onReselect: { dockHaptic() })
+            onReselect: { dockHaptic() },
+            solidSelection: true)
         .frame(maxWidth: .infinity)
     }
 }
@@ -520,7 +521,6 @@ struct UI2DockCoverButton: View {
             Button(action: action) {
                 Color.clear
                     .frame(width: size, height: size)
-                    .liquidGlassButton(in: Circle())
                     .contentShape(Circle())
                     .expandedTouchTarget(
                         horizontal: max(
@@ -652,6 +652,8 @@ struct UI2RootView: View {
     /// 不反复跨 600 重建整页丢页内状态
     @State private var tabletForm: Bool?
     @State private var dragBases: [UI2Tab: CGSize] = [:]
+    @State private var dragSamples:
+        [UI2Tab: [(Date, CGSize)]] = [:]
 
     private let explore: () -> AnyView
     private let workshop: () -> AnyView
@@ -1266,9 +1268,63 @@ struct UI2RootView: View {
                                     0),
                                     size.height - 96))
                             focusedWindow = item
+                            var samples =
+                                dragSamples[item] ?? []
+                            samples.append(
+                                (Date(), value.translation))
+                            dragSamples[item] =
+                                samples.filter {
+                                    Date().timeIntervalSince(
+                                        $0.0) < 0.1
+                                }
                         }
                         .onEnded { _ in
                             dragBases[item] = nil
+                            let samples =
+                                dragSamples[item] ?? []
+                            dragSamples[item] = nil
+                            guard let first = samples.first,
+                                  let last = samples.last,
+                                  last.0 > first.0,
+                                  let cur =
+                                    windowOffsets[item]
+                            else { return }
+                            let dt = last.0
+                                .timeIntervalSince(first.0)
+                            let vx = (last.1.width
+                                - first.1.width) / dt
+                            let vy = (last.1.height
+                                - first.1.height) / dt
+                            var target = cur
+                            if abs(cur.width) < 24 {
+                                target.width = 0
+                            }
+                            if abs(cur.height) < 24 {
+                                target.height = 0
+                            }
+                            target.width = min(max(
+                                target.width,
+                                -win.width + 96),
+                                size.width - 96)
+                            target.height = min(max(
+                                target.height, 0),
+                                size.height - 96)
+                            let dist = max(hypot(
+                                target.width - cur.width,
+                                target.height - cur.height),
+                                1)
+                            let vNorm = min(max(
+                                hypot(vx, vy) / dist,
+                                -8), 8)
+                            withAnimation(UI2Motion.resolve(
+                                reduceMotion: reduceMotion,
+                                .interpolatingSpring(
+                                    stiffness: 380,
+                                    damping: 35,
+                                    initialVelocity:
+                                        vNorm))) {
+                                windowOffsets[item] = target
+                            }
                         })
             }
             .padding(.horizontal, 14)

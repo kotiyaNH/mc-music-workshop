@@ -2062,23 +2062,22 @@ enum WCMcFolder {
         }
         let contentHash = String(
             format: "%016llx", hash)
-        // 行为包抬 version：旧哈希派生版本随机
-        // 大小，重导出可能比已装版低被游戏忽略。
-        // 改时间单调版：主段 300 高于旧哈希版
-        // 上限 256，后两段为 2020 年起秒数
-        // 高低 16 位，每秒必抬升（同分钟重导
-        // 不撞版，游戏不把新包当旧包忽略）。
-        let seconds = max(0, Int(
-            Date().timeIntervalSince1970)
-            - 1_577_836_800)
-        let version = [300, seconds >> 16,
-                       seconds & 0xFFFF]
+        // 版本字节安全单调版（27.8.43 P0 a6 未找到）：
+        // 大版本 大版本网易不认整包忽略；
+        // 改分钟三字节每段≤255，UUID 换 v2 种子
+        // 逃已装大版本降级忽略。
+        let minutes = max(0, Int(
+            Date().timeIntervalSince1970) / 60
+            - 26_297_280)
+        let version = [(minutes >> 16) & 0xFF,
+                       (minutes >> 8) & 0xFF,
+                       minutes & 0xFF]
         return (
             contentHash: contentHash,
             headerUUID: stableUUID(
-                seed: "header:\(base)"),
+                seed: "header:v2:\(base)"),
             moduleUUID: stableUUID(
-                seed: "module:\(base)"),
+                seed: "module:v2:\(base)"),
             version: version)
     }
 
@@ -3907,6 +3906,11 @@ enum WCMcFolder {
             let headerVersion = versionArray(header["version"])
             if headerVersion?.count != 3 {
                 add("manifest header version 不是三段")
+            }
+            if let headerVersion,
+               headerVersion.contains(
+                   where: { !(0...255).contains($0) }) {
+                add("manifest header version 段超字节")
             }
             if let expectedVersion,
                headerVersion != expectedVersion {

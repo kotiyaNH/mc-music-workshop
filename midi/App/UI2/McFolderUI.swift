@@ -548,7 +548,13 @@ final class WCMcFolderStore: ObservableObject {
                     isDirectory: true)
                 // 旧同名包 UUID 先读出（内容哈希变
                 // UUID 也变，注册里新旧一并清理）。
-                var staleUUIDs: Set<String> = [report.packUUID]
+                var staleUUIDs: Set<String> = [report.packUUID,
+                    WCMcFolder.stableUUID(
+                        seed: "header:\(base)"),
+                    WCMcFolder.stableUUID(
+                        seed: "header:\(WCMcFolder.sanitizedStem(ofBase: base))"),
+                    WCMcFolder.stableUUID(
+                        seed: "header:v2:\(base)")]
                 if let oldData = try? Data(contentsOf:
                         packDir.appendingPathComponent(
                             "manifest.json")),

@@ -1057,6 +1057,7 @@ struct GlassSegmentedBar<T: Hashable>: View {
     var fontSize: CGFloat = 17
     var iconSize: CGFloat = 20
     var onReselect: (() -> Void)? = nil
+    var solidSelection = false
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -1116,16 +1117,20 @@ struct GlassSegmentedBar<T: Hashable>: View {
             .frame(maxWidth: segmentWidth == nil
                    ? .infinity : nil)
             .background {
-                if selected {
+                if selected && solidSelection {
+                    Capsule()
+                        .fill(DesignTokens.barSelectedFill)
+                        .matchedGeometryEffect(
+                            id: "glassSegmentSlider",
+                            in: ns)
+                } else if selected {
                     // 选中 tint 玻璃滑块单源
                     Color.clear
                         .liquidSelectionSlider()
                         .matchedGeometryEffect(
                             id: "glassSegmentSlider",
                             in: ns)
-                } else {
-                    // Dock/顶栏每段本体 interactive
-                    // 玻璃（非容器罩整排）
+                } else if !solidSelection {
                     Color.clear
                         .liquidGlassButton(in: Capsule())
                 }
