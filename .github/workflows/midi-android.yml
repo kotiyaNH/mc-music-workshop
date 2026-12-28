@@ -52,15 +52,15 @@ jobs:
         # 别名是证书公开值 midiplayer（fixed.p12 friendlyName），
         # 不走 Secret：MCMUSIC_KEY_ALIAS 是旧应用那套，与本钥匙不配。
         ANDROID_KEY_ALIAS: midiplayer
-        ANDROID_KEY_PASSWORD: ${{ secrets.MCMUSIC_KEY_PASSWORD }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.MCMUSIC_KEYSTORE_PASSWORD }}
       run: |
         # pipefail 必开：gradlew | tee 时管道退出码默认取 tee 的，
         # Gradle 失败会被掩盖成 Build 步假成功（#97），Verify 步才找不到 APK。
         set -o pipefail
         # 固定签名：现成 keystore 文件 midi/signing/fixed.p12.b64
         # （历史 9466911）+ MCMUSIC_* Secrets 口令，指纹固定可覆盖安装。
-        # 注意：MCMUSIC 密码 Secret 须与 fixed.p12 配对（库/键同口令）；
-        # 旧应用那套密码会报 keystore password incorrect。
+        # 库/键口令同值，只用 MCMUSIC_KEYSTORE_PASSWORD 一个 Secret
+        # 同时作 key password，消除第二个错配点（KEY_PASSWORD 旧值未更新）。
         if [ -f ../signing/fixed.p12.b64 ]; then
           export ANDROID_KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
         else
@@ -68,7 +68,7 @@ jobs:
           exit 1
         fi
         if [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
-          echo "错误：MCMUSIC_KEYSTORE_PASSWORD Secret 未录入" >&2
+          echo "错误：固定签名口令缺失" >&2
           exit 1
         fi
         # 插件/依赖解析类网络失败（仓库里明明有却报 not found）重试，

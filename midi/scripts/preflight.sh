@@ -1506,6 +1506,8 @@ grep -q "ANDROID_KEY_ALIAS: midiplayer" .github/workflows/midi-android.yml || ba
 grep -q "signing/fixed.p12.b64" .github/workflows/midi-android.yml || bad "现成固定签名文件路径丢失"
 [ -s midi/signing/fixed.p12.b64 ] || bad "现成固定签名文件缺失"
 ! grep -q "secrets.ANDROID_KEYSTORE" .github/workflows/midi-android.yml || bad "新keystore方案残留"
+! grep -Eq 'signingEnv\("[^"]+",' midi/android/app/build.gradle.kts || bad "signingEnv一参函数被两参调用(旧名回退残留)"
+! grep -Eq 'signingEnv\("(KEYSTORE|KEY_)' midi/android/app/build.gradle.kts || bad "签名旧名环境变量回退残留"
 echo "27.8.41 套装派生/壁纸/签名门通过"
 
 say "6aw. Live Activity不常驻门 (27.8.41)"

@@ -7,28 +7,26 @@ plugins {
 
 // 固定签名：现成 keystore 文件 midi/signing/fixed.p12.b64
 // （历史 9466911）由 workflow 读入 ANDROID_KEYSTORE_B64，
-// 口令/别名走 GitHub Secrets MCMUSIC_KEYSTORE_PASSWORD /
-// MCMUSIC_KEY_ALIAS / MCMUSIC_KEY_PASSWORD，映射为下面变量名：
+// 口令只走 GitHub Secret MCMUSIC_KEYSTORE_PASSWORD（库/键同值），
+// 别名写死公开值 midiplayer，映射为下面变量名：
 //   ANDROID_KEYSTORE_B64       keystore（PKCS12）文件的 base64
 //   ANDROID_KEYSTORE_PASSWORD  keystore 口令
 //   ANDROID_KEY_ALIAS          密钥别名（缺省 midiplayer）
-//   ANDROID_KEY_PASSWORD       密钥口令（缺省同 keystore 口令）
-// 旧名 KEYSTORE_B64 / KEYSTORE_PASSWORD / KEY_ALIAS /
-// KEY_PASSWORD 仅作回退读取。
+//   ANDROID_KEY_PASSWORD       密钥口令（同 keystore 口令）
+// 单源：不读旧名环境变量回退。
 // 无密钥时 release 为未签名包不能直接安装；有密钥时
 // release/debug 同一把固定钥签名，可覆盖安装。
-fun signingEnv(primary: String, legacy: String): String? =
-    System.getenv(primary)?.takeIf { it.isNotBlank() }
-        ?: System.getenv(legacy)?.takeIf { it.isNotBlank() }
+fun signingEnv(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
 
-val keystoreB64 = signingEnv("ANDROID_KEYSTORE_B64", "KEYSTORE_B64")
+val keystoreB64 = signingEnv("ANDROID_KEYSTORE_B64")
     ?.replace(Regex("\\s"), "")
 val keystorePassword =
-    signingEnv("ANDROID_KEYSTORE_PASSWORD", "KEYSTORE_PASSWORD")
+    signingEnv("ANDROID_KEYSTORE_PASSWORD")
 val keyAliasEnv =
-    signingEnv("ANDROID_KEY_ALIAS", "KEY_ALIAS") ?: "midiplayer"
+    signingEnv("ANDROID_KEY_ALIAS") ?: "midiplayer"
 val keyPasswordEnv =
-    signingEnv("ANDROID_KEY_PASSWORD", "KEY_PASSWORD")
+    signingEnv("ANDROID_KEY_PASSWORD")
         ?: keystorePassword
 val releaseKeystoreFile =
     layout.buildDirectory.file("signing/release.p12").get().asFile
