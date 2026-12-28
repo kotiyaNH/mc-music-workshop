@@ -572,7 +572,7 @@ struct UI2SettingsSheet: View {
     @ViewBuilder
     private func group<Content: View>(
         _ title: String, icon: String, color: Color,
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         if phoneForm {
             // 手机模块卡：头一行（图标+标题）在卡内，

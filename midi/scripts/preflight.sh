@@ -1349,6 +1349,12 @@ grep -q "每玩家位置形态" midi/android/app/src/main/java/ci/kz/kotiya/midi
 grep -q "pitch > 0 && pitch <= 256" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS包自检pitch域丢失"
 echo "playsound pitch域+玩家位置门通过"
 
+say "6an. 编译修复门 SettingsUI escaping+Onboarding实验API (27.8.35)"
+grep -q "@ViewBuilder content: @escaping () -> Content" midi/App/UI2/SettingsUI.swift || bad "SettingsUI group content未标escaping传PhoneModule编译挂"
+grep -q "import androidx.compose.foundation.layout.ExperimentalLayoutApi" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "Ui2Onboarding缺ExperimentalLayoutApi import"
+grep -q "@OptIn(ExperimentalLayoutApi::class)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Onboarding.kt || bad "Ui2Onboarding systemBarsIgnoringVisibility未OptIn编译挂"
+echo "编译修复门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

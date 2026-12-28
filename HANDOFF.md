@@ -3,6 +3,9 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.34/35 双端编译修复二
+- CI 真错误：iOS SettingsUI:580 group 的 content 非 escaping 传 PhoneModule（@escaping）挂，标 @escaping；安卓 Ui2Onboarding:238 systemBarsIgnoringVisibility 实验 API 未 OptIn 挂，补 ExperimentalLayoutApi import+@OptIn（同 MainActivity 口径）。加 6an preflight 门防回归，版本不变推送重建。
+
 ## 2026-12-28 · v27.8.34/35 双端编译审计修复
 - 双线静态审计 0b7b380：iOS 14 个 Swift 文件无编译级错误；安卓 17 文件仅 1 处必挂——删红绿灯连带误删 WindowFrame 的 layout.width import，ResizeHandle 两处 .width(32.dp) 未解析。补回 import 并加 6al preflight 门防回归，随 27.8.35 一并推送重建。
 
