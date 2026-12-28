@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.30 安卓真错修复 OrCanceled/index推断+6ah门
+- 真错根因：Compose 库无 changedToUpOrCanceled 扩展（只有 changedToUp/Down 与 IgnoreConsumed 版，官方 API 参考核实），Ui2Slider 导入+调用未解析；LazyGrid count 版 items 是 LazyGridScope 成员函数，别名导入 gridItems 只带 List/Array 扩展重载，gridItems(filteredSongs.size) 两处 index 推断不出。
+- 修：Ui2Glass 滑杆抬起/取消收尾改 changedToUpIgnoreConsumed（轻点定值仍只认未消费真抬起 changedToUp）；McSimulator3D 拣选循环外层同改（取消退出循环不误选，内层拣选条件不变）；Ui2Workshop 批量歌单改 itemsIndexed 扩展（key 带 index+id 防重复 id 闪退不变）。同类全扫：OrCanceled 零残留、其余 gridItems 全 List 形、其余手势循环已用 !pressed 收尾。
+- preflight 新增 6ah 安卓真错回归门，quick 全过后提交推送重触发 CI。held-back workflow+release.yml 未碰。
+
 ## 2026-12-28 · v27.8.30 安卓CI首跑 tablet未解析转述核查+6ag门
 - 安卓构建 #123 失败，浏览器转述 Ui2AppShell.kt:147/154/161/170/180 Unresolved 'tablet' 5处；核查仓内无 Ui2AppShell 文件、无裸 tablet 标识符、路径包名与仓结构（midi/android + ci.kz.kotiya）对不上，转述失真，真错误未留存（失败记录已删）。
 - 同类全扫实证：tabletMode 定义 Dock.kt ShellDock 参数、引用 Dock 内 2 处 + ShellRoot 传参齐全；任务栏 taskbarMembers/lastMinimized/reportTaskbarIcon/genieTargetDp 定义引用齐全；Mochi 0.7.0 AAR 实查 PaletteStyle、ColorSchemeMode.System/Light/Dark、MochiChipColors、MochiSwitch/Segmented/Checkbox defaults colors 参数、MochiButton/Chip/Switch colors 参数全存在且参数名一致；0.8.1 已删 MochiProgressBar/MochiRoundedRectangle/MochiCapsule/mochiGlassMaterials 等旧 API，不可升版，双模块继续同钉 0.7.0。

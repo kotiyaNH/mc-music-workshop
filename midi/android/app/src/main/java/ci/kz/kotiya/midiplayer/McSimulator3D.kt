@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -1227,8 +1228,12 @@ private fun FpCanvas(
                             .firstOrNull { it.id == down.id }
                         if (change == null) {
                             done = true
-                        } else if (change.changedToUp()) {
-                            // 仅真抬起拣选，父级滚动抢走手势的
+                        } else if (
+                            change.changedToUpIgnoreConsumed()
+                        ) {
+                            // 抬起/取消都退出循环(库无
+                            // OrCanceled 版扩展);仅未消费
+                            // 真抬起拣选，父级抢走手势的
                             // cancel 不误选
                             if (change.changedToUp() && !dragging &&
                                 change.uptimeMillis - startMs < 500 &&

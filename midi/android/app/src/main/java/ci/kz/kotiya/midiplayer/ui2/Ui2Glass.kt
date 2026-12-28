@@ -44,7 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -504,7 +504,14 @@ internal fun Ui2Slider(
                                 if (locked) finishedNow?.invoke()
                                 dragValue = null
                                 done = true
-                            } else if (change.changedToUpOrCanceled()) {
+                            // 库无 OrCanceled 版扩展:
+                            // IgnoreConsumed 版 previousPressed
+                            // && !pressed,抬起/取消(哪怕已被
+                            // 父级消费)都收尾;轻点定值仍只认
+                            // 未消费的真抬起 changedToUp
+                            } else if (
+                                change.changedToUpIgnoreConsumed()
+                            ) {
                                 if (locked) {
                                     val v = valueAt(change.position.x)
                                     dragValue = v

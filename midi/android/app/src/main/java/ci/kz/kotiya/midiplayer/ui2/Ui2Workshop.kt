@@ -28,7 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -4362,14 +4362,17 @@ internal fun Ui2WorkshopPanel(
                             // key 带下标：曲库出现重复 id
                             // 时纯 id key 会让 LazyGrid
                             // 抛重复 key 闪退
-                            gridItems(
-                                filteredSongs.size,
-                                key = { index ->
-                                    filteredSongs[index].id +
-                                        "#" + index
+                            // count 版 items 是 LazyGridScope
+                            // 成员函数,别名导入只带扩展重载,
+                            // gridItems(size) 推断不出 index;
+                            // 用 itemsIndexed 扩展,index/item
+                            // 类型由 List 重载定死
+                            gridItemsIndexed(
+                                filteredSongs,
+                                key = { index, item ->
+                                    item.id + "#" + index
                                 },
-                            ) { index ->
-                                val item = filteredSongs[index]
+                            ) { _, item ->
                                         val sel = item.id == song.id
                                         MochiSurface(
                                             modifier = Modifier

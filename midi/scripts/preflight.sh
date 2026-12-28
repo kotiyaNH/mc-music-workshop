@@ -1233,6 +1233,22 @@ grep -q 'mochi-compose:0.7.0' midi/android/app/build.gradle.kts || bad "mochi-co
 grep -q 'mochi-icons:0.7.0' midi/android/app/build.gradle.kts || bad "mochi-icons版本漂移(须与compose同钉0.7.0)"
 echo "平板任务栏解析门通过"
 
+say "6ah. 安卓真错回归门 (27.8.30 CI: OrCanceled/index推断)"
+# 真错1: Compose库无 changedToUpOrCanceled/changedToDownOrCanceled
+# 扩展(只有 changedToUp/Down 与 IgnoreConsumed 版),Ui2Slider
+# 导入+调用未解析。抬起/取消收尾一律 changedToUpIgnoreConsumed
+# (previousPressed && !pressed),轻点/拣选仍只认未消费真抬起。
+# 真错2: LazyGrid count版 items 是 LazyGridScope 成员函数,
+# 别名导入 gridItems 只带 List/Array 扩展重载,gridItems(size)
+# 两处 index 推断不出;带下标一律 itemsIndexed 扩展。
+! grep -rn "changedToUpOrCanceled\|changedToDownOrCanceled" midi/android/app/src/main/java --include='*.kt' | grep -q . || bad "OrCanceled版扩展不存在(库无此API)"
+grep -q "changedToUpIgnoreConsumed()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "Ui2Slider抬起/取消收尾丢失"
+grep -q "changedToUpIgnoreConsumed()" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/McSimulator3D.kt || bad "模拟器抬起/取消退出丢失"
+! grep -rn -A1 "gridItems(" midi/android/app/src/main/java --include='*.kt' | grep -q "\.size," || bad "gridItems(count)别名推断不出index(改itemsIndexed)"
+grep -q "itemsIndexed as gridItemsIndexed" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊gridItemsIndexed导入丢失"
+grep -q "key = { index, item ->" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "工坊批量歌单index/item key丢失"
+echo "安卓真错回归门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
