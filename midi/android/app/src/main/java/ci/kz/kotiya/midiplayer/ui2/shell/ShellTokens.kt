@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import android.os.Build
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.compositionLocalOf
 
@@ -112,29 +113,43 @@ object ShellTokens {
         get() = if (Win.isDark) Color.Black.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.10f)
 
     /**
-     * 玻璃底色不透明度随模糊强度变化：旧版固定 0.62/0.78，
-     * 底布又是平滑渐变，滑杆从 25 拉到 100 几乎看不出差别。
-     * 现在模糊越大底色越透、采样色块越明显；0% 或 API<31
-     * 无真模糊时保持高不透明保可读。25% 约 0.73/0.82。
+     * 玻璃底色不透明度：无壁纸实底 1（零模糊层，
+     * 见 windowGlassBlur）；有壁纸才随模糊强度变透、
+     * 透出已模糊的壁纸色块。地板按 veil 兜底后
+     * 实算（深色底布值 ≤0.42、浅色 ≥0.61）：聚焦
+     * 0.62 时白字 ≥9.9:1、次级字 ≥6.7:1（深），
+     * 主字 ≥10:1（浅），远超 AA；旧地板 0.78/0.82
+     * 把模糊壁纸压得看不见。0% 或 API<31 无真模糊
+     * 时 0.92 保可读（锐利壁纸不透字）。
      */
     val GlassTintAlphaFocused: Float
         get() = glassAlpha(focused = true)
     val GlassTintAlphaUnfocused: Float
         get() = glassAlpha(focused = false)
     val StartMenuTintAlpha: Float
-        get() = if (Build.VERSION.SDK_INT < 31) {
-            0.92f
-        } else {
-            (0.88f - 0.34f * blurFraction()).coerceAtLeast(0.72f)
+        get() = when {
+            !Ui2WallpaperStore.hasWallpaper -> 1f
+            Build.VERSION.SDK_INT < 31 ||
+                DesktopStore.config.blurPercent <= 0f -> 0.92f
+            else -> (0.84f - 0.34f * blurFraction())
+                .coerceAtLeast(0.62f)
         }
 
     private fun blurFraction(): Float =
         (DesktopStore.config.blurPercent / 100f).coerceIn(0f, 1f)
 
     private fun glassAlpha(focused: Boolean): Float {
-        if (Build.VERSION.SDK_INT < 31) return 0.92f
+        if (!Ui2WallpaperStore.hasWallpaper) return 1f
+        if (Build.VERSION.SDK_INT < 31 ||
+            DesktopStore.config.blurPercent <= 0f
+        ) {
+            return 0.92f
+        }
         val t = blurFraction()
-        // AA 地板：亮壁纸上 tint 太透白字跌到 2.7:1，聚焦≥0.78/非聚焦≥0.82
-        return if (focused) (0.82f - 0.38f * t).coerceAtLeast(0.78f) else (0.90f - 0.34f * t).coerceAtLeast(0.82f)
+        return if (focused) {
+            (0.80f - 0.38f * t).coerceAtLeast(0.62f)
+        } else {
+            (0.86f - 0.34f * t).coerceAtLeast(0.68f)
+        }
     }
 }

@@ -41,6 +41,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.collections.immutable.persistentListOf
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDropdownDefaults
@@ -485,18 +490,138 @@ internal object Ui2AccentStore {
         if (dark) suite.canvasDarkHex else suite.canvasLightHex,
     )
 
-    // ---- 黑白灰中性派生（单源）----
+    // ---- 套装派生（单源）----
     // mono 时界面色一律走 121212 系灰阶（深）/ F7F7F7
     // 系灰阶（浅）：画布 121212、玻璃/卡 1E1E1E、
     // 柔卡 2A2A2A、强卡 333333；浅色卡 FFFFFF、
-    // 柔卡 EDEDED、强卡 E0E0E0。非 mono 原样返回，
-    // 现行暖色/套装色零变化。功能色（红绿灯/彩虹卡/
-    // 封面/状态）不经此处、保留彩色。
-    /** mono 时换中性色，非 mono 保持 [color] 原值。 */
-    fun monoOr(color: Color, mono: Color): Color =
-        if (isMono) mono else color
+    // 柔卡 EDEDED、强卡 E0E0E0。
+    // 非 mono 的彩色套装（睡莲/雾粉/鼠尾草/雾蓝灰/
+    // 暖金）走 suiteDerived：写死的暖中性色（33291F/
+    // 2B231D/241D18/F5F0E9/2D2520/EDE2D3 等）按套装
+    // 色相派生、保明度与色度，只换色相，卡片/侧栏/
+    // 底栏/玻璃零暖棕残留；陶土橙品牌色精确映射到
+    // 套装线色/强调/次强调。duet（默认）与 custom
+    // （只换强调色、底色不动）原样返回，零变化。
+    // 功能色（红绿灯/彩虹卡/封面/状态/警告）饱和且
+    // 非品牌色不经派生、保留原色。
+    /** 当前是否走彩色套装派生（mono/duet/custom 不派生）。 */
+    val derivesSuite: Boolean
+        get() = !isMono && !isCustom &&
+            accentID != MonetSuite.fallback.id
 
-    /** mono 时按深浅换中性色，非 mono 保持原值。 */
+    /** HSL 三元组：色相 0~360 / 饱和 0~1 / 明度 0~1。 */
+    private fun hslOf(color: Color): Triple<Float, Float, Float> {
+        val maxC = max(color.red, max(color.green, color.blue))
+        val minC = min(color.red, min(color.green, color.blue))
+        val light = (maxC + minC) / 2f
+        val chroma = maxC - minC
+        if (chroma <= 0f) return Triple(0f, 0f, light)
+        val sat = chroma / (1f - abs(2f * light - 1f))
+            .coerceAtLeast(0.0001f)
+        val hue = when (maxC) {
+            color.red -> 60f * (((color.green - color.blue) /
+                chroma) % 6f)
+            color.green -> 60f * ((color.blue - color.red) /
+                chroma + 2f)
+            else -> 60f * ((color.red - color.green) /
+                chroma + 4f)
+        }
+        return Triple((hue + 360f) % 360f, sat, light)
+    }
+
+    private fun colorOfHsl(
+        hue: Float,
+        sat: Float,
+        light: Float,
+        alpha: Float,
+    ): Color {
+        val chroma = (1f - abs(2f * light - 1f)) * sat
+        val x = chroma * (1f - abs((hue / 60f) % 2f - 1f))
+        val m = light - chroma / 2f
+        val (r, g, b) = when {
+            hue < 60f -> Triple(chroma, x, 0f)
+            hue < 120f -> Triple(x, chroma, 0f)
+            hue < 180f -> Triple(0f, chroma, x)
+            hue < 240f -> Triple(0f, x, chroma)
+            hue < 300f -> Triple(x, 0f, chroma)
+            else -> Triple(chroma, 0f, x)
+        }
+        return Color(r + m, g + m, b + m, alpha)
+    }
+
+    /** 饱和色派生的饱和缩放：套装强调饱和 / 陶土橙
+     *  线色饱和（雾蓝灰约 0.48，磁贴/品牌色派生后
+     *  落在套装雾度内，不抢成高饱和蓝）。 */
+    private fun saturationScale(): Float {
+        val suiteSat = hslOf(hexColor(suite.accentDarkHex)).second
+        val duetSat = hslOf(hexColor(0xD97757)).second
+        return (suiteSat / duetSat).coerceIn(0.35f, 1f)
+    }
+
+    /**
+     * 暖色按套装色相派生（保明度）：暖中性（色度
+     * ≤0.17）保饱和只转色相，色度不变；暖饱和
+     * （5A3A28 类）饱和按套装雾度缩放。陶土橙品牌
+     * 色精确映射语义色。非暖/无色度原样。
+     * 例（雾蓝灰 h≈210）：33291F→1F2A33、
+     * 2B231D→1D242B、F5F0E9→E9EFF5、
+     * EDE2D3→D3E1ED、2D2520→20272D。
+     */
+    fun suiteDerived(color: Color): Color {
+        if (!derivesSuite) return color
+        val rgb = ((color.red * 255f).roundToInt() shl 16) or
+            ((color.green * 255f).roundToInt() shl 8) or
+            (color.blue * 255f).roundToInt()
+        when (rgb) {
+            // 陶土橙线色 -> 套装线色
+            0xD97757 -> return lineColor.copy(alpha = color.alpha)
+            // 陶土金次线 -> 套装次强调（深值）
+            0xC9A227 -> return secondary(dark = true)
+                .copy(alpha = color.alpha)
+            // 浅色强调档 -> 套装浅色强调
+            0xB44A24, 0x9E4020 -> return accent(dark = false)
+                .copy(alpha = color.alpha)
+            // 深色强调亮档 -> 套装深色强调
+            0xF0A583 -> return accent(dark = true)
+                .copy(alpha = color.alpha)
+        }
+        val maxC = max(color.red, max(color.green, color.blue))
+        val minC = min(color.red, min(color.green, color.blue))
+        val chroma = maxC - minC
+        if (chroma <= 0.02f) return color
+        val (hue, sat, light) = hslOf(color)
+        if (hue !in 5f..65f) return color
+        val suiteHue = hslOf(hexColor(suite.lineHex)).first
+        val newSat = if (chroma <= 0.17f) {
+            sat
+        } else {
+            sat * saturationScale()
+        }
+        return colorOfHsl(suiteHue, newSat, light, color.alpha)
+    }
+
+    /**
+     * 底栏/开始菜单图标磁贴派生：mono 去色保明度；
+     * 彩色套装全色相转套装色相（保明度、饱和按
+     * 套装雾度缩放），磁贴靠明度差区分、不再一排
+     * 暖棕；duet/custom 原色。
+     */
+    fun suiteTile(color: Color): Color {
+        if (isMono) return monoGrayscale(color)
+        if (!derivesSuite) return color
+        val (_, sat, light) = hslOf(color)
+        val suiteHue = hslOf(hexColor(suite.lineHex)).first
+        return colorOfHsl(
+            suiteHue, sat * saturationScale(), light, color.alpha,
+        )
+    }
+
+    /** mono 时换中性色；彩色套装时暖色派生；
+     *  duet/custom 保持 [color] 原值。 */
+    fun monoOr(color: Color, mono: Color): Color =
+        if (isMono) mono else suiteDerived(color)
+
+    /** mono 时按深浅换中性色；其余同 [monoOr]。 */
     fun monoOr(
         color: Color,
         dark: Boolean,
@@ -505,7 +630,7 @@ internal object Ui2AccentStore {
     ): Color = if (isMono) {
         hexColor(if (dark) monoDarkHex else monoLightHex)
     } else {
-        color
+        suiteDerived(color)
     }
 
     /** mono 时去色保明度（磁贴/环境光等靠明度区分处），
@@ -561,7 +686,7 @@ internal object Win {
                 },
             )
         } else {
-            palette.toolBar
+            Ui2AccentStore.suiteDerived(palette.toolBar)
         }
     val Panel: Color get() = palette.panel
     val PanelHigh: Color get() = palette.panelHigh
@@ -573,19 +698,19 @@ internal object Win {
         get() = if (Ui2AccentStore.isMono) {
             hexColor(if (isDark) 0xF2F2F2 else 0x1C1C1E)
         } else {
-            palette.textMain
+            Ui2AccentStore.suiteDerived(palette.textMain)
         }
     val TextDim: Color
         get() = if (Ui2AccentStore.isMono) {
             hexColor(if (isDark) 0xC7C7CC else 0x48484A)
         } else {
-            palette.textDim
+            Ui2AccentStore.suiteDerived(palette.textDim)
         }
     val TextDisabled: Color
         get() = if (Ui2AccentStore.isMono) {
             hexColor(if (isDark) 0xAEAEB2 else 0x636366)
         } else {
-            palette.textDisabled
+            Ui2AccentStore.suiteDerived(palette.textDisabled)
         }
     /** 画布底随套装倾向（自定义恒默认暖黑/奶油纸） */
     val DisplayBg: Color get() = Ui2AccentStore.canvas(isDark)
@@ -614,7 +739,8 @@ internal object Win {
         get() = Ui2AccentStore.monoOr(
             palette.lyricBg, isDark, 0x1E1E1E, 0xEDEDED,
         )
-    val LyricFg: Color get() = palette.lyricFg
+    val LyricFg: Color
+        get() = Ui2AccentStore.suiteDerived(palette.lyricFg)
     val CloseHover: Color get() = palette.closeHover
     val LaneEven: Color
         get() = Ui2AccentStore.monoOr(
@@ -628,7 +754,8 @@ internal object Win {
         get() = Ui2AccentStore.monoOr(
             palette.gridLine, isDark, 0x3A3A3A, 0xD9D9D9,
         )
-    val RollWhiteRow: Color get() = palette.rollWhiteRow
+    val RollWhiteRow: Color
+        get() = Ui2AccentStore.suiteDerived(palette.rollWhiteRow)
     val RollBlackRow: Color
         get() = Ui2AccentStore.monoOr(
             palette.rollBlackRow, isDark, 0x222222, 0xE6E6E6,
@@ -641,7 +768,8 @@ internal object Win {
         get() = Ui2AccentStore.monoOr(
             palette.keyBlack, isDark, 0x1C1C1C, 0x222222,
         )
-    val KeyLabel: Color get() = palette.keyLabel
+    val KeyLabel: Color
+        get() = Ui2AccentStore.suiteDerived(palette.keyLabel)
     val Playhead: Color get() = palette.playhead
     val Green: Color get() = palette.green
     val GreenSoft: Color get() = palette.greenSoft
@@ -652,84 +780,104 @@ internal object Win {
     val GlassHighlight: Color
         get() = if (isDark) Color.White.copy(alpha = 0.30f)
                 else Color.Black.copy(alpha = 0.16f)
-    /** 窗口毛玻璃（真 backdrop）：底色 alpha 随模糊强度
-     *  映射 0.90-(blur/30)*0.05（默认 12%→0.88，
-     *  30%→0.85 下限），滑杆越大玻璃越透、采样模糊越
-     *  明显。26.4.5 的 0.58~0.78 太透：采样层当时只有
-     *  桌面，下层窗口文字锐利透出叠字。现采样层含全部
-     *  下层窗口（壳层采样），下层先
-     *  被真模糊成色块；底色再兜底 ≥85%，即使某机型
-     *  RenderEffect 没画出来，下层文字也只剩 ≤15%
-     *  对比、不可读，模糊色块仍透得出。模糊 0% 真关：
-     *  不画模糊层且底色 94%；API <31 无 RenderEffect，
+    /** 浅色玻璃基色：彩色套装走套装浅画布（雾蓝灰
+     *  F4F6F8 类），duet/custom/mono 保持纯白不变。 */
+    private val glassLightBase: Color
+        get() = if (Ui2AccentStore.derivesSuite) {
+            Ui2AccentStore.canvas(dark = false)
+        } else {
+            Color.White
+        }
+    /** 窗口毛玻璃（真 backdrop）：无壁纸时零模糊层
+     *  （windowGlassBlur 直接 return）且底色实底
+     *  alpha=1，不假装透玻璃；仅有壁纸才采样模糊，
+     *  alpha 随模糊强度 0.80→0.66（25%→0.683，
+     *  ≥30%→0.66），透出已模糊的壁纸色块。对比度
+     *  实算（壁纸 veil 深 0.58/浅 0.62 兜底后）：
+     *  深色最亮壁纸下底布值 ≤0.42，玻璃 0.66 叠
+     *  面板色后白字 ≥11:1、次级字 ≥7.6:1；浅色最暗
+     *  壁纸下底布值 ≥0.61，玻璃 0.66 后主字 ≥10:1。
+     *  壁纸在但模糊 0% 真关：不画模糊层、底色 94%
+     *  防锐利壁纸透字；API <31 无 RenderEffect，
      *  底色 92%。 */
     val WindowGlass: Color
         get() {
             val blur = DesktopStore.config.blurPercent
             val a = when {
+                !Ui2WallpaperStore.hasWallpaper -> 1f
                 blur <= 0f -> 0.94f
                 android.os.Build.VERSION.SDK_INT >= 31 ->
-                    0.88f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
+                    0.80f - (blur.coerceIn(0f, 30f) / 30f) * 0.14f
                 else -> 0.92f
             }
             return if (isDark) {
                 hexColor(Ui2AccentStore.suite.panelDarkHex)
                     .copy(alpha = a)
             } else {
-                Color.White.copy(alpha = a)
+                glassLightBase.copy(alpha = a)
             }
         }
-    /** 模块卡填充：60% 不透明，与 ≥85% 窗口底叠加后
-     *  约 94% 覆盖，卡内文字对比保可读，卡间隙仍透出
-     *  采样模糊色块。26.4.5 的 45% 叠 0.58~0.78 窗口
-     *  底太透，下层文字透进卡内叠字。 */
+    /** 模块卡填充：无壁纸实底 alpha=1；有壁纸 55%
+     *  不透明，与窗口玻璃底叠加后约 85%+ 覆盖，卡内
+     *  文字对比保可读，卡间隙透出采样模糊色块。
+     *  深色 33291F 经 monoOr 按套装派生（雾蓝灰
+     *  1F2933），零暖棕残留。 */
     val CardFill: Color
-        get() = Ui2AccentStore.monoOr(
-            if (isDark) {
-                Color(0xFF33291F).copy(alpha = 0.55f)
-            } else {
-                Color.White.copy(alpha = 0.55f)
-            },
-            Ui2AccentStore.monoCardSoft(isDark)
-                .copy(alpha = 0.55f),
-        )
+        get() {
+            val a = Ui2WallpaperStore.glassAlpha(0.55f)
+            return Ui2AccentStore.monoOr(
+                if (isDark) {
+                    Color(0xFF33291F).copy(alpha = a)
+                } else {
+                    glassLightBase.copy(alpha = a)
+                },
+                Ui2AccentStore.monoCardSoft(isDark)
+                    .copy(alpha = a),
+            )
+        }
     /** 选中态底（26.4.0 合并）：全界面选中只用这一档中性灰，
      *  GreenSoft 仅作旧名保留给工坊面板，值与此一致。 */
     val SelectedSoft: Color get() = palette.greenSoft
     /** 悬浮条玻璃（任务栏/菜单栏/工具栏/桌面小部件）：
-     *  88% 不透明，浮在桌面/窗口之上保文字对比（无真
-     *  模糊层可用，旧 78% 下层文字透出叠字）。 */
+     *  无壁纸实底 alpha=1；有壁纸深 78%/浅 85%，
+     *  浮在壁纸之上保文字对比。深色 2B231D 经
+     *  monoOr 按套装派生（雾蓝灰 1D242B）。 */
     val BarGlass: Color
-        get() = Ui2AccentStore.monoOr(
-            if (isDark) {
-                Color(0xFF2B231D).copy(alpha = 0.78f)
-            } else {
-                Color.White.copy(alpha = 0.85f)
-            },
-            Ui2AccentStore.monoGlass(isDark).copy(
-                alpha = if (isDark) 0.78f else 0.85f,
-            ),
-        )
-    /** 对话框/菜单玻璃：90% 不透明，透一点底色有玻璃感又不糊字。 */
+        get() {
+            val a = Ui2WallpaperStore.glassAlpha(
+                if (isDark) 0.78f else 0.85f,
+            )
+            return Ui2AccentStore.monoOr(
+                if (isDark) {
+                    Color(0xFF2B231D).copy(alpha = a)
+                } else {
+                    glassLightBase.copy(alpha = a)
+                },
+                Ui2AccentStore.monoGlass(isDark).copy(alpha = a),
+            )
+        }
+    /** 对话框/菜单玻璃：无壁纸实底 alpha=1；有壁纸
+     *  90%→82% 随模糊变透，透一点底色有玻璃感
+     *  又不糊字。 */
     val DialogGlass: Color
         get() {
             // 对话框是独立窗口，采不到主窗口桌面采样层（真
-            // 模糊只给窗内表面），这里
-            // 只让底色随模糊强度变透 0.90→0.82 保持语义
-            // 一致；API <31 / 模糊关时 92% 半透明降级保可读。
+            // 模糊只给窗内表面），这里只让底色随模糊强度
+            // 变透保持语义一致；API <31 / 模糊关时 92%
+            // 半透明降级保可读；无壁纸直接实底。
             val blur = DesktopStore.config.blurPercent
-            val a = if (blur > 0f &&
-                android.os.Build.VERSION.SDK_INT >= 31
-            ) {
-                0.90f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
-            } else {
-                0.92f
+            val a = when {
+                !Ui2WallpaperStore.hasWallpaper -> 1f
+                blur > 0f &&
+                    android.os.Build.VERSION.SDK_INT >= 31 ->
+                    0.90f - (blur.coerceIn(0f, 30f) / 30f) * 0.08f
+                else -> 0.92f
             }
             return Ui2AccentStore.monoOr(
                 if (isDark) {
                     Color(0xFF2B231D).copy(alpha = a)
                 } else {
-                    Color.White.copy(alpha = a)
+                    glassLightBase.copy(alpha = a)
                 },
                 Ui2AccentStore.monoGlass(isDark)
                     .copy(alpha = a),

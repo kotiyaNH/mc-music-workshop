@@ -1572,7 +1572,7 @@ struct WCMcFolderSection: View {
         let capped = min(alpha, 0.22)
         return colorScheme == .light
             ? DesignTokens.ink.opacity(capped * 0.55)
-            : Color.white.opacity(capped)
+            : DesignTokens.suiteGlassTint.opacity(capped)
     }
     /// 确认合并为单个 confirmationDialog+枚举：
     /// 同一视图挂多个呈现修饰符会互相吞，

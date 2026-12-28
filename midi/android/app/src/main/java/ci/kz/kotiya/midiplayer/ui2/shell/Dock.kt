@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.ExportHistoryStore
 import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import androidx.compose.runtime.State
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -144,8 +145,11 @@ fun Win2Kind.iconName(): String = when (this) {
 }
 
 private fun Win2Kind.tileColor(): Color =
-    // mono 磁贴去色保明度差，白图标仍可辨；非 mono 原色
-    Ui2AccentStore.monoGrayscale(when (this) {
+    // mono 磁贴去色保明度差；彩色套装全转套装色相
+    // （保明度、饱和按套装雾度），底栏零暖棕残留；
+    // duet/custom 原色。白图标压派生色仍可辨
+    // （明度不变）。
+    Ui2AccentStore.suiteTile(when (this) {
     Win2Kind.LIBRARY -> Color(0xFF8A4B2A)
     Win2Kind.WORKSHOP -> Color(0xFFB44A24)
     Win2Kind.SEARCH -> Color(0xFF7A5A2E)
@@ -354,7 +358,14 @@ fun ShellDock(
             // tint 无模糊，与窗口/开始菜单不一致）；有模糊垫底
             // tint 略降透出环境光，API<31 自动降级纯 tint。
             .windowGlassBlur(ambient, ShellTokens.DockCorner.value) { false }
-            .background(ShellTokens.GlassTint.copy(alpha = 0.60f)) // tint 抬高：图标/底线在亮壁纸上可辨
+            // 无壁纸实底 alpha=1（零模糊层）；有壁纸
+            // 0.60 透出模糊壁纸，图标/底线仍可辨
+            // （veil 兜底后白图标 ≥10:1）
+            .background(
+                ShellTokens.GlassTint.copy(
+                    alpha = Ui2WallpaperStore.glassAlpha(0.60f),
+                ),
+            )
             .padding(horizontal = ShellTokens.TitleGap),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ShellTokens.IconGap),
@@ -1341,7 +1352,8 @@ fun StartMenu(
                             initials = "K",
                             size = 36.dp,
                             // 头像实色陶土橙，不做棕青渐变；
-                            // mono 换深灰（白字 K 仍可辨）
+                            // mono 换深灰，彩色套装经 monoOr
+                            // 派生为套装线色（白字 K 仍可辨）
                             background = androidx.compose.ui.graphics
                                 .SolidColor(
                                     Ui2AccentStore.monoOr(
@@ -1612,8 +1624,9 @@ private fun RecommendRow(
             MochiSurface(
                 modifier = Modifier.size(32.dp),
                 shape = MochiRoundedRectangle(ShellTokens.CornerSmall),
-                // mono 推荐图标砖去色保明度，非 mono 原色
-                color = Ui2AccentStore.monoGrayscale(accent),
+                // mono 去色保明度；彩色套装转套装色相，
+                // duet/custom 原色（同底栏磁贴口径）
+                color = Ui2AccentStore.suiteTile(accent),
                 contentColor = Color.White,
             ) {
                 Box(

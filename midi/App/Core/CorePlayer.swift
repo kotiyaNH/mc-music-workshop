@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import UIKit
 
 // MARK: - Core 播放引擎（全重写路1）
 // 双音色：音符盒（CoreNoteBlockSynth 事件调度）/ SF2
@@ -622,6 +623,9 @@ final class CorePlayer: ObservableObject {
     init() {
         installObservers()
         installRemoteCommands()
+        // 启动清上次划掉/杀进程遗留的灵动岛，
+        // 未在播不留孤儿、不叠加重复活动
+        LiveActivityManager.cleanupOrphans()
     }
 
     // MARK: 加载 / 队列
@@ -1223,6 +1227,14 @@ final class CorePlayer: ObservableObject {
     func stopPlayback() {
         pause()
         seek(to: 0)
+        // 停止立即结束灵动岛+释放音频会话，
+        // 不留后台常驻（旧版 pause+seek 反而
+        // sync 更新活动，岛一直挂着）
+        LiveActivityManager.end()
+        MPNowPlayingInfoCenter.default()
+            .nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: .notifyOthersOnDeactivation)
     }
 
     func seek(to time: Double) {
@@ -1359,8 +1371,11 @@ final class CorePlayer: ObservableObject {
                          startAt: 0, queueIndexOverride: 0,
                          autoAdvance: auto)
         } else {
+            // 队列播完：立即结束灵动岛，不暂停
+            // 挂岛等过期
             pause()
             seek(to: 0)
+            LiveActivityManager.end()
         }
     }
 
@@ -3966,6 +3981,33 @@ final class CorePlayer: ObservableObject {
 
     private func installObservers() {
         let center = NotificationCenter.default
+        // kotiya 口径：退出了就不要在后台。
+        // 退后台且未在播（非主动留后台播放）：
+        // 立即结束灵动岛+释放音频会话；
+        // 真在播才保留后台播放与灵动岛。
+        // 正常退出同理。划掉应用系统不给回调，
+        // 靠暂停 5 分钟过期+下次启动清孤儿兜底。
+        for name in [
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification,
+        ] {
+            observerTokens.append(center.addObserver(
+                forName: name, object: nil,
+                queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          !self.wantsPlayback else { return }
+                    LiveActivityManager.end()
+                    MPNowPlayingInfoCenter.default()
+                        .nowPlayingInfo = nil
+                    try? AVAudioSession.sharedInstance()
+                        .setActive(
+                            false,
+                            options:
+                                .notifyOthersOnDeactivation)
+                }
+            })
+        }
         observerTokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil, queue: .main) { [weak self] note in

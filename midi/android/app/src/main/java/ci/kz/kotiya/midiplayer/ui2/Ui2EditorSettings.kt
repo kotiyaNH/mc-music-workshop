@@ -112,6 +112,7 @@ import ui.feice.mochi.basic.MochiSurface
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import ui.feice.mochi.basic.MochiVerticalDivider
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
@@ -1822,7 +1823,10 @@ private fun Ui2SetThemeGrid(
 /** 极光底 + 磨砂罩：模糊越大罩越厚、下层线条越淡。 */
 @Composable
 private fun Ui2SetFrostCanvas(percent: Float, modifier: Modifier) {
-    val t = (percent / 100f).coerceIn(0f, 1f)
+    // sqrt 映射加强低段（同壁纸模糊口径）：10% 时
+    // t≈0.32、25% 时 t=0.5，磨砂罩与线条衰减在
+    // 低段就明显，不再拉到高段才看得出差别
+    val t = sqrt((percent / 100f).coerceIn(0f, 1f))
     Canvas(modifier) {
         val w = size.width
         val h = size.height

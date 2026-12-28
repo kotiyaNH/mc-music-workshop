@@ -187,16 +187,29 @@ struct Palette {
     let isDark: Bool
 
     /// 黑白灰（单色风格/黑白灰套装）零暖色：
-    /// 下列暖白/暖墨/暖卡双态换中性灰阶，
-    /// 非 mono 原值逐字不变；绿/红状态色保留。
+    /// 下列暖白/暖墨/暖卡双态换中性灰阶；
+    /// duet 原值逐字不变；其余套装/自定义
+    /// 经 derivedHex 按套装色相保明度派生
+    /// （卡片/侧栏/底栏/玻璃零暖棕）；
+    /// 绿/红状态色不走 pick，恒保留。
     private var mono: Bool {
         UI2ThemeStore.shared.isMonoAppearance
     }
     private func pick(_ dark: Int, _ light: Int,
                       monoDark: Int,
                       monoLight: Int) -> Color {
-        hex(mono ? (isDark ? monoDark : monoLight)
-                 : (isDark ? dark : light))
+        if mono {
+            return hex(isDark ? monoDark : monoLight)
+        }
+        return Color(hex: DesignTokens.derivedHex(
+            UInt32(clamping: isDark ? dark : light)))
+    }
+    /// 无自定义壁纸时零模糊层：material 返回
+    /// nil、窗底 tint 实底（见 blurMaterial /
+    /// windowGlass）。读持久化标记快照，
+    /// 不跨 MainActor 隔离。
+    private var hasWallpaper: Bool {
+        UI2WallpaperStore.hasImageSnapshot
     }
 
     // 桌面 / 外壳（黑白灰：深色近黑层级 / 浅色反转近白层级，
@@ -222,17 +235,23 @@ struct Palette {
     }
     /// 玻璃胶囊（26.3.0）：半透明填充 + 顶部高光发丝，无硬边框；
     /// 层级靠透明度与光感，不靠描边。浅色为白玻璃。
-    var glassFill: Color { isDark ? Color.white.opacity(0.12)
-                                  : Color.white.opacity(0.35) }
-    var glassHighlight: Color { isDark ? Color.white.opacity(0.22)
-                                       : Color.black.opacity(0.10) }
+    var glassFill: Color {
+        DesignTokens.suiteGlassTint
+            .opacity(isDark ? 0.12 : 0.35)
+    }
+    var glassHighlight: Color {
+        isDark ? DesignTokens.suiteGlassTint.opacity(0.22)
+               : DesignTokens.suiteGlassInk.opacity(0.10)
+    }
     /// 窗口毛玻璃 tint（叠在 material 之上的一层）：静态值
     /// = 默认 12% 档 0.54，供无设置上下文处（标题栏等叠在
     /// 窗底之上的层）使用；带设置处走 windowGlass(blurPercent:)。
+    /// 无壁纸时实底（opacity 1）：底下只有画布，
+    /// 半透 tint + material 是白叠模糊层。
     var windowGlass: Color {
         pick(0x0B0B0D, 0xFFFFFF,
              monoDark: 0x0A0A0A, monoLight: 0xFFFFFF)
-            .opacity(0.54)
+            .opacity(hasWallpaper ? 0.54 : 1.0)
     }
     /// 模糊设置（0~30%，与安卓 percent 语义对齐）：material
     /// 五档 + tint 不透明度连续插值，滑杆每 1% 都有可见变化
@@ -251,6 +270,9 @@ struct Palette {
         percent.isFinite ? min(30, max(0, percent)) : 12
     }
     func blurMaterial(blurPercent: Double) -> Material? {
+        // 无壁纸零模糊层：无可模糊的下层内容，
+        // material 一律 nil，窗底走实底 tint
+        guard hasWallpaper else { return nil }
         switch clampedBlur(blurPercent) {
         case ..<0.5: return nil
         case ..<6: return .ultraThinMaterial
@@ -265,6 +287,8 @@ struct Palette {
     /// windowGlass 默认档一致）；material 同步升档补覆盖，
     /// 等效覆盖不随滑杆塌陷成透字。
     func windowGlassOpacity(blurPercent: Double) -> Double {
+        // 无壁纸实底，与 blurMaterial nil 配套
+        guard hasWallpaper else { return 1.0 }
         let percent = clampedBlur(blurPercent)
         guard percent >= 0.5 else { return 1.0 }
         return 0.68 - (percent / 30.0) * 0.34
@@ -382,8 +406,10 @@ struct Palette {
     /// 选中浅灰底（26.4.0 同安卓 greenSoft 值：深色白 16% /
     /// 浅色黑 10%）：选中 chip / 已覆盖行 / 收藏选中底，
     /// 绿只留状态点，不再铺选中底色。
-    var greenSoft: Color { isDark ? Color.white.opacity(0.16)
-                                  : Color.black.opacity(0.10) }
+    var greenSoft: Color {
+        isDark ? DesignTokens.suiteGlassTint.opacity(0.16)
+               : DesignTokens.suiteGlassInk.opacity(0.10)
+    }
     var onAccent: Color { isDark ? hex(0x111111) : .white }
     var playGreen: Color { accent } // 主操作填充（名沿旧，值已中性）
     // 浅 danger 旧 C04545 压浅面板 4.43:1，
@@ -684,11 +710,11 @@ struct ModuleCard<Content: View, Trailing: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
-                .fill(Color.white.opacity(
+                .fill(DesignTokens.suiteGlassTint.opacity(
                     pal.isDark ? 0.10 : 0.32))
         }
         .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius, style: .continuous)
-            .stroke(Color.white.opacity(pal.isDark ? 0.22 : 0.55),
+            .stroke(DesignTokens.suiteGlassTint.opacity(pal.isDark ? 0.22 : 0.55),
                     lineWidth: 1))
         .moduleEntrance(entranceIndex)
     }
@@ -864,12 +890,12 @@ struct BentoTile: View {
             .background {
                 RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                  style: .continuous)
-                    .fill(Color.white.opacity(
+                    .fill(DesignTokens.suiteGlassTint.opacity(
                         pal.isDark ? 0.11 : 0.34))
             }
             .overlay(RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                       style: .continuous)
-                .stroke(Color.white.opacity(
+                .stroke(DesignTokens.suiteGlassTint.opacity(
                     pal.isDark ? 0.24 : 0.60), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius,
                                            style: .continuous))

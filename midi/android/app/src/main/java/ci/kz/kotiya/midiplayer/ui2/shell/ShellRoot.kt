@@ -53,6 +53,7 @@ import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 import ci.kz.kotiya.midiplayer.Win
+import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiSurface
@@ -293,8 +294,12 @@ fun ShellRoot(
                                     shape = MochiRoundedRectangle(
                                         ShellTokens.CornerSmall,
                                     ),
+                                    // 无壁纸实底，有壁纸透玻璃
                                     color = ShellTokens.GlassTint
-                                        .copy(alpha = 0.72f),
+                                        .copy(
+                                            alpha = Ui2WallpaperStore
+                                                .glassAlpha(0.72f),
+                                        ),
                                     contentColor =
                                         ShellTokens.TextPrimary,
                                 ) {
@@ -381,7 +386,10 @@ fun ShellRoot(
                         }
                     },
                 shape = MochiRoundedRectangle(ShellTokens.CornerMedium),
-                color = ShellTokens.GlassTint.copy(alpha = 0.78f),
+                // 无壁纸实底，有壁纸透玻璃
+                color = ShellTokens.GlassTint.copy(
+                    alpha = Ui2WallpaperStore.glassAlpha(0.78f),
+                ),
                 contentColor = ShellTokens.TextPrimary,
                 onClick = onCoverClick,
             ) {

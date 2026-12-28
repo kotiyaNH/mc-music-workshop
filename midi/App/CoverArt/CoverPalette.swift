@@ -11,12 +11,49 @@ struct CoverPalette: Equatable {
     let cardBottomMeltColor: Color
     let accentColor: Color
 
-    /// idle 无封面兜底：非 mono 烟熏陶土，
-    /// 黑白灰换黑曜石银灰（封面派生环境光
-    /// 属功能色保留，只中性化无来源兜底）
+    /// idle 无封面兜底随外观套装：陶土橙烟熏
+    /// 陶土、睡莲暮紫、雾粉酒红、鼠尾草抹茶、
+    /// 雾蓝灰银灰、暖金暗金，黑白灰黑曜石
+    /// 银灰（封面派生环境光属功能色保留，
+    /// 只套装化无来源兜底，零暖棕残留）
     static var fallback: CoverPalette {
-        UI2ThemeStore.shared.isMonoAppearance
-            ? curated[11] : curated[5]
+        let store = UI2ThemeStore.shared
+        if store.isMonoAppearance { return curated[11] }
+        switch store.accentID {
+        case "lily": return curated[6]
+        case "rose": return curated[10]
+        case "willow": return curated[9]
+        case "cobalt": return curated[11]
+        case "wheat": return curated[7]
+        case UI2ThemeStore.customID:
+            // 自定义按种子色相分桶，无彩种子走银灰
+            let hex = store.customHex
+            let r = Double((hex >> 16) & 0xFF) / 255
+            let g = Double((hex >> 8) & 0xFF) / 255
+            let b = Double(hex & 0xFF) / 255
+            let mx = Swift.max(r, g, b)
+            let mn = Swift.min(r, g, b)
+            guard mx - mn > 0.03 else { return curated[11] }
+            let delta = mx - mn
+            var hue: Double
+            if mx == r {
+                hue = 60 * ((g - b) / delta)
+                    .truncatingRemainder(dividingBy: 6)
+            } else if mx == g {
+                hue = 60 * ((b - r) / delta + 2)
+            } else {
+                hue = 60 * ((r - g) / delta + 4)
+            }
+            if hue < 0 { hue += 360 }
+            switch hue {
+            case ..<20, 330...: return curated[10]
+            case ..<45: return curated[5]
+            case ..<75: return curated[7]
+            case ..<170: return curated[9]
+            default: return curated[6]
+            }
+        default: return curated[5]
+        }
     }
 }
 

@@ -129,6 +129,9 @@ struct UI2SettingsSheet: View {
     @AppStorage("themeModeV3") private var themeModeRaw =
         ThemeMode.system.rawValue
     @ObservedObject private var desktop = DesktopStore.shared
+    /// 窗口模糊仅壁纸时生效：无壁纸禁用滑杆
+    @ObservedObject private var wallpaper =
+        UI2WallpaperStore.shared
     /// 显示歌词（同旧键，播放页读同一 AppStorage）
     @AppStorage("showLyrics") private var showLyrics = true
     /// 主音量拖动预览：松手才提交（真实乐器重建防逐帧）。
@@ -757,7 +760,7 @@ struct UI2SettingsSheet: View {
             }
             // 莫奈套装 + 自定义色（单色时禁用并注明）：
             // 点选整套生效（强调/次强调/底色倾向），
-            // 自定义在套装之外、只换强调色。
+            // 自定义按种子色相整套派生中性值。
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("外观套装")
@@ -818,10 +821,14 @@ struct UI2SettingsSheet: View {
                        })
                     .tint(DesignTokens.accent)
                     .accessibilityLabel("窗口模糊")
-                Text("0% 关闭，默认 25%")
+                    .disabled(!wallpaper.hasImage)
+                Text(wallpaper.hasImage
+                     ? "0% 关闭，默认 25%"
+                     : "设置壁纸后生效，无壁纸时不叠模糊层")
                     .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
+            .opacity(wallpaper.hasImage ? 1 : 0.55)
             // 桌面壁纸（相册选图/模糊/压暗/恢复默认，
             // 实现见 UI2Wallpaper.swift）
             UI2WallpaperSettingsSection()
@@ -975,8 +982,9 @@ struct UI2SettingsSheet: View {
 
     /// 自定义颜色（套装之外）：系统 ColorPicker
     /// 选种子色，生效值经 AccentContrast 钳制保
-    /// 双模式 AA（过浅压深/过深提亮，底色不动）；
-    /// 选色即切到自定义并持久化，重启保留。
+    /// 双模式 AA（过浅压深/过深提亮），中性值
+    /// 按种子色相整套派生；选色即切到自定义
+    /// 并持久化，重启保留。
     private var customColorRow: some View {
         let selected = themeStore.isCustom
         return HStack(spacing: 12) {
@@ -996,7 +1004,7 @@ struct UI2SettingsSheet: View {
                                     ? .bold : .medium,
                                 relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.ink)
-                Text(selected ? "使用中" : "只换强调色")
+                Text(selected ? "使用中" : "整套跟随色相")
                     .scaledFont(size: 12, weight: .regular,
                                 relativeTo: .footnote)
                     .foregroundStyle(

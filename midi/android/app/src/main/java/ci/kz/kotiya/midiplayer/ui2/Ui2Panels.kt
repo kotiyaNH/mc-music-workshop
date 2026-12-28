@@ -1900,12 +1900,12 @@ internal fun Ui2ScorePanel(
             shape = Ui2CardShape,
             color = Ui2AccentStore.monoOr(
                 if (Win.isDark) {
-                    Color(0xFF241D18).copy(alpha = 0.96f)
+                    Color(0xFF241D18).copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
                 } else {
-                    Color(0xFFFFFCF7).copy(alpha = 0.96f)
+                    Color(0xFFFFFCF7).copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
                 },
                 Ui2AccentStore.monoCard(Win.isDark)
-                    .copy(alpha = 0.96f),
+                    .copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f)),
             ),
             contentColor = Win.TextMain,
         ) {

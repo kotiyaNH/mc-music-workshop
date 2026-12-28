@@ -12,8 +12,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -35,10 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.Win
@@ -50,6 +54,7 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,26 +69,42 @@ import kotlinx.coroutines.withContext
  *
  * 壁纸模糊实现：把原图降采样成小图再由 GPU 双线性放大铺满
  * （真模糊、API 26+ 全可用，不依赖 RenderEffect）；模糊值
- * 越大小图越小。窗口模糊是另一条（DesktopStore.blurPercent
- * 0~100，默认 25），勿混。
+ * 越大小图越小，映射走 sqrt 加强低段（10% 也明显糊）。
+ * 窗口模糊是另一条（DesktopStore.blurPercent 0~100，
+ * 默认 25），且仅有壁纸时才画模糊层，勿混。
+ * 裁切取景：cropZoom 1~3 + cropFocusX/Y 0~1 持久化，
+ * 设置预览拖动/双指缩放调整，底布与预览共用
+ * [ui2WallpaperCropRect] 同一裁切数学。
  */
 internal data class Ui2WallpaperState(
     val hasImage: Boolean = false,
-    /** 壁纸模糊 0~100，默认 10（轻糊保图标/文字对比） */
+    /** 壁纸模糊 0~100，默认 40（明显糊、壁纸只作底色块） */
     val blurPercent: Float = Ui2WallpaperStore.DEFAULT_BLUR,
     /** 壁纸压暗 0~100，默认 30 */
     val dimPercent: Float = Ui2WallpaperStore.DEFAULT_DIM,
+    /** 裁切缩放 1~3，默认 1（铺满裁剪） */
+    val cropZoom: Float = Ui2WallpaperStore.DEFAULT_CROP_ZOOM,
+    /** 裁切焦点横 0~1，默认 0.5 居中 */
+    val cropFocusX: Float = Ui2WallpaperStore.DEFAULT_CROP_FOCUS,
+    /** 裁切焦点纵 0~1，默认 0.5 居中 */
+    val cropFocusY: Float = Ui2WallpaperStore.DEFAULT_CROP_FOCUS,
     /** 换图/恢复默认时自增，消费方据此重读位图 */
     val version: Long = 0L,
 )
 
 internal object Ui2WallpaperStore {
-    const val DEFAULT_BLUR = 10f
+    const val DEFAULT_BLUR = 40f
     const val DEFAULT_DIM = 30f
+    const val DEFAULT_CROP_ZOOM = 1f
+    const val DEFAULT_CROP_FOCUS = 0.5f
+    const val MAX_CROP_ZOOM = 3f
     private const val PREFS = "ui2_wallpaper"
     private const val KEY_HAS = "has_image"
     private const val KEY_BLUR = "blur_percent"
     private const val KEY_DIM = "dim_percent"
+    private const val KEY_CROP_ZOOM = "crop_zoom"
+    private const val KEY_CROP_FOCUS_X = "crop_focus_x"
+    private const val KEY_CROP_FOCUS_Y = "crop_focus_y"
     private const val FILE_NAME = "ui2_wallpaper.jpg"
     private const val MAX_DIM = 2048
     private const val MAX_IMPORT_BYTES = 160L * 1024L * 1024L
@@ -117,6 +138,19 @@ internal object Ui2WallpaperStore {
                 dimPercent = prefs.getFloat(KEY_DIM, DEFAULT_DIM)
                     .takeIf { it.isFinite() }?.coerceIn(0f, 100f)
                     ?: DEFAULT_DIM,
+                cropZoom = prefs.getFloat(
+                    KEY_CROP_ZOOM, DEFAULT_CROP_ZOOM,
+                ).takeIf { it.isFinite() }
+                    ?.coerceIn(1f, MAX_CROP_ZOOM)
+                    ?: DEFAULT_CROP_ZOOM,
+                cropFocusX = prefs.getFloat(
+                    KEY_CROP_FOCUS_X, DEFAULT_CROP_FOCUS,
+                ).takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                    ?: DEFAULT_CROP_FOCUS,
+                cropFocusY = prefs.getFloat(
+                    KEY_CROP_FOCUS_Y, DEFAULT_CROP_FOCUS,
+                ).takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                    ?: DEFAULT_CROP_FOCUS,
                 version = 1L,
             )
             if (has) {
@@ -166,6 +200,53 @@ internal object Ui2WallpaperStore {
         if (persist) prefs()?.edit()?.putFloat(KEY_DIM, clamped)?.apply()
     }
 
+    /** 是否有自定义壁纸（玻璃模糊/实底的总开关，
+     *  MainActivity 冷启动已 ensureInit）。 */
+    val hasWallpaper: Boolean get() = state.hasImage
+
+    /** 玻璃 alpha：无壁纸实底 1（零模糊层不假装透），
+     *  有壁纸才用调用方的半透明值透出模糊壁纸。 */
+    fun glassAlpha(alpha: Float): Float =
+        if (hasWallpaper) alpha else 1f
+
+    private val cropPersistHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val cropPersistRunnable = Runnable { persistCrop() }
+
+    /** 裁切取景：拖动/缩放中 persist=false 实时跟随，
+     *  400ms 防抖落盘；滑杆松手显式 persistCrop。 */
+    fun setCrop(
+        zoom: Float = state.cropZoom,
+        focusX: Float = state.cropFocusX,
+        focusY: Float = state.cropFocusY,
+        persist: Boolean = false,
+    ) {
+        state = state.copy(
+            cropZoom = zoom.takeIf { it.isFinite() }
+                ?.coerceIn(1f, MAX_CROP_ZOOM)
+                ?: DEFAULT_CROP_ZOOM,
+            cropFocusX = focusX.takeIf { it.isFinite() }
+                ?.coerceIn(0f, 1f) ?: DEFAULT_CROP_FOCUS,
+            cropFocusY = focusY.takeIf { it.isFinite() }
+                ?.coerceIn(0f, 1f) ?: DEFAULT_CROP_FOCUS,
+        )
+        if (persist) {
+            persistCrop()
+        } else {
+            cropPersistHandler.removeCallbacks(cropPersistRunnable)
+            cropPersistHandler.postDelayed(cropPersistRunnable, 400L)
+        }
+    }
+
+    fun persistCrop() {
+        cropPersistHandler.removeCallbacks(cropPersistRunnable)
+        prefs()?.edit()
+            ?.putFloat(KEY_CROP_ZOOM, state.cropZoom)
+            ?.putFloat(KEY_CROP_FOCUS_X, state.cropFocusX)
+            ?.putFloat(KEY_CROP_FOCUS_Y, state.cropFocusY)
+            ?.apply()
+    }
+
     /** 恢复默认：删图 + 模糊/压暗回默认，桌面回环境光底布。 */
     fun reset() {
         val ctx = appContext ?: return
@@ -175,10 +256,14 @@ internal object Ui2WallpaperStore {
         original = null
         displayBitmap = null
         state = Ui2WallpaperState(version = state.version + 1)
+        cropPersistHandler.removeCallbacks(cropPersistRunnable)
         prefs()?.edit()
             ?.putBoolean(KEY_HAS, false)
             ?.putFloat(KEY_BLUR, DEFAULT_BLUR)
             ?.putFloat(KEY_DIM, DEFAULT_DIM)
+            ?.putFloat(KEY_CROP_ZOOM, DEFAULT_CROP_ZOOM)
+            ?.putFloat(KEY_CROP_FOCUS_X, DEFAULT_CROP_FOCUS)
+            ?.putFloat(KEY_CROP_FOCUS_Y, DEFAULT_CROP_FOCUS)
             ?.apply()
     }
 
@@ -255,8 +340,21 @@ internal object Ui2WallpaperStore {
                 return "图片能读，但保存壁纸失败，请检查剩余空间后重试"
             }
             original = bmp
-            prefs()?.edit()?.putBoolean(KEY_HAS, true)?.apply()
-            state = state.copy(hasImage = true, version = state.version + 1)
+            // 新图取景回默认（旧图焦点对新图无意义）
+            cropPersistHandler.removeCallbacks(cropPersistRunnable)
+            prefs()?.edit()
+                ?.putBoolean(KEY_HAS, true)
+                ?.putFloat(KEY_CROP_ZOOM, DEFAULT_CROP_ZOOM)
+                ?.putFloat(KEY_CROP_FOCUS_X, DEFAULT_CROP_FOCUS)
+                ?.putFloat(KEY_CROP_FOCUS_Y, DEFAULT_CROP_FOCUS)
+                ?.apply()
+            state = state.copy(
+                hasImage = true,
+                version = state.version + 1,
+                cropZoom = DEFAULT_CROP_ZOOM,
+                cropFocusX = DEFAULT_CROP_FOCUS,
+                cropFocusY = DEFAULT_CROP_FOCUS,
+            )
             refreshDisplay(state.blurPercent)
             return null
         } finally {
@@ -379,9 +477,13 @@ internal object Ui2WallpaperStore {
             displayBitmap = src
             return
         }
-        // 100% → 长边约 24px 的色块；10% → 约 290px 轻糊
+        // sqrt 映射加强低段：10% → 长边约 142px（铺满
+        // 放大十余倍、明显糊），25% → 89px，默认 40%
+        // → 63px，100% → 24px 纯色块。旧线性映射 10%
+        // 约 247px 又被 veil 压住、几乎看不出糊。
+        val t = sqrt((blurPercent / 100f).coerceIn(0f, 1f))
         val targetLong = (320f * Math.pow(
-            0.5, (blurPercent / 100f * 3.7).toDouble(),
+            0.5, (t * 3.7f).toDouble(),
         )).roundToInt().coerceIn(16, 512)
         val longest = max(src.width, src.height)
         if (longest <= targetLong) {
@@ -400,11 +502,53 @@ internal object Ui2WallpaperStore {
     }
 }
 
+/** 壁纸裁切源矩形（底布与设置预览共用同一数学）。 */
+internal data class Ui2WallpaperCropRect(
+    val srcOffset: IntOffset,
+    val srcSize: IntSize,
+)
+
+/**
+ * 铺满裁剪 + 取景：基础 scale 取宽高比大者（crop
+ * 铺满），再乘 cropZoom 放大；源矩形位置由焦点
+ * 0~1 在可裁余量内插值（0.5 居中、0 靠左/上、
+ * 1 靠右/下），恒不越界。
+ */
+internal fun ui2WallpaperCropRect(
+    srcW: Int,
+    srcH: Int,
+    dstW: Int,
+    dstH: Int,
+    zoom: Float,
+    focusX: Float,
+    focusY: Float,
+): Ui2WallpaperCropRect {
+    val safeSrcW = srcW.coerceAtLeast(1)
+    val safeSrcH = srcH.coerceAtLeast(1)
+    val scale = max(
+        dstW.coerceAtLeast(1).toFloat() / safeSrcW,
+        dstH.coerceAtLeast(1).toFloat() / safeSrcH,
+    ) * (zoom.takeIf { it.isFinite() }
+        ?.coerceIn(1f, Ui2WallpaperStore.MAX_CROP_ZOOM) ?: 1f)
+    val cropW = (dstW / scale).roundToInt().coerceIn(1, safeSrcW)
+    val cropH = (dstH / scale).roundToInt().coerceIn(1, safeSrcH)
+    return Ui2WallpaperCropRect(
+        srcOffset = IntOffset(
+            ((safeSrcW - cropW) *
+                focusX.coerceIn(0f, 1f)).roundToInt(),
+            ((safeSrcH - cropH) *
+                focusY.coerceIn(0f, 1f)).roundToInt(),
+        ),
+        srcSize = IntSize(cropW, cropH),
+    )
+}
+
 /**
  * 设置页「桌面壁纸」卡（外观分类挂载）：相册选图
  * （Photo Picker 优先，不可用回退 GetContent）、
  * 模糊/压暗 0~100 滑杆（拖动桌面实时生效、松手落盘）、
- * 恢复默认。预览带当前模糊/压暗效果。
+ * 裁切取景（预览拖动/双指缩放 + 缩放滑杆）、恢复默认。
+ * 预览带当前模糊/压暗/取景效果，与桌面底布同裁切。
  */
 @Composable
 internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
@@ -450,32 +594,72 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
             contentColor = Win.TextDim,
         ) {
         Box(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize()
+                // 取景手势：单指拖动移焦点、双指捏合缩放，
+                // 桌面底布实时跟随（store 状态单源）
+                .pointerInput(state.hasImage) {
+                    if (!state.hasImage) return@pointerInput
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val cur = Ui2WallpaperStore.state
+                        Ui2WallpaperStore.setCrop(
+                            zoom = cur.cropZoom * zoom,
+                            focusX = cur.cropFocusX -
+                                pan.x / size.width / cur.cropZoom,
+                            focusY = cur.cropFocusY -
+                                pan.y / size.height / cur.cropZoom,
+                        )
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "当前壁纸预览",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().let { mod ->
-                        // 预览位图已含壁纸模糊；压暗叠罩与桌面同口径
+                val image = bitmap.asImageBitmap()
+                Canvas(
+                    Modifier.fillMaxSize().let { mod ->
+                        // 预览位图已含壁纸模糊降采样，再叠
+                        // sqrt 映射的真模糊：10%→5dp、
+                        // 默认 40%→10dp、100%→16dp，
+                        // 小预览里也看得出糊（旧 0.08 系数
+                        // 10% 仅 0.8dp 等于没糊）
                         if (Build.VERSION.SDK_INT >= 31 &&
                             state.blurPercent > 0.5f
                         ) {
-                            mod.blur((state.blurPercent * 0.08f).dp)
+                            val radius = sqrt(
+                                state.blurPercent / 100f,
+                            ) * 16f
+                            mod.blur(radius.dp)
                         } else {
                             mod
                         }
                     },
-                )
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Color.Black.copy(
-                            alpha = state.dimPercent / 100f * 0.85f,
-                        ),
-                    ),
-                )
+                ) {
+                    val dstW = size.width.roundToInt()
+                        .coerceAtLeast(1)
+                    val dstH = size.height.roundToInt()
+                        .coerceAtLeast(1)
+                    val rect = ui2WallpaperCropRect(
+                        image.width, image.height, dstW, dstH,
+                        state.cropZoom,
+                        state.cropFocusX, state.cropFocusY,
+                    )
+                    drawImage(
+                        image = image,
+                        srcOffset = rect.srcOffset,
+                        srcSize = rect.srcSize,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(dstW, dstH),
+                        filterQuality = FilterQuality.High,
+                    )
+                    // 压暗叠罩与桌面同口径
+                    if (state.dimPercent > 0f) {
+                        drawRect(
+                            Color.Black.copy(
+                                alpha = state.dimPercent /
+                                    100f * 0.85f,
+                            ),
+                        )
+                    }
+                }
             } else {
                 Text(
                     "未设置壁纸",
@@ -524,7 +708,13 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                 Modifier.weight(1f),
                 enabled = state.hasImage ||
                     state.blurPercent != Ui2WallpaperStore.DEFAULT_BLUR ||
-                    state.dimPercent != Ui2WallpaperStore.DEFAULT_DIM,
+                    state.dimPercent != Ui2WallpaperStore.DEFAULT_DIM ||
+                    state.cropZoom !=
+                        Ui2WallpaperStore.DEFAULT_CROP_ZOOM ||
+                    state.cropFocusX !=
+                        Ui2WallpaperStore.DEFAULT_CROP_FOCUS ||
+                    state.cropFocusY !=
+                        Ui2WallpaperStore.DEFAULT_CROP_FOCUS,
             ) {
                 Ui2WallpaperStore.reset()
                 status = "已恢复默认底布"
@@ -560,6 +750,27 @@ internal fun Ui2WallpaperSettingsCard(modifier: Modifier = Modifier) {
                 Ui2WallpaperStore.setDimPercent(dimLocal)
             },
         )
+        var cropLocal by remember(state.cropZoom) {
+            mutableFloatStateOf(state.cropZoom * 100f)
+        }
+        Ui2SliderRow(
+            "取景缩放", "${cropLocal.roundToInt()}%",
+            cropLocal, 100f..300f,
+            enabled = state.hasImage,
+            onValueChange = {
+                cropLocal = it
+                Ui2WallpaperStore.setCrop(zoom = it / 100f)
+            },
+            onValueChangeFinished = {
+                Ui2WallpaperStore.persistCrop()
+            },
+        )
+        if (state.hasImage) {
+            Text(
+                "拖动预览调整取景，双指捏合缩放",
+                color = Win.TextDim, fontSize = 12.sp,
+            )
+        }
         status?.let {
             Text(
                 it,

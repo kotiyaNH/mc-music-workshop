@@ -417,7 +417,7 @@ struct UI2WorkshopView: View {
         let capped = min(alpha, 0.22)
         return colorScheme == .light
             ? DesignTokens.ink.opacity(capped * 0.55)
-            : Color.white.opacity(capped)
+            : DesignTokens.suiteGlassTint.opacity(capped)
     }
     /// iPhone 横屏 .compact（高约 390pt）：流水线
     /// 改左步骤栏+右内容分栏；竖屏 .regular 恒走

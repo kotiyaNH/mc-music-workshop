@@ -561,12 +561,12 @@ private fun TrackRow(
         // mono 强灰 333333/E0E0E0），不再蓝灰底
         isCurrent -> Ui2AccentStore.monoOr(
             if (Win.isDark) {
-                Color(0xFF33291F).copy(alpha = 0.96f)
+                Color(0xFF33291F).copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
             } else {
-                Color(0xFFEDE2D3).copy(alpha = 0.96f)
+                Color(0xFFEDE2D3).copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
             },
             Ui2AccentStore.monoCardStrong(Win.isDark)
-                .copy(alpha = 0.96f),
+                .copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f)),
         )
         else -> Ui2.CardFill
     }
@@ -1553,14 +1553,14 @@ private fun SoundFontList(
                     Ui2AccentStore.monoOr(
                         if (Win.isDark) {
                             Color(0xFF33291F)
-                                .copy(alpha = 0.96f)
+                                .copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
                         } else {
                             Color(0xFFEDE2D3)
-                                .copy(alpha = 0.96f)
+                                .copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f))
                         },
                         Ui2AccentStore
                             .monoCardStrong(Win.isDark)
-                            .copy(alpha = 0.96f),
+                            .copy(alpha = Ui2WallpaperStore.glassAlpha(0.96f)),
                     )
                 } else {
                     Ui2.CardFill

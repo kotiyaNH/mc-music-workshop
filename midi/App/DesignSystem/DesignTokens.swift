@@ -25,43 +25,40 @@ enum DesignTokens {
     /// 环境色只做氛围光晕不抬底色）/ 浅近白 #F2F3F5
     /// 画布底色倾向随莫奈套装（默认陶土橙恒
     /// 暖黑 #1A1613 / 奶油纸 #FAF9F5，老用户无感；
-    /// 其余套装只微偏色相，墨字对比仍 ≥13.8:1，
-    /// 见 MonetSuite 表注）。单色/自定义恒默认底。
+    /// 其余套装/自定义经 derivedHex 按套装色相
+    /// 派生保明度，零暖棕残留，墨字对比实算
+    /// 深 14.8~15.9:1、浅 13.3~14.8:1）。
+    /// mono/duet 派生为恒等，原值逐字不变。
     static var canvas: Color {
         let suite = UI2ThemeStore.shared.suiteCanvas
-        return adaptive(dark: UIColor(rgb: suite.dark),
-                        light: UIColor(rgb: suite.light))
+        return adaptive(
+            dark: UIColor(rgb: derivedHex(suite.dark)),
+            light: UIColor(rgb: derivedHex(suite.light)))
     }
     /// 主文字/图标：深白 / 浅近黑。黑白灰（风格
     /// 或套装）只换背景/文字/强调为中性灰阶，
     /// 功能彩色（红绿灯/彩虹卡/封面/状态）不灰化。
     static var ink: Color {
-        UI2ThemeStore.shared.isMonoAppearance
-            ? adaptive(dark: UIColor(rgb: 0xF2F2F2),
-                       light: UIColor(rgb: 0x1C1C1E))
-            : adaptive(dark: UIColor(rgb: 0xF5F0E9),
-                       light: UIColor(rgb: 0x2D2520))
+        neutralAdaptive(dark: 0xF5F0E9, light: 0x2D2520,
+                        monoDark: 0xF2F2F2,
+                        monoLight: 0x1C1C1E)
     }
     /// 次级文字：双态暖灰实色（深 #C4B5A5
     /// 9.0:1 / 浅 #5C4F43 7.5:1，卡面 7.8/6.4:1）。
     /// 旧深纯白 72% 冷、浅暖棕，深浅色相不一。
     static var inkSecondary: Color {
-        UI2ThemeStore.shared.isMonoAppearance
-            ? adaptive(dark: UIColor(rgb: 0xC7C7CC),
-                       light: UIColor(rgb: 0x48484A))
-            : adaptive(dark: UIColor(rgb: 0xC4B5A5),
-                       light: UIColor(rgb: 0x5C4F43))
+        neutralAdaptive(dark: 0xC4B5A5, light: 0x5C4F43,
+                        monoDark: 0xC7C7CC,
+                        monoLight: 0x48484A)
     }
     /// 弱文字：恒弱于次级一档（深 #AEA08F
     /// 7.0:1 / 浅 #6E6053 5.8:1，卡面 6.1/4.9:1）。
     /// 旧浅 #65584C 比次级 #6E6258 还深，
     /// 层级倒挂（弱字抢次级），本批修正。
     static var inkTertiary: Color {
-        UI2ThemeStore.shared.isMonoAppearance
-            ? adaptive(dark: UIColor(rgb: 0xAEAEB2),
-                       light: UIColor(rgb: 0x5A5A5D))
-            : adaptive(dark: UIColor(rgb: 0xBBAFA1),
-                       light: UIColor(rgb: 0x65584C))
+        neutralAdaptive(dark: 0xBBAFA1, light: 0x65584C,
+                        monoDark: 0xAEAEB2,
+                        monoLight: 0x5A5A5D)
     }
     /// 危险/删除：深浅双值。旧写死 0xE5484D 在
     /// 浅底只有 3.53:1，小字不达标。
@@ -79,14 +76,15 @@ enum DesignTokens {
     /// 浅 #EFE6D8（对画布 1.16:1，旧 1.11:1
     /// 卡边几乎看不见、与描边一起糊）。
     static var card: Color {
-        // 黑白灰深色纯白同 alpha，不带暖白
+        // 黑白灰深色纯白同 alpha；非 mono 深色
+        // 暖白/浅色套装卡面均按套装色相派生
         adaptive(
             dark: (UI2ThemeStore.shared.isMonoAppearance
                    ? UIColor.white
-                   : UIColor(rgb: 0xF5F0E9))
+                   : UIColor(rgb: derivedHex(0xF5F0E9)))
                 .withAlphaComponent(0.09),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCardLight))
+            light: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suiteCardLight)))
     }
     /// 卡片面（更实）：深暖白 15% / 浅 #E7D9C4
     /// （对画布 1.27:1），与 card 拉开一档。
@@ -94,20 +92,20 @@ enum DesignTokens {
         adaptive(
             dark: (UI2ThemeStore.shared.isMonoAppearance
                    ? UIColor.white
-                   : UIColor(rgb: 0xF5F0E9))
+                   : UIColor(rgb: derivedHex(0xF5F0E9)))
                 .withAlphaComponent(0.15),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCardStrongLight))
+            light: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suiteCardStrongLight)))
     }
     /// 暖卡面：浅 EFE6D8 / 深 2A221C（对画布
     /// 1.16/1.15:1），内容卡统一（禁彩虹深卡、
     /// 灰褐渐变压浅底）。
     static var warmCard: Color {
         adaptive(
-            dark: UIColor(
-                rgb: UI2ThemeStore.shared.suitePanelDark),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCardLight))
+            dark: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suitePanelDark)),
+            light: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suiteCardLight)))
     }
     /// 面板不透明底（真机修复）：cardStrong 深色
     /// 仅白 12%，叠在封面环境光上大面积透出、
@@ -116,10 +114,10 @@ enum DesignTokens {
     /// 再叠 cardStrong 提亮，封面零透出。
     static var panelOpaque: Color {
         adaptive(
-            dark: UIColor(
-                rgb: UI2ThemeStore.shared.suitePanelDark),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCardLight))
+            dark: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suitePanelDark)),
+            light: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suiteCardLight)))
     }
     /// 玻璃/卡面描边（27.8.30 抬一档+暖色）：
     /// 深暖白 24% / 浅暖墨 18%（对画布约
@@ -128,17 +126,17 @@ enum DesignTokens {
     /// 黑白灰（风格/套装）纯白/纯黑同 alpha，
     /// 非 mono 暖白/暖墨原样。
     static var glassStroke: Color {
-        UI2ThemeStore.shared.isMonoAppearance
-            ? adaptive(
-                dark: UIColor.white
-                    .withAlphaComponent(0.24),
-                light: UIColor.black
-                    .withAlphaComponent(0.18))
-            : adaptive(
-                dark: UIColor(rgb: 0xF5F0E9)
-                    .withAlphaComponent(0.24),
-                light: UIColor(rgb: 0x2D2520)
-                    .withAlphaComponent(0.18))
+        // mono 纯白/纯黑；其余暖白/暖墨按套装
+        // 色相派生（duet 恒等），玻璃描边零暖棕
+        adaptive(
+            dark: (UI2ThemeStore.shared.isMonoAppearance
+                   ? UIColor.white
+                   : UIColor(rgb: derivedHex(0xF5F0E9)))
+                .withAlphaComponent(0.24),
+            light: (UI2ThemeStore.shared.isMonoAppearance
+                    ? UIColor.black
+                    : UIColor(rgb: derivedHex(0x2D2520)))
+                .withAlphaComponent(0.18))
     }
     static let glassStrokeWidth: CGFloat = 0.5
     /// 主操作实心键：深白底黑字 / 浅黑底白字（反转）
@@ -146,41 +144,59 @@ enum DesignTokens {
         adaptive(dark: .white,
                  light: UIColor(rgb: UI2ThemeStore.shared
                      .isMonoAppearance
-                     ? 0x1C1C1E : 0x2D2520))
+                     ? 0x1C1C1E : derivedHex(0x2D2520)))
     }
     static let primaryInk = adaptive(dark: .black,
                                      light: .white)
-    /// 环境光遮罩：深黑 35%（底已纯黑、光晕已降强，
-    /// 只压氛围不糊底）/ 浅白 55% 提亮保黑字
-    static var ambientVeil: Color {
-        adaptive(
-            dark: UIColor.black.withAlphaComponent(0.35),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCanvas.light)
-                .withAlphaComponent(0.55))
-    }
-    /// 自定义壁纸专用遮罩：壁纸亮度不可控，不能再
-    /// 降遮罩。极端反亮度实算：浅色黑壁纸上奶油
-    /// 85% 合成约 #D4D4D0，ink 约 10.1:1、次级字
-    /// 约 4.0:1（次级字多压卡面，不直压背景）；
-    /// 深色白壁纸上黑 78% 合成约 #383838，ink
-    /// 约 10.3:1、次级字约 5.6:1。壁纸仍透出轮廓，
-    /// 但不再把正文打到不可读。
+    // 环境光遮罩 ambientVeil 已删：无壁纸零
+    // 模糊层后无调用方，有壁纸走 wallpaperVeil
+    /// 自定义壁纸专用遮罩（降罩保可见）：
+    /// 旧深 78%/浅 85% 叠默认压暗 30% 后壁纸
+    /// 透出仅深 16%/浅 11%，模糊再强也看不见。
+    /// 现深黑 58%/浅画布色 62%，透出升至深
+    /// 31%/浅 28%（约 1.9/2.5 倍）。极端反亮度
+    /// 实算（WCAG，含默认压暗合成）：浅色黑壁纸
+    /// 上画布 62% 合成约 #9B9A98，ink 5.36:1；
+    /// 深色白壁纸压暗后黑 58% 合成约 #505050，
+    /// ink 约 7.1:1、次级字约 4.0:1；压暗拉到
+    /// 0 的极端深色 ink 仍 4.7:1。主文字恒
+    /// ≥4.5:1；次级字多压不透明卡面，不直压
+    /// 背景，直压处为大字/辅助信息。
     static var wallpaperVeil: Color {
         adaptive(
-            dark: UIColor.black.withAlphaComponent(0.78),
-            light: UIColor(
-                rgb: UI2ThemeStore.shared.suiteCanvas.light)
-                .withAlphaComponent(0.85))
+            dark: UIColor.black.withAlphaComponent(0.58),
+            light: UIColor(rgb: derivedHex(
+                UI2ThemeStore.shared.suiteCanvas.light))
+                .withAlphaComponent(0.62))
     }
     /// 悬浮栏玻璃底衬 tint（27.8.20）：与左右圆钮
     /// 同透明同材质——圆钮是纯 glassEffect 无底色，
     /// 胶囊旧垫深#1C1C1E@88%太不透（真机截图）。
     /// 只留白6%/浅10%微光托轮廓，内容透出折射；
     /// 选中滑块纯黑保留可辨。
-    static let barGlassTint = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.06),
-        light: UIColor.white.withAlphaComponent(0.10))
+    static var barGlassTint: Color {
+        // mono/duet 纯白原样；其余套装玻璃底衬
+        // 换套装色相近白，同 alpha 只换色相
+        let base = derivesFromSuite
+            ? UIColor(rgb: derivedHex(0xF5F0E9))
+            : UIColor.white
+        return adaptive(
+            dark: base.withAlphaComponent(0.06),
+            light: base.withAlphaComponent(0.10))
+    }
+    /// 玻璃/卡面白色高光的套装版：mono/duet 纯白
+    /// 恒等，其余套装色相近白（Theme 卡面/玻璃
+    /// 高光共用，alpha 调用方叠）。
+    static var suiteGlassTint: Color {
+        derivesFromSuite
+            ? Color(hex: derivedHex(0xF5F0E9)) : .white
+    }
+    /// 浅色玻璃暗高光的套装版：mono/duet 纯黑
+    /// 恒等，其余套装色相深墨。
+    static var suiteGlassInk: Color {
+        derivesFromSuite
+            ? Color(hex: derivedHex(0x2D2520)) : .black
+    }
     /// 顶/底栏选中块（纯色实底，渐变已撤；
     /// liquidSelectionSlider 同源此色，
     /// 只留玻璃高光描边）：纯黑 + 白字
@@ -191,7 +207,7 @@ enum DesignTokens {
         adaptive(dark: .black,
                  light: UIColor(rgb: UI2ThemeStore.shared
                      .isMonoAppearance
-                     ? 0x1C1C1E : 0x2D2520))
+                     ? 0x1C1C1E : derivedHex(0x2D2520)))
     }
     static let barSelectedInk = adaptive(
         dark: .white, light: .white)
@@ -224,18 +240,32 @@ enum DesignTokens {
     static var topBarScrim: Color {
         let suite = UI2ThemeStore.shared.suiteCanvas
         return adaptive(
-            dark: UIColor(rgb: suite.dark)
+            dark: UIColor(rgb: derivedHex(suite.dark))
                 .withAlphaComponent(0.82),
-            light: UIColor(rgb: suite.light)
+            light: UIColor(rgb: derivedHex(suite.light))
                 .withAlphaComponent(0.82))
     }
-    /// 玻璃描边渐变高光端
-    static let glassHighlight = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.20),
-        light: UIColor.white.withAlphaComponent(0.32))
-    static let glassHighlightLow = adaptive(
-        dark: UIColor.white.withAlphaComponent(0.10),
-        light: UIColor.black.withAlphaComponent(0.08))
+    /// 玻璃描边渐变高光端（套装色相版，见
+    /// suiteGlassTint；mono/duet 纯白/纯黑恒等）
+    static var glassHighlight: Color {
+        let base = derivesFromSuite
+            ? UIColor(rgb: derivedHex(0xF5F0E9))
+            : UIColor.white
+        return adaptive(
+            dark: base.withAlphaComponent(0.20),
+            light: base.withAlphaComponent(0.32))
+    }
+    static var glassHighlightLow: Color {
+        let darkBase = derivesFromSuite
+            ? UIColor(rgb: derivedHex(0xF5F0E9))
+            : UIColor.white
+        let lightBase = derivesFromSuite
+            ? UIColor(rgb: derivedHex(0x2D2520))
+            : UIColor.black
+        return adaptive(
+            dark: darkBase.withAlphaComponent(0.10),
+            light: lightBase.withAlphaComponent(0.08))
+    }
     /// 投影：浅色更淡
     static let shadow = adaptive(
         dark: UIColor.black.withAlphaComponent(0.20),
@@ -651,8 +681,9 @@ final class UI2ThemeStore: ObservableObject {
     }
     var isCustom: Bool { accentID == Self.customID }
 
-    /// 当前套装（自定义/单色时底色倾向回默认套装，
-    /// 自定义只换强调色、不动奶油纸/暖黑底）。
+    /// 当前套装（自定义底色倾向以默认套装为
+    /// 模板按种子色相派生，见 derivedHex；
+    /// 单色走黑白灰套装）。
     var suite: MonetSuite {
         MonetSuite.all.first { $0.id == accentID }
             ?? MonetSuite.fallback
@@ -712,7 +743,8 @@ final class UI2ThemeStore: ObservableObject {
     }
 
     // 底色倾向：单色风格走黑白灰套装（深纯黑/
-    // 浅近白，背景随套装变）；自定义恒默认底
+    // 浅近白，背景随套装变）；自定义以默认
+    // 套装为模板，token 层按种子色相派生
     private var tintSuite: MonetSuite {
         if isMono {
             return MonetSuite.all.first { $0.id == "mono" }
@@ -728,6 +760,79 @@ final class UI2ThemeStore: ObservableObject {
         tintSuite.cardStrongLightHex
     }
     var suitePanelDark: UInt32 { tintSuite.panelDarkHex }
+
+    /// 套装色相派生生效：非 mono 非 duet
+    /// （含自定义，按种子色相）。mono/duet
+    /// 派生恒等，原值逐字不变。
+    var derivesFromSuite: Bool {
+        !isMonoAppearance
+            && accentID != MonetSuite.fallback.id
+    }
+    private var suiteSeedHex: UInt32 {
+        isCustom ? customHex : suite.lineHex
+    }
+
+    /// 中性暖值按套装色相派生（HSL 保明度）：
+    /// 色相换套装 lineHex（自定义换种子），
+    /// 明度逐值保留（对比度层级不塌，实算见
+    /// canvas 注），饱和钳 0.14~0.42（下限给
+    /// 近灰值一丝套装色相，上限防卡面过艳）；
+    /// 种子近无彩（灰/黑/白）时饱和归零，
+    /// 中性值转纯灰阶，零暖棕。功能彩色
+    /// （红绿灯/状态/封面/彩虹卡）不走此口。
+    func derivedHex(_ hex: UInt32) -> UInt32 {
+        guard derivesFromSuite else { return hex }
+        func rgb(_ v: UInt32) -> (Double, Double, Double) {
+            (Double((v >> 16) & 0xFF) / 255,
+             Double((v >> 8) & 0xFF) / 255,
+             Double(v & 0xFF) / 255)
+        }
+        func hsl(_ v: UInt32)
+            -> (hue: Double, sat: Double, light: Double) {
+            let (r, g, b) = rgb(v)
+            let mx = Swift.max(r, g, b)
+            let mn = Swift.min(r, g, b)
+            let light = (mx + mn) / 2
+            let delta = mx - mn
+            guard delta > 0 else { return (0, 0, light) }
+            let sat = delta / (1 - abs(2 * light - 1))
+            let hue: Double
+            if mx == r {
+                hue = 60 * ((g - b) / delta)
+                    .truncatingRemainder(dividingBy: 6)
+            } else if mx == g {
+                hue = 60 * ((b - r) / delta + 2)
+            } else {
+                hue = 60 * ((r - g) / delta + 4)
+            }
+            return (hue < 0 ? hue + 360 : hue, sat, light)
+        }
+        let seed = hsl(suiteSeedHex)
+        let orig = hsl(hex)
+        let sat = seed.sat < 0.03
+            ? 0 : Swift.min(Swift.max(orig.sat, 0.14), 0.42)
+        let chroma = (1 - abs(2 * orig.light - 1)) * sat
+        let x = chroma * (1 - abs(
+            (seed.hue / 60).truncatingRemainder(
+                dividingBy: 2) - 1))
+        let m = orig.light - chroma / 2
+        let sector = Int(seed.hue / 60) % 6
+        let comps: (Double, Double, Double)
+        switch sector {
+        case 0: comps = (chroma, x, 0)
+        case 1: comps = (x, chroma, 0)
+        case 2: comps = (0, chroma, x)
+        case 3: comps = (0, x, chroma)
+        case 4: comps = (x, 0, chroma)
+        default: comps = (chroma, 0, x)
+        }
+        func byte(_ v: Double) -> UInt32 {
+            UInt32(Swift.min(255, Swift.max(
+                0, ((v + m) * 255).rounded())))
+        }
+        return (byte(comps.0) << 16)
+            | (byte(comps.1) << 8) | byte(comps.2)
+    }
 
     /// 恢复默认：陶土橙套装（自定义种子保留，
     /// 再切回自定义仍是上次选的颜色）。
@@ -745,15 +850,47 @@ extension DesignTokens {
     static var isMonoAppearance: Bool {
         UI2ThemeStore.shared.isMonoAppearance
     }
+    /// 套装色相派生（见 UI2ThemeStore.derivedHex）：
+    /// mono/duet 恒等，其余保明度换色相。
+    static func derivedHex(_ hex: UInt32) -> UInt32 {
+        UI2ThemeStore.shared.derivedHex(hex)
+    }
+    static var derivesFromSuite: Bool {
+        UI2ThemeStore.shared.derivesFromSuite
+    }
+    /// 中性双态色：mono 走中性双值，其余
+    /// 暖双值按套装色相派生（duet 恒等）。
+    static func neutralAdaptive(dark: UInt32,
+                                light: UInt32,
+                                monoDark: UInt32,
+                                monoLight: UInt32) -> Color {
+        isMonoAppearance
+            ? adaptive(dark: UIColor(rgb: monoDark),
+                       light: UIColor(rgb: monoLight))
+            : adaptive(dark: UIColor(rgb: derivedHex(dark)),
+                       light: UIColor(rgb: derivedHex(light)))
+    }
     /// 写死暖中性色派生：mono 换中性值，
-    /// 非 mono 原值逐字不变（功能彩色不走此口）。
+    /// duet 原值逐字不变，其余套装/自定义
+    /// 按套装色相保明度派生（功能彩色不走此口）。
     static func neutralized(_ normal: Color,
                             mono: Color) -> Color {
-        isMonoAppearance ? mono : normal
+        if isMonoAppearance { return mono }
+        guard derivesFromSuite else { return normal }
+        var r: CGFloat = 0, g: CGFloat = 0
+        var b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(normal).getRed(
+            &r, green: &g, blue: &b, alpha: &a)
+        else { return normal }
+        let hex = (UInt32((r * 255).rounded()) << 16)
+            | (UInt32((g * 255).rounded()) << 8)
+            | UInt32((b * 255).rounded())
+        return Color(hex: derivedHex(hex)).opacity(a)
     }
     static func neutralized(hex: UInt32,
                             monoHex: UInt32) -> Color {
-        Color(hex: isMonoAppearance ? monoHex : hex)
+        Color(hex: isMonoAppearance
+              ? monoHex : derivedHex(hex))
     }
     /// 开关/滑杆关态轨（暖灰 8A7A68 / mono 中灰）
     static var controlOffTrack: Color {
@@ -763,14 +900,22 @@ extension DesignTokens {
     static var knobStroke: Color {
         neutralized(hex: 0x2D2520, monoHex: 0x1C1C1E)
     }
-    /// 开屏游荡细金线（mono 次级墨灰阶）
+    /// 开屏游荡细线：duet 细金线原样，mono
+    /// 次级墨灰阶，其余套装走配套次强调色
+    /// （自定义同强调），不留金棕残留。
     static var duetGoldLine: Color {
-        neutralized(Color(hex: 0xC9A227), mono: inkSecondary)
+        if isMonoAppearance { return inkSecondary }
+        if !derivesFromSuite {
+            return Color(hex: 0xC9A227)
+        }
+        return accentSecondary
     }
     /// 方式彩虹卡选中环（卡面功能色保留，
     /// 环 mono 走中性强调，非 mono 陶土橙原样）
     static var methodSelectionRing: Color {
-        neutralized(Color(hex: 0xD97757), mono: accent)
+        // duet 陶土橙恒等（lineColor 即 D97757），
+        // 其余套装/自定义走套装线色，mono 中性强调
+        isMonoAppearance ? accent : duetOrange
     }
     /// 工坊编号字（底 duetOrange：mono 底为墨色，
     /// 字须 primaryInk 反转，旧暖墨压浅 mono 黑底

@@ -48,19 +48,28 @@ jobs:
         fi
     - name: Build debug APK
       env:
-        KEYSTORE_PASSWORD: midiplayer-debug
-        KEY_ALIAS: midiplayer
-        KEY_PASSWORD: midiplayer-debug
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MCMUSIC_KEYSTORE_PASSWORD }}
+        # 别名是证书公开值 midiplayer（fixed.p12 friendlyName），
+        # 不走 Secret：MCMUSIC_KEY_ALIAS 是旧应用那套，与本钥匙不配。
+        ANDROID_KEY_ALIAS: midiplayer
+        ANDROID_KEY_PASSWORD: ${{ secrets.MCMUSIC_KEY_PASSWORD }}
       run: |
         # pipefail 必开：gradlew | tee 时管道退出码默认取 tee 的，
         # Gradle 失败会被掩盖成 Build 步假成功（#97），Verify 步才找不到 APK。
         set -o pipefail
-        # 签名文件已于 7a755de 安全删除、永不回仓：缺失时不中断，
-        # 不注入 KEYSTORE_B64，build.gradle.kts 自动回退默认 debug 签名。
+        # 固定签名：现成 keystore 文件 midi/signing/fixed.p12.b64
+        # （历史 9466911）+ MCMUSIC_* Secrets 口令，指纹固定可覆盖安装。
+        # 注意：MCMUSIC 密码 Secret 须与 fixed.p12 配对（库/键同口令）；
+        # 旧应用那套密码会报 keystore password incorrect。
         if [ -f ../signing/fixed.p12.b64 ]; then
-          export KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
+          export ANDROID_KEYSTORE_B64=$(cat ../signing/fixed.p12.b64)
         else
-          echo "警告：签名文件缺失，回退默认 debug 签名继续构建"
+          echo "错误：固定签名文件 midi/signing/fixed.p12.b64 缺失" >&2
+          exit 1
+        fi
+        if [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+          echo "错误：MCMUSIC_KEYSTORE_PASSWORD Secret 未录入" >&2
+          exit 1
         fi
         # 插件/依赖解析类网络失败（仓库里明明有却报 not found）重试，
         # 编译错误不重试、直接失败。
@@ -95,6 +104,10 @@ jobs:
         ls -lh "$APK"
         unzip -l "$APK" | grep -E "assets/TimGM6mb.sf2|lib/arm64-v8a/libmidisynth.so|lib/armeabi-v7a/libmidisynth.so|lib/x86_64/libmidisynth.so"
         ! unzip -l "$APK" | grep -E "assets/GeneralUser-GS.sf2|assets/FluidR3Mono_GM.sf2"
+    - name: Print signing fingerprint
+      run: |
+        APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort | tail -1)
+        if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs "$APK_PATH" | grep -i "SHA-256" || true; fi
     - uses: actions/upload-artifact@v4
       with:
         name: midi-player-android

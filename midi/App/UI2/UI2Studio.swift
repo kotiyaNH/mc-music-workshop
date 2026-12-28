@@ -348,55 +348,49 @@ struct UI2StudioView: View {
         UI2AmbientStore.shared.setPlayback(palette)
     }
 
-    // MARK: - 背景：封面环境光（浅色降 alpha）+ ambientVeil
+    // MARK: - 背景：画布实底；壁纸时才叠环境光模糊层
 
     private var backdrop: some View {
-        // 浅色真浅底：环境光 alpha 降至深色 45%，
-        // 单色经 themed 转灰阶；veil 深黑压亮 / 浅白提亮
+        // 默认无壁纸零模糊层：只有套装画布实底。
+        // 有壁纸才叠壁纸层 + 环境光（浅色 alpha
+        // 降至深色 45%，单色经 themed 转灰阶）+
+        // 融底 + wallpaperVeil 保对比。
         let glowScale = colorScheme == .dark ? 1.0 : 0.45
         let glow = DesignTokens.themed(palette.ambientGlowColor)
         let glowAccent = DesignTokens.themed(palette.accentColor)
         return ZStack {
             DesignTokens.canvas
-            UI2WallpaperBackdropLayer()
-            if desktop.config.blurPercent > 0.5,
-               colorScheme == .dark {
-                Group {
-            RadialGradient(
-                colors: [glow.opacity(0.65 * glowScale),
-                         glow.opacity(0.22 * glowScale),
-                         .clear],
-                center: UnitPoint(x: 0.5, y: 0.16),
-                startRadius: 30, endRadius: 620)
-            RadialGradient(
-                colors: [glowAccent.opacity(0.20 * glowScale),
-                         .clear],
-                center: UnitPoint(x: 0.88, y: 0.72),
-                startRadius: 20, endRadius: 460)
-                }
-                // 同 UI2Backdrop：渐变已柔，不挂全屏
-                // blur+drawingGroup 离屏栅格（发热大头），
-                // 滑杆仍控制柔光透明度。
-                .opacity(0.25
-                         + desktop.config.blurPercent / 100 * 0.75)
-            }
-            GradientBlurMelt(
-                melt: palette.cardBottomMeltColor,
-                glow: palette.ambientGlowColor,
-                start: 0.30, strength: glowScale)
-            // 自定义壁纸时换保底遮罩（同 UI2Backdrop
-            // 口径）：只走 ambientVeil 渐变时顶部仅
-            // 0.3 倍遮罩，反亮度壁纸会把歌名/歌词
-            // 直压背景打到不可读（夜审第5轮配套漏）
             if wallpaper.hasImage {
+                UI2WallpaperBackdropLayer()
+                if desktop.config.blurPercent > 0.5,
+                   colorScheme == .dark {
+                    Group {
+                RadialGradient(
+                    colors: [glow.opacity(0.65 * glowScale),
+                             glow.opacity(0.22 * glowScale),
+                             .clear],
+                    center: UnitPoint(x: 0.5, y: 0.16),
+                    startRadius: 30, endRadius: 620)
+                RadialGradient(
+                    colors: [glowAccent.opacity(0.20 * glowScale),
+                             .clear],
+                    center: UnitPoint(x: 0.88, y: 0.72),
+                    startRadius: 20, endRadius: 460)
+                    }
+                    // 同 UI2Backdrop：渐变已柔，不挂全屏
+                    // blur+drawingGroup 离屏栅格（发热大头），
+                    // 滑杆仍控制柔光透明度。
+                    .opacity(0.25
+                             + desktop.config.blurPercent / 100 * 0.75)
+                }
+                GradientBlurMelt(
+                    melt: palette.cardBottomMeltColor,
+                    glow: palette.ambientGlowColor,
+                    start: 0.30, strength: glowScale)
+                // 壁纸专用保底遮罩（同 UI2Backdrop
+                // 口径，深 58%/浅 62%）：反亮度壁纸
+                // 不把歌名/歌词直压背景打到不可读
                 DesignTokens.wallpaperVeil
-            } else {
-                LinearGradient(
-                    colors: [
-                        DesignTokens.ambientVeil.opacity(0.3),
-                        DesignTokens.ambientVeil],
-                    startPoint: UnitPoint(x: 0.5, y: 0.38),
-                    endPoint: .bottom)
             }
         }
         .ignoresSafeArea()

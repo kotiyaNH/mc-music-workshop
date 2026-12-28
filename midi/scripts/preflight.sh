@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.40}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-138}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-104}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.41}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-139}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-105}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1492,6 +1492,29 @@ for a,b in pairs:
  r=cr(a,b);print(f"mono对比 {a}/{b}={r:.4f}:1");assert r>=4.5,(a,b,r)
 PYEOF
 echo "27.8.40 黑白灰中性/mono对比门通过"
+
+say "6av. 套装全派生+壁纸模糊/裁切+固定签名门 (27.8.41)"
+grep -q "suiteDerived" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/Ui2Theme.kt || bad "安卓套装派生丢失"
+grep -q "derivedHex" midi/App/DesignSystem/DesignTokens.swift || bad "iOS套装派生丢失"
+grep -q "hasWallpaper" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/AmbientBackdrop.kt || grep -rq "hasWallpaper" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/ || bad "安卓无壁纸零模糊门丢失"
+grep -q "cropZoom" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Wallpaper.kt || bad "安卓壁纸裁切丢失"
+grep -q "cropZoom" midi/App/UI2/UI2Wallpaper.swift || bad "iOS壁纸裁切丢失"
+grep -q "secrets.MCMUSIC_KEYSTORE_PASSWORD" .github/workflows/midi-android.yml || bad "安卓固定签名MCMUSIC Secrets丢失"
+grep -q "ANDROID_KEY_ALIAS: midiplayer" .github/workflows/midi-android.yml || bad "安卓固定签名别名须为公开值midiplayer"
+! grep -q "secrets.MCMUSIC_KEY_ALIAS" .github/workflows/midi-android.yml || bad "MCMUSIC别名Secret与fixed.p12不配残留"
+! grep -q "if blurPercent ==" midi/App/UI2/UI2Wallpaper.swift || bad "init未完成读blurPercent回归"
+grep -q "signing/fixed.p12.b64" .github/workflows/midi-android.yml || bad "现成固定签名文件路径丢失"
+[ -s midi/signing/fixed.p12.b64 ] || bad "现成固定签名文件缺失"
+! grep -q "secrets.ANDROID_KEYSTORE" .github/workflows/midi-android.yml || bad "新keystore方案残留"
+echo "27.8.41 套装派生/壁纸/签名门通过"
+
+say "6aw. Live Activity不常驻门 (27.8.41)"
+grep -q "pauseKeepSeconds" midi/App/Core/LiveActivityManager.swift || bad "暂停过期丢失"
+grep -q "cleanupOrphans" midi/App/Core/LiveActivityManager.swift || bad "启动清孤儿丢失"
+grep -q "if !isPlaying, activity == nil" midi/App/Core/LiveActivityManager.swift || bad "未播放新建活动门丢失"
+grep -q "didEnterBackgroundNotification" midi/App/Core/CorePlayer.swift || bad "退后台未播放清理丢失"
+[ "$(grep -c 'LiveActivityManager.end()' midi/App/Core/CorePlayer.swift)" -ge 4 ] || bad "停止/播完/退出结束活动不全"
+echo "27.8.41 Live Activity不常驻门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')

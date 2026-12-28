@@ -5,19 +5,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 签名密钥只从环境变量读取，绝不进仓库。CI 约定变量名
-// （GitHub Secrets / Codemagic 加密变量同名注入）：
-//   ANDROID_KEYSTORE_B64       新签名 keystore（PKCS12）文件的 base64
+// 固定签名：现成 keystore 文件 midi/signing/fixed.p12.b64
+// （历史 9466911）由 workflow 读入 ANDROID_KEYSTORE_B64，
+// 口令/别名走 GitHub Secrets MCMUSIC_KEYSTORE_PASSWORD /
+// MCMUSIC_KEY_ALIAS / MCMUSIC_KEY_PASSWORD，映射为下面变量名：
+//   ANDROID_KEYSTORE_B64       keystore（PKCS12）文件的 base64
 //   ANDROID_KEYSTORE_PASSWORD  keystore 口令
 //   ANDROID_KEY_ALIAS          密钥别名（缺省 midiplayer）
 //   ANDROID_KEY_PASSWORD       密钥口令（缺省同 keystore 口令）
 // 旧名 KEYSTORE_B64 / KEYSTORE_PASSWORD / KEY_ALIAS /
-// KEY_PASSWORD 仅作回退读取，新配置一律用上面的 ANDROID_* 名。
-// 说实话：无密钥时构建不崩，但 release 产出的是未签名包
-// （app-release-unsigned.apk），不能直接安装、也不能覆盖
-// 已装版本，必须补齐 Secrets 重新构建出签名包再分发；
-// 有密钥时 release/debug 都用这把新钥签名，与旧签名断
-// 覆盖（装新版前先在旧版导出同步包，再卸载重装）。
+// KEY_PASSWORD 仅作回退读取。
+// 无密钥时 release 为未签名包不能直接安装；有密钥时
+// release/debug 同一把固定钥签名，可覆盖安装。
 fun signingEnv(primary: String, legacy: String): String? =
     System.getenv(primary)?.takeIf { it.isNotBlank() }
         ?: System.getenv(legacy)?.takeIf { it.isNotBlank() }
@@ -59,8 +58,8 @@ android {
         applicationId = "ci.kz.kotiya.midiplayer"
         minSdk = 26
         targetSdk = 37
-        versionCode = 104
-        versionName = "27.8.40"
+        versionCode = 105
+        versionName = "27.8.41"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

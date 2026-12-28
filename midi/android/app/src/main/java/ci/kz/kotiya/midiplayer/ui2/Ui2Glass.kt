@@ -113,30 +113,39 @@ internal object Ui2 {
     val SmallRadius = MochiRoundedRectangle(ShellTokens.CornerSmall)
     val Capsule = MochiCapsule
 
-    /** 卡片实色填充：均 ≥92% 不透明。非 mono 深暖黑/
-     *  浅奶油，mono 深 1E1E1E/浅白、柔卡深 2A2A2A/
-     *  浅 EDEDED（Ui2AccentStore 中性派生单源）。 */
+    /** 卡片实色填充：无壁纸实底 alpha=1，有壁纸
+     *  ≥92% 不透明。深 2B231D/33291F、浅 FFFCF7/
+     *  F3EDE3 经 monoOr 按套装派生（雾蓝灰
+     *  1D242B/1F2A33/E3EBF3），零暖棕残留；mono
+     *  深 1E1E1E/浅白、柔卡深 2A2A2A/浅 EDEDED。 */
     val CardFill: Color
-        get() = Ui2AccentStore.monoOr(
-            if (Win.isDark) {
-                Color(0xFF2B231D).copy(alpha = 0.94f)
-            } else {
-                Color(0xFFFFFCF7).copy(alpha = 0.94f)
-            },
-            Ui2AccentStore.monoCard(Win.isDark)
-                .copy(alpha = 0.94f),
-        )
+        get() {
+            val a = Ui2WallpaperStore.glassAlpha(0.94f)
+            return Ui2AccentStore.monoOr(
+                if (Win.isDark) {
+                    Color(0xFF2B231D).copy(alpha = a)
+                } else {
+                    Color(0xFFFFFCF7).copy(alpha = a)
+                },
+                Ui2AccentStore.monoCard(Win.isDark)
+                    .copy(alpha = a),
+            )
+        }
     val CardFillSoft: Color
-        get() = Ui2AccentStore.monoOr(
-            if (Win.isDark) {
-                Color(0xFF33291F).copy(alpha = 0.92f)
-            } else {
-                Color(0xFFF3EDE3).copy(alpha = 0.94f)
-            },
-            Ui2AccentStore.monoCardSoft(Win.isDark).copy(
-                alpha = if (Win.isDark) 0.92f else 0.94f,
-            ),
-        )
+        get() {
+            val a = Ui2WallpaperStore.glassAlpha(
+                if (Win.isDark) 0.92f else 0.94f,
+            )
+            return Ui2AccentStore.monoOr(
+                if (Win.isDark) {
+                    Color(0xFF33291F).copy(alpha = a)
+                } else {
+                    Color(0xFFF3EDE3).copy(alpha = a)
+                },
+                Ui2AccentStore.monoCardSoft(Win.isDark)
+                    .copy(alpha = a),
+            )
+        }
     /** 彩色步骤卡的压暗罩：保证白字对比 ≥4.5:1。 */
     val Scrim: Color get() = Color.Black.copy(alpha = 0.62f) // 0.28 时亮封面白字 2.7-3.5:1，0.62 保 AA
     val Highlight: Color

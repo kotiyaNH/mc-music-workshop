@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-28 · v27.8.41 套装全派生+壁纸模糊裁切+固定签名（本地未推送）
+- kotiya截图3493雾蓝灰卡片侧栏仍暖棕「其他颜色也不用修吗」+默认带模糊只有壁纸才需+壁纸无裁切+完全没模糊。修：双端套装色相派生单源（安卓suiteDerived/iOS derivedHex）卡片侧栏底栏玻璃全跟随零暖棕，mono/duet不变功能色保留；默认无壁纸零模糊层玻璃实底，仅壁纸启用真模糊，默认模糊10→40映射加强veil降至深0.58/浅0.62保对比；壁纸裁切取景cropZoom/focus持久化预览拖动捏合双端。
+- 固定签名改用现成：恢复历史9466911的midi/signing/fixed.p12.b64，workflow读该文件+MCMUSIC_KEY_ALIAS/MCMUSIC_KEY_PASSWORD/MCMUSIC_KEYSTORE_PASSWORD Secrets签名，删新keystore方案，构建打印证书指纹。指纹固定，覆盖升级不再换签（换钥首版需卸载一次）。
+- 升版27.8.41/build139/vc105，preflight quick全过含6av门。held-back release.yml未带。未验：CI编译、真机套装/壁纸模糊裁切、Secrets录入后签名指纹。
+- 27.8.41首跑双败根因（run 52308292444/52308292299）：iOS UI2Wallpaper init未完成读blurPercent（79/81行）改局部变量迁移；安卓keystore password incorrect——MCMUSIC密码Secret是旧应用（build.yml那套）与fixed.p12不配对，非字段用反。证据：历史a2d00c9 workflow口令（明文在历史，未抄录）本地openssl实测能开fixed.p12，指纹23:68…D4:DE，别名friendlyName=midiplayer，库/键同口令。修：别名写死公开值midiplayer不走Secret；MCMUSIC_KEYSTORE_PASSWORD与MCMUSIC_KEY_PASSWORD须重录为fixed.p12配对口令（同值）后才能重跑，未重录前不推免再造失败记录。
+- 同批补Live Activity不常驻（kotiya：退出了就不要在后台，只有主动留后台播放才保留灵动岛）：根因暂停/加载/seek都sync新建活动、staleDate=曲终无过期、停止不end、重开重复request。修：未播放绝不新建、暂停保留5分钟过期自动end、停止/队列播完/退后台未播放/正常退出立即end+释放音频会话、启动清孤儿+领养防重复；真在播留后台保留。划掉应用系统无回调，靠暂停过期+启动清孤儿兜底。preflight 6aw门。
+
 ## 2026-12-28 · v27.8.40 黑白灰真中性+性能深挖+对比度/动画/逻辑（本地未推送）
 - kotiya安卓平板真机：选黑白灰仍暖棕「这哪是黑白灰」+太烫多优化性能+对比度/动画/逻辑多问题。根因：mono只换画布/文字/强调，卡片/玻璃/底栏/DAW调色板写死暖棕（安卓CardFill33291F/BarGlass2B231D、iOS暖白卡/Theme Palette25处）未派生。
 - 修：双端mono中性派生单源（安卓monoOr/monoGrayscale、iOS neutralized/isMonoAppearance），画布安卓深灰121212/iOS纯黑、浅近白F7F7F7，卡片侧栏底栏选中滑杆开关零暖色；功能色红绿灯彩虹卡封面状态保留，非mono逐字不变。

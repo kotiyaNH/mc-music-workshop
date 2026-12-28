@@ -11,11 +11,11 @@ import UIKit
 // 吃触摸+折射滑块成波浪。底栏改系统 TabView
 // （iOS 26 原生液态玻璃 tab bar），导入三点+
 // 封面进度钮进系统 tabViewBottomAccessory。
-// 环境光两态都在：
-// 浅色强度降至 45%，
-// Backdrop 遮罩走 ambientVeil（深黑 35% / 浅奶油 55%，
-// 有自定义壁纸换 wallpaperVeil 保底）
-// 保 ink 文字 ≥4.5:1；黑白单色模式环境光转灰阶。
+// 默认无壁纸零模糊层：Backdrop 只有套装画布
+// 实底，不叠环境光/融底/遮罩；有自定义壁纸
+// 才启用模糊层（环境光强度浅色降至 45% +
+// wallpaperVeil 保 ink ≥4.5:1，见 DesignTokens
+// 实算）；黑白单色模式环境光转灰阶。
 //
 // 集成契约（集成方负责）：
 // 1. 祖先注入 .environmentObject(CorePlayer) 与
@@ -196,9 +196,11 @@ final class UI2AmbientStore: ObservableObject {
 
 // MARK: - 环境光底布
 
-/// 双态画布（canvas）+ ambientGlow 大半径径向柔光 +
-/// accent 辅光 + ambientVeil 遮罩（ink 对比 ≥4.5:1）。
-/// 浅色环境光强度 ×0.45（近白底上不抢黑字），
+/// 双态画布（canvas）实底；有自定义壁纸才叠
+/// 壁纸层 + ambientGlow 大半径径向柔光 + accent
+/// 辅光 + 融底 + wallpaperVeil 遮罩。无壁纸
+/// 零模糊层（窗口模糊滑杆只在有壁纸时生效，
+/// 设置页已配套禁用）。浅色环境光强度 ×0.45，
 /// 黑白单色模式柔光经 themed() 转灰阶。
 /// palette / 强度变化 0.45s easeInOut 过渡；
 /// 不拦截触摸，铺满含安全区外。
@@ -228,42 +230,41 @@ struct UI2Backdrop: View {
     var body: some View {
         ZStack {
             DesignTokens.canvas
-            // 自定义壁纸层（无壁纸为空）：在环境光之下、
-            // 画布之上，玻璃/Dock 采样到的就是壁纸
-            UI2WallpaperBackdropLayer()
-            if blurPercent > 0.5 {
-                Group {
-                    // 环境彩光只深色（深色高光保留）；
-                    // 浅色撤彩色径向渐变，只留融底罩
-                    if colorScheme == .dark {
-                        mainGlow
-                        accentGlow
-                    }
-                    // 全页渐变模糊融底：环境色化成色雾
-                    // 融进画布下半部，各页同源
-                    GradientBlurMelt(
-                        melt: palette.cardBottomMeltColor,
-                        glow: palette.ambientGlowColor,
-                        start: 0.34,
-                        strength: intensity)
-                }
-                // 不再挂全屏 .blur+drawingGroup：径向
-                // 渐变本身已是柔光（半径 460~760），
-                // 默认再糊 8.75pt 观感近乎无差，却让
-                // 每次 palette 动画（切卡/切歌 0.3s）
-                // 逐帧全屏离屏栅格+高斯（约 12MB 层
-                // ×36 帧/次），滚动选卡即持续发热。
-                // 滑杆仍全程控制柔光透明度。
-                .opacity(0.25 + blurPercent / 100 * 0.75)
-            }
-            // 双态遮罩：无壁纸深黑 35% / 浅奶油 55%。
-            // 有壁纸时改专用保底遮罩，绝不降：壁纸与
-            // 当前模式反亮度时，旧降遮罩会让直压背景
-            // 的正文跌到约 2.5–2.9:1。
+            // 模糊层仅壁纸时启用：无壁纸只有画布
+            // 实底，环境光/融底/遮罩全不叠
             if wallpaper.hasImage {
+                // 自定义壁纸层：在环境光之下、画布
+                // 之上，玻璃/Dock 采样到的就是壁纸
+                UI2WallpaperBackdropLayer()
+                if blurPercent > 0.5 {
+                    Group {
+                        // 环境彩光只深色（深色高光保留）；
+                        // 浅色撤彩色径向渐变，只留融底罩
+                        if colorScheme == .dark {
+                            mainGlow
+                            accentGlow
+                        }
+                        // 全页渐变模糊融底：环境色化成色雾
+                        // 融进画布下半部，各页同源
+                        GradientBlurMelt(
+                            melt: palette.cardBottomMeltColor,
+                            glow: palette.ambientGlowColor,
+                            start: 0.34,
+                            strength: intensity)
+                    }
+                    // 不再挂全屏 .blur+drawingGroup：径向
+                    // 渐变本身已是柔光（半径 460~760），
+                    // 默认再糊 8.75pt 观感近乎无差，却让
+                    // 每次 palette 动画（切卡/切歌 0.3s）
+                    // 逐帧全屏离屏栅格+高斯（约 12MB 层
+                    // ×36 帧/次），滚动选卡即持续发热。
+                    // 滑杆仍全程控制柔光透明度。
+                    .opacity(0.25 + blurPercent / 100 * 0.75)
+                }
+                // 壁纸专用保底遮罩（深 58%/浅 62%，
+                // ink 极端反亮度仍 ≥4.7:1，见
+                // DesignTokens.wallpaperVeil 实算）
                 DesignTokens.wallpaperVeil
-            } else {
-                DesignTokens.ambientVeil
             }
             // 内容页背景不铺多线条（只开屏引导保留）：
             // 全屏游荡线压内容又费电，编号橙点缀在
@@ -346,6 +347,9 @@ struct UI2Dock: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     @ObservedObject private var desktop = DesktopStore.shared
+    /// 底栏色雾仅壁纸时启用（无壁纸零模糊层）
+    @ObservedObject private var wallpaper =
+        UI2WallpaperStore.shared
     /// 导入三点确认弹窗状态（27.8.16 回归补回：
     /// Dock 回归时引用了附件条时代的弹窗状态，
     /// 声明须随 Dock 一起回来，否则编译未定义）。
@@ -413,17 +417,21 @@ struct UI2Dock: View {
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.3)),
             value: isLandscape)
-        // 底栏渐变模糊：垫 Dock 背后向上化开，
-        // 内容滑近底栏先成色雾；不盖 Dock 本体、
-        // 不拦触摸，画布色随套装变。
+        // 底栏渐变模糊仅壁纸时启用：垫 Dock
+        // 背后向上化开，内容滑近底栏先成色雾；
+        // 无壁纸不叠（Dock 玻璃本体自带模糊，
+        // 画布实底上再垫色雾是白叠一层）。
+        // 不盖 Dock 本体、不拦触摸。
         .background(alignment: .bottom) {
-            GradientBlurScrim(edge: .bottom,
-                              height: 104,
-                              strength: 0.65)
-                .frame(maxWidth: .infinity)
-                .offset(y: DesignTokens
-                    .windowBottomSafeInset)
-                .allowsHitTesting(false)
+            if wallpaper.hasImage {
+                GradientBlurScrim(edge: .bottom,
+                                  height: 104,
+                                  strength: 0.65)
+                    .frame(maxWidth: .infinity)
+                    .offset(y: DesignTokens
+                        .windowBottomSafeInset)
+                    .allowsHitTesting(false)
+            }
         }
     }
 

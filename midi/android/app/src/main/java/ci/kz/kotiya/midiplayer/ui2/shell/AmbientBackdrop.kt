@@ -42,6 +42,7 @@ import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Ui2AccentStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
+import ci.kz.kotiya.midiplayer.ui2.ui2WallpaperCropRect
 
 /**
  * 环境光底布：OLED 黑底 + 当前封面主色低明度大半径柔光，
@@ -116,6 +117,8 @@ fun AmbientBackdrop(
             val recordKey = listOf<Any?>(
                 glow, wallpaperState.version,
                 wallpaperState.hasImage, wallpaperState.dimPercent,
+                wallpaperState.cropZoom, wallpaperState.cropFocusX,
+                wallpaperState.cropFocusY,
                 System.identityHashCode(wallpaperBitmap),
                 Win.isDark, size.width, size.height,
                 Ui2AccentStore.accentID,
@@ -131,21 +134,18 @@ fun AmbientBackdrop(
                 if (wallpaperImage != null && wallpaperState.hasImage) {
                     val dstW = size.width.roundToInt().coerceAtLeast(1)
                     val dstH = size.height.roundToInt().coerceAtLeast(1)
-                    val srcW = wallpaperImage.width
-                    val srcH = wallpaperImage.height
-                    val scale = maxOf(
-                        dstW.toFloat() / srcW, dstH.toFloat() / srcH,
+                    // 裁切取景：缩放/焦点与设置预览同数学
+                    val rect = ui2WallpaperCropRect(
+                        wallpaperImage.width, wallpaperImage.height,
+                        dstW, dstH,
+                        wallpaperState.cropZoom,
+                        wallpaperState.cropFocusX,
+                        wallpaperState.cropFocusY,
                     )
-                    val cropW = (dstW / scale).roundToInt()
-                        .coerceIn(1, srcW)
-                    val cropH = (dstH / scale).roundToInt()
-                        .coerceIn(1, srcH)
                     drawImage(
                         image = wallpaperImage,
-                        srcOffset = IntOffset(
-                            (srcW - cropW) / 2, (srcH - cropH) / 2,
-                        ),
-                        srcSize = IntSize(cropW, cropH),
+                        srcOffset = rect.srcOffset,
+                        srcSize = rect.srcSize,
                         dstOffset = IntOffset.Zero,
                         dstSize = IntSize(dstW, dstH),
                         filterQuality = FilterQuality.High,
@@ -159,20 +159,29 @@ fun AmbientBackdrop(
                         )
                     }
                     // 壁纸亮度不可控：全屏保底遮罩，
-                    // 防反亮度壁纸把直压背景的正文
-                    // 打到不可读（与 iOS wallpaperVeil
-                    // 同口径；底部渐变只是额外兜底）。
+                    // 防反亮度壁纸把直压背景的正文打到
+                    // 不可读；旧 0.78/0.85 把壁纸压成
+                    // 近纯色、模糊看不见，现降到对比度
+                    // 可算下限（压暗=0 最坏情况实算）：
+                    // 深色纯白壁纸+黑罩 0.58 → 底布值
+                    // 0.42，白字 5.3:1、主字 F5F0E9
+                    // 约 4.7:1；浅色纯黑壁纸+画布罩
+                    // 0.62 → 底布值约 0.61，主字
+                    // 2D2520 约 5.3:1。次级字不直压
+                    // 底布（走玻璃/标签罩），底部渐变
+                    // 与默认压暗 30% 再叠加只会更稳。
                     drawRect(
                         if (Win.isDark) {
-                            Color.Black.copy(alpha = 0.78f)
+                            Color.Black.copy(alpha = 0.58f)
                         } else {
-                            // mono 浅罩走中性画布 F7F7F7
+                            // mono 浅罩走中性画布 F7F7F7，
+                            // 彩色套装经 monoOr 派生色相
                             Ui2AccentStore.monoOr(
                                 Color(0xFFFAF9F5),
                                 Ui2AccentStore.canvas(
                                     dark = false,
                                 ),
-                            ).copy(alpha = 0.85f)
+                            ).copy(alpha = 0.62f)
                         },
                     )
                 }
@@ -233,11 +242,14 @@ private class BlurRecordCache {
 }
 
 /**
- * 窗口玻璃背景模糊 25：采样环境光底布、裁剪到窗口圆角、
- * BlurEffect 半径 30dp。API <31 无 RenderEffect 时降级为
- * 深色半透明底（调用方 tint 自动加深），不假装有模糊。
- * 拖动中降采样录制，静止全采样；只录环境光层（一屏一层玻璃，
- * 不叠下层窗口文字，避免文字压文字）。
+ * 窗口玻璃背景模糊：仅有自定义壁纸时才采样环境光
+ * 底布、裁剪到窗口圆角、BlurEffect 模糊；无壁纸
+ * 直接 return 零模糊层，调用方 tint 实底（见
+ * Ui2WallpaperStore.glassAlpha / ShellTokens），
+ * 不为平滑渐变底布白挂一层 GPU 模糊。API <31 无
+ * RenderEffect 时降级为半透明底，不假装有模糊。
+ * 拖动中降采样录制，静止全采样；只录环境光层
+ * （一屏一层玻璃，不叠下层窗口文字）。
  */
 @Composable
 fun Modifier.windowGlassBlur(
@@ -254,7 +266,11 @@ fun Modifier.windowGlassBlur(
     // 模糊强度真随设置滑杆（percent*1.2dp，25% = 定版 30dp）；
     // 0% 不模糊只留 tint，不假装有效果
     val blurPercent = DesktopStore.config.blurPercent
-    if (Build.VERSION.SDK_INT < 31 || blurPercent <= 0f) return this
+    if (!Ui2WallpaperStore.hasWallpaper ||
+        Build.VERSION.SDK_INT < 31 || blurPercent <= 0f
+    ) {
+        return this
+    }
     return this
         .onGloballyPositioned {
             val next = it.positionInRoot()
