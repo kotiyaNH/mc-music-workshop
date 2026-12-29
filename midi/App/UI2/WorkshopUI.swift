@@ -1087,7 +1087,9 @@ struct UI2WorkshopView: View {
             DesignTokens.capsulePrimaryHeight,
             landscape: isCompactHeight))
         .background(GeometryReader { geo in
+            // 量宽层关命中，不挡顶栏间隙下内容
             Color.clear
+                .allowsHitTesting(false)
                 .onAppear { topBarWidth = geo.size.width }
                 .onChange(of: geo.size.width) { _, w in
                     topBarWidth = w

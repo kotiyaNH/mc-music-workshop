@@ -181,6 +181,7 @@ struct UI2StudioView: View {
     var body: some View {
         ZStack {
             backdrop
+                .allowsHitTesting(false)
             if isEmptyLibrary {
                 emptyLibrary
             } else {
@@ -567,8 +568,7 @@ struct UI2StudioView: View {
                 if showHeader, !trueFull {
                     header
                 }
-                studioMiddle(
-                    topSafeInset: geo.safeAreaInsets.top)
+                studioMiddle()
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .layoutPriority(0)
@@ -580,8 +580,12 @@ struct UI2StudioView: View {
                                vertical: true)
                 }
             }
-            // 真全屏贴边满宽：边距全让，面板头
-            // 自行内缩避灵动岛（见 panelBlock）。
+            // 真全屏：下方按钮隐藏、面板吃满，
+            // 但顶部必须给状态栏/灵动岛留空
+            // （2026-12-29 kotiya：很多页面不给
+            // 状态栏留空间、上面按钮点不动）。
+            // 只让底部出血，顶/左右守安全区，
+            // 面板头落在状态栏下方可点。
             .padding(.horizontal, trueFull
                      ? 0 : DesignTokens.margin)
             .padding(.top, trueFull
@@ -602,11 +606,14 @@ struct UI2StudioView: View {
             .frame(maxWidth: .infinity,
                    maxHeight: .infinity)
         }
-        // 真全屏整个屏幕都用到：安全区全让、
-        // 状态栏隐藏；小横条全档自动隐藏
-        // （无小横条适配），半屏/拖动仍在绿框内。
-        .ignoresSafeArea(edges: trueFull ? .all : [])
-        .statusBarHidden(trueFull)
+        // 真全屏只让底部：顶/左右安全区保留，
+        // 状态栏照常显示留空；旧版 .all +
+        // statusBarHidden 把面板头顶到物理顶，
+        // 且同层 GeometryReader 读到的
+        // topSafeInset 恒 0，避岛内缩失效，
+        // 半屏/X 压灵动岛点不动。小横条全档
+        // 自动隐藏（无小横条适配）。
+        .ignoresSafeArea(edges: trueFull ? .bottom : [])
         .persistentSystemOverlays(.hidden)
         .transaction { txn in
             if splitDragging || trackMixerDragging {
@@ -616,8 +623,7 @@ struct UI2StudioView: View {
     }
 
     @ViewBuilder
-    private func studioMiddle(
-        topSafeInset: CGFloat) -> some View {
+    private func studioMiddle() -> some View {
         if panel != .none {
             GeometryReader { geo in
                 let geometry = panelGeometry(
@@ -687,8 +693,7 @@ struct UI2StudioView: View {
                         forcedFull:
                             displayGeometry.forcedFull,
                         geometry: displayGeometry,
-                        trueFull: trueFull,
-                        topSafeInset: topSafeInset)
+                        trueFull: trueFull)
                         .frame(height:
                                    displayGeometry
                                        .panelHeight)
@@ -1739,14 +1744,13 @@ extension UI2StudioView {
     /// 面板：拆套娃（27.8.47）——内容不再套圆角
     /// 卡+描边，panelOpaque 平铺满宽。拖动时
     /// 面板在绿框内（顶栏下…进度上）；真全屏
-    /// 时贴边吃满整个屏幕，下方按钮已隐藏，
-    /// 只留面板头内缩避灵动岛、把手藏起。
+    /// 下方按钮隐藏、面板吃满安全区+底部，
+    /// 顶部给状态栏留空、面板头在其下可点。
     @ViewBuilder
     private func panelBlock(effectiveFull: Bool,
                             forcedFull: Bool,
                             geometry: PanelGeometry,
-                            trueFull: Bool,
-                            topSafeInset: CGFloat)
+                            trueFull: Bool)
         -> some View {
         VStack(spacing: isCompactHeight ? 4 : 8) {
             // 顶边把手：面板底边贴播控不动，旧底边
@@ -1759,8 +1763,10 @@ extension UI2StudioView {
                         forcedFull: forcedFull)
                 .padding(.horizontal, trueFull
                          ? DesignTokens.margin : 0)
+                // 真全屏顶距 8 在安全区内起算，
+                // 状态栏/灵动岛空间由系统留空
                 .padding(.top, trueFull
-                         ? topSafeInset + 8 : 0)
+                         ? DesignTokens.topBarInset : 0)
             panelContent
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
@@ -1917,6 +1923,8 @@ extension UI2StudioView {
             .liquidGlassSurface(in: Capsule(),
                                 interactive: false)
             .contentShape(Capsule())
+            // 横屏高 41 扩命中回 44+，顶栏钮可点
+            .expandedTouchTarget(vertical: 4)
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(forcedFull

@@ -982,32 +982,31 @@ struct UI2RootView: View {
                             .combined(with: .opacity))
                 }
             }
-            // 平板底部图标条（27.8.30）：左「全部」
-            // Menu、中央四 tab 任务栏常驻、右封面
-            // 钮。最小化窗在任务栏有入口可恢复，
-            // 不再只剩左下 Menu 且无状态标识。
-            VStack {
-                Spacer()
-                HStack(alignment: .bottom, spacing: 12) {
-                    allWindowsMenu
-                    Spacer(minLength: 0)
-                    tabletTaskbar
-                    Spacer(minLength: 0)
-                    if !desktop.isHidden(.transport) {
-                        UI2DockCoverButton(size: 56) {
-                            showStudio = true
-                        }
-                        .modifier(ZoomSource(
-                            namespace: zoomNamespace))
-                    }
-                }
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.bottom, 16)
-            }
-            .zIndex(20)
         }
         .frame(width: size.width, height: size.height,
                alignment: .topLeading)
+        // 平板底部图标条（27.8.30）：左「全部」
+        // Menu、中央四 tab 任务栏常驻、右封面
+        // 钮。只占底条 overlay：旧全高 VStack+
+        // Spacer 罩所有窗口之上，窗口顶栏触摸
+        // 被透明容器层先吃（点不动嫌疑根治）。
+        .overlay(alignment: .bottom) {
+            HStack(alignment: .bottom, spacing: 12) {
+                allWindowsMenu
+                Spacer(minLength: 0)
+                tabletTaskbar
+                Spacer(minLength: 0)
+                if !desktop.isHidden(.transport) {
+                    UI2DockCoverButton(size: 56) {
+                        showStudio = true
+                    }
+                    .modifier(ZoomSource(
+                        namespace: zoomNamespace))
+                }
+            }
+            .padding(.horizontal, DesignTokens.margin)
+            .padding(.bottom, 16)
+        }
     }
 
     /// 全部 Menu：按已打开/已最小化/未打开分区，

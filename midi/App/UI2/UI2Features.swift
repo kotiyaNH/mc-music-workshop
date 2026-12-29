@@ -590,6 +590,7 @@ struct UI2FeaturesView: View {
                 height: isCompactHeight ? 100 : 150,
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
             GradientBlurScrim(
@@ -717,8 +718,10 @@ struct UI2FeaturesView: View {
         }
         // 文字容器不用 clear 玻璃：压任意壁纸对比
         // 不可控，regular 自带磨砂保字可读
+        // 玻璃是容器底衬非按钮：非 interactive，
+        // 不罩六页签触摸
         .liquidGlassSurface(in: Capsule(),
-                            interactive: true)
+                            interactive: false)
         .scrollEdgeGradientBlur(axis: .horizontal,
                                 leading: 24, trailing: 24)
         .animation(UI2Motion.resolve(

@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.47}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-145}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-111}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.48}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-146}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-112}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1627,10 +1627,17 @@ grep -q "拖动绿框" midi/App/UI2/UI2Studio.swift || bad "拖动绿框口径�
 grep -q "private var trueFull" midi/App/UI2/UI2Studio.swift || bad "真全屏判定丢失"
 grep -q "if showHeader, !trueFull" midi/App/UI2/UI2Studio.swift || bad "真全屏未撤顶栏"
 grep -q "if !trueFull {" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐藏下方按钮"
-grep -q "ignoresSafeArea(edges: trueFull" midi/App/UI2/UI2Studio.swift || bad "真全屏未吃满整屏"
-grep -q "statusBarHidden(trueFull)" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐状态栏"
+# 状态栏留空+顶部可点（2026-12-29 kotiya）：真全屏只让底部，
+# 顶/左右守安全区、状态栏照常显示；禁 .all+隐状态栏把
+# 面板头顶到物理顶压灵动岛（topSafeInset 同层读恒0旧坑）
+grep -q "ignoresSafeArea(edges: trueFull ? .bottom : \[\])" midi/App/UI2/UI2Studio.swift || bad "真全屏未只让底部（状态栏留空回归）"
+grep -q "\.statusBarHidden" midi/App/UI2/UI2Studio.swift && bad "真全屏隐状态栏回归（须给状态栏留空）"
 grep -q "persistentSystemOverlays" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐Home指示条"
-grep -q "topSafeInset + 8" midi/App/UI2/UI2Studio.swift || bad "真全屏面板头未避灵动岛"
+grep -q "顶部给状态栏留空" midi/App/UI2/UI2Studio.swift || bad "真全屏状态栏留空口径丢失"
+grep -q "interactive: false" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块 interactive 玻璃回归（选中段点不动）"
+grep -q "只占底条 overlay" midi/App/UI2/UI2Shell.swift || bad "平板任务栏全高层回归（窗口顶栏点不动）"
+grep -q "视觉 36/横 30 扩命中回 44" midi/App/MidiEditorView.swift || bad "编辑器顶栏 chip 命中<44回归"
+grep -q "选轨命中补齐" midi/App/Editors.swift || bad "选轨 Menu 命中<44回归"
 # 拆套娃：分段撤外轨（Dock保留）、工具组/A-B/倍速/移调撤外胶囊、DAW撤内卡
 grep -q "showsTrack: false" midi/App/UI2/UI2Explore.swift || bad "曲库分段外轨回归"
 grep -q "底部一个长胶囊" midi/App/UI2/UI2Studio.swift || bad "底部长胶囊丢失（三加二分组回归）"

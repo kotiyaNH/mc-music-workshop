@@ -137,7 +137,8 @@ extension View {
     /// 先垫 tint 72% 保字对比、玻璃再 tint
     /// 同色折射，不再纯黑/纯白实底冒充。
     func liquidGlassButton<S: Shape>(
-        in shape: S, tint: Color? = nil
+        in shape: S, tint: Color? = nil,
+        interactive: Bool = true
     ) -> some View {
         self
             .background {
@@ -146,9 +147,14 @@ extension View {
                 }
             }
             .glassEffect(
-                tint.map {
-                    Glass.regular.tint($0).interactive()
-                } ?? Glass.regular.interactive(),
+                interactive
+                    ? (tint.map {
+                        Glass.regular.tint($0)
+                            .interactive()
+                    } ?? Glass.regular.interactive())
+                    : (tint.map {
+                        Glass.regular.tint($0)
+                    } ?? Glass.regular),
                 in: shape)
             .overlay(shape.stroke(
                 LinearGradient(
@@ -165,10 +171,15 @@ extension View {
     /// （barSelectedFill 只作 tint 色源，
     /// 滑块本体半透折射、字仍 barSelectedInk）。
     func liquidSelectionSlider() -> some View {
+        // 滑块是背景底衬不是按钮：非 interactive
+        // 玻璃，不与段按钮抢触摸（选中段点不动
+        // 嫌疑根治），且整层关命中只作视觉。
         self.background {
             Color.clear.liquidGlassButton(
                 in: Capsule(),
-                tint: DesignTokens.barSelectedFill)
+                tint: DesignTokens.barSelectedFill,
+                interactive: false)
+                .allowsHitTesting(false)
         }
     }
 }

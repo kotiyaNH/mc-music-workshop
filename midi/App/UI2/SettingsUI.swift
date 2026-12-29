@@ -288,6 +288,7 @@ struct UI2SettingsSheet: View {
                 height: isLandscape ? 100 : 140,
                 strength: 0.85)
                 .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
             GradientBlurScrim(

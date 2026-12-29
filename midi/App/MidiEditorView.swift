@@ -2331,6 +2331,9 @@ struct MidiEditorView: View {
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1))
                 .contentShape(Capsule())
+                // 视觉 36/横 30 扩命中回 44，顶栏可点
+                .expandedTouchTarget(
+                    vertical: compact ? 7 : 4)
         }
         .buttonStyle(PressScaleButtonStyle())
         .disabled(!enabled)

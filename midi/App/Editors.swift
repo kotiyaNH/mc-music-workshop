@@ -120,6 +120,11 @@ struct TrackPicker: View {
                       systemImage: "chevron.up.chevron.down")
                     .scaledFont(size: 11, weight: .medium, relativeTo: .caption)
                     .keyText(minScale: 0.8)
+                    // 选轨命中补齐：行高 36+扩 4=44
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+                    .expandedTouchTarget(vertical: 4)
             }
         }
     }
