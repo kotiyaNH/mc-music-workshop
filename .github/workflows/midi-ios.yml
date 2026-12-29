@@ -40,7 +40,8 @@ jobs:
           xcodegen generate
       - name: Build (unsigned)
         run: |
-          xcodebuild -project MIDIPlayer.xcodeproj -scheme MIDIPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          set -o pipefail
+          xcodebuild -project MIDIPlayer.xcodeproj -scheme MIDIPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee /tmp/build.log || { grep -E "error:" /tmp/build.log | head -20 | while IFS= read -r l; do echo "::error::$l"; done; exit 65; }
       - name: Verify bundle contents
         run: |
           APP=build/Build/Products/Release-iphoneos/MIDIPlayer.app
