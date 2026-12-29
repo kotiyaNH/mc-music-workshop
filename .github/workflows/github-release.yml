@@ -1,0 +1,78 @@
+name: 【MC音乐工坊】GitHub正式发布
+# 只用 GitHub 构建与发布：推 v* 标签后双端构建（复用现有
+# iOS macos-15 / 安卓 ubuntu 流水线），双资产齐才发 Latest。
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+jobs:
+  ios:
+    uses: ./.github/workflows/midi-ios.yml
+    secrets: inherit
+  android:
+    uses: ./.github/workflows/midi-android.yml
+    secrets: inherit
+  release:
+    needs: [ios, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version against project.yml
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          grep -q "MARKETING_VERSION: \"$VER\"" midi/project.yml || {
+            echo "错误：标签 $TAG 与 project.yml 版本不一致" >&2
+            exit 1
+          }
+          grep -q "versionName = \"$VER\"" midi/android/app/build.gradle.kts || {
+            echo "错误：标签 $TAG 与安卓 versionName 不一致" >&2
+            exit 1
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: midi-player-ios
+          path: dist/ios
+      - uses: actions/download-artifact@v4
+        with:
+          name: midi-player-android
+          path: dist/android
+      - name: Prepare assets and notes
+        run: |
+          IPA=$(find dist/ios -name "*.ipa" -type f | head -n 1)
+          APK=$(find dist/android -name "*.apk" -type f | head -n 1)
+          test -n "$IPA" && test -n "$APK"
+          mkdir -p out
+          cp "$IPA" "out/MC.-$VER.ipa"
+          cp "$APK" "out/MC.-$VER.apk"
+          HEADER="docs/release-$VER-header.png"
+          if [ -f "$HEADER" ]; then
+            cp "$HEADER" "out/mc-$VER-header.png"
+            printf '![MC音乐工坊](https://github.com/%s/releases/download/%s/mc-%s-header.png)\n\n为解决问题的人打造的移动端应用\n' \
+              "$GITHUB_REPOSITORY" "$TAG" "$VER" > out/notes.md
+          else
+            printf '为解决问题的人打造的移动端应用\n' > out/notes.md
+          fi
+          ls -lh out
+          sha256sum out/*
+      - name: Publish formal release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "错误：Release $TAG 已存在，不覆盖正式版" >&2
+            exit 1
+          fi
+          ASSETS="out/MC.-$VER.apk out/MC.-$VER.ipa"
+          if [ -f "out/mc-$VER-header.png" ]; then
+            ASSETS="$ASSETS out/mc-$VER-header.png"
+          fi
+          gh release create "$TAG" $ASSETS \
+            --title "MC音乐工坊 $TAG" \
+            --notes-file out/notes.md \
+            --latest

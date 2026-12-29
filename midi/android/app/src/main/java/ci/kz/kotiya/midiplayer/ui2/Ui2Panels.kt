@@ -311,7 +311,7 @@ private fun Ui2ToolButton(
 /**
  * 轨道头 M/S 圆钮（48dp 满热区）：MochiIconButton 换芯，
  * M 选中红、S 选中黄（DAW 惯例）不变，未选实色底。
- * 行高已按内容对齐（宽 118 / 窄 144，见 DawFrame），
+ * 行高已按内容对齐（宽 134 / 窄 156，见 DawFrame），
  * 48 不再挤滑杆行。
  */
 @Composable
@@ -502,8 +502,12 @@ private fun Ui2TrackHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 msButtons()
                 Spacer(Modifier.width(8.dp))
-                Text("${ch.noteCount} 音符", color = Win.TextDim,
-                    fontSize = 11.sp, maxLines = 1)
+                Text(
+                    "${ch.noteCount} 音符", color = Win.TextDim,
+                    fontSize = 11.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         Spacer(Modifier.height(2.dp))
@@ -1104,11 +1108,11 @@ private fun DawFrame(
         // 通道少时撑满轨道区（封顶防单行过高），通道多时
         // 压到内容下限多露几行，再多才纵滚。
         // 行高对齐轨道头内容（旧 64–96dp 装不下溢出裁切）：
-        // 宽头 = 内边距 8 + M/S 行 48 + 间隔 2 + 双滑杆 56
-        // = 114dp，取 118 留字号缩放余量；窄头多名称行
-        // 约 18 + 间隔 3 = 135dp，取 144。矮窗不再负调
-        // 压行，通道多靠纵滚；高窗 +8 舒展。
-        val contentRowH = if (wideHeader) 118.dp else 144.dp
+        // 宽头 = 内边距 8 + M/S 行 48 + 间隔 2 + 双滑杆
+        // 36×2 = 130dp，取 134 留字号缩放余量；窄头多
+        // 名称行约 18 + 间隔 3 = 151dp，取 156。矮窗
+        // 不再负调压行，通道多靠纵滚；高窗 +8 舒展。
+        val contentRowH = if (wideHeader) 134.dp else 156.dp
         val baseRowH = contentRowH +
             if (maxHeight >= 900.dp) 8.dp else 0.dp
         val minRowH = contentRowH

@@ -914,7 +914,14 @@ struct UI2WorkshopView: View {
             .id(item.id)
         }
         .sheet(isPresented: $showMethodPicker,
-               onDismiss: { methodChosenOnce = true }) {
+               onDismiss: {
+                   // 下滑关卡没点选：按当前方式走
+                   // chooseMethod 状态隔离（清回执/
+                   // 来源同步），不只置位留旧状态串台；
+                   // 已点选/重选后下滑守卫拦重复执行
+                   guard !methodChosenOnce else { return }
+                   chooseMethod(method)
+               }) {
             methodPickerCard
                 .gradientBlurAppear()
         }

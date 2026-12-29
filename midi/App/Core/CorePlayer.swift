@@ -1145,6 +1145,9 @@ final class CorePlayer: ObservableObject {
         if isPreparing {
             pendingAutoplay = false
             synth.stopEngine()
+            // 准备中暂停也要清灵动岛：旧版直接
+            // return，岛上留假播放态（退出即清）
+            LiveActivityManager.end()
             return
         }
         guard isPlaying else {
@@ -1804,6 +1807,11 @@ final class CorePlayer: ObservableObject {
     private var gamePreviewStart: Date?
     private var gamePreviewStartPosition: Double = 0
     private var gamePreviewPosition: Double = 0
+    /// 进度发布节流时刻：Timer 0.05s 一 tick，
+    /// @Published 每 tick 写会让订阅视图 20fps
+    /// 失效重绘；内部位置照常更新，发布≥0.1s
+    /// 一次，暂停/结束/seek 强制写不节流。
+    private var gamePreviewProgressPublishedAt: Date?
     private var gamePreviewPlayer: AVMIDIPlayer?
     private var gamePreviewUsingSoundFont = false
     private var gamePreviewGeneration = 0
@@ -1823,6 +1831,29 @@ final class CorePlayer: ObservableObject {
     var gamePreviewActive: Bool {
         gamePreviewPlaying || gamePreviewPaused
             || gamePreviewPreparing
+    }
+
+    /// 发布预览进度（单源）：force 时立即写
+    /// （暂停/结束/seek/起播落点），否则距上次
+    /// 发布不足 0.1s 只更新内部位置不写
+    /// @Published，防 20fps 视图失效。
+    private func publishGamePreviewProgress(
+        force: Bool
+    ) {
+        let now = Date()
+        if !force,
+           let last = gamePreviewProgressPublishedAt,
+           now.timeIntervalSince(last) < 0.1 {
+            return
+        }
+        gamePreviewProgressPublishedAt = now
+        if gamePreviewDuration > 0 {
+            gamePreviewProgress = min(
+                1, max(0, gamePreviewPosition
+                       / gamePreviewDuration))
+        } else {
+            gamePreviewProgress = 0
+        }
     }
 
     /// 归一化：首音 tick 归零（注入 tick 含 5 tick
@@ -1888,7 +1919,7 @@ final class CorePlayer: ObservableObject {
         gamePreviewDuration = Double(
             normalized.last?.tick ?? 0) / 20.0 + 1.2
         gamePreviewPosition = 0
-        gamePreviewProgress = 0
+        publishGamePreviewProgress(force: true)
         gamePreviewPaused = true
         prepareGamePreview(at: 0, autoplay: true)
         return true
@@ -1960,10 +1991,8 @@ final class CorePlayer: ObservableObject {
                     self.gamePreviewTimbreLabel =
                         "音色包不可用 · 合成回退"
                 }
-                self.gamePreviewProgress =
-                    self.gamePreviewDuration > 0
-                    ? min(1, self.gamePreviewPosition
-                          / self.gamePreviewDuration) : 0
+                self.publishGamePreviewProgress(
+                    force: true)
                 // 准备期间暂停/拖动只改意图/落点，
                 // 不重载整库；完成时按最新值落定
                 if self.gamePreviewAutoplayIntent {
@@ -2146,9 +2175,7 @@ final class CorePlayer: ObservableObject {
         gamePreviewPlaying = false
         gamePreviewPaused = !gamePreviewNotes.isEmpty
         gamePreviewStart = nil
-        gamePreviewProgress = gamePreviewDuration > 0
-            ? min(1, gamePreviewPosition
-                  / gamePreviewDuration) : 0
+        publishGamePreviewProgress(force: true)
     }
 
     /// 进度拖动：播放中拖到哪从哪续播，暂停中只落点。
@@ -2161,7 +2188,7 @@ final class CorePlayer: ObservableObject {
         let wasPlaying = gamePreviewPlaying
         if gamePreviewPreparing {
             gamePreviewPosition = target
-            gamePreviewProgress = min(1, max(0, fraction))
+            publishGamePreviewProgress(force: true)
             return
         }
         if gamePreviewUsingSoundFont,
@@ -2183,7 +2210,7 @@ final class CorePlayer: ObservableObject {
                 gamePreviewStart = Date()
             }
         }
-        gamePreviewProgress = min(1, max(0, fraction))
+        publishGamePreviewProgress(force: true)
     }
 
     /// 全停并清会话（改参/切来源/切页/主播放接管）。
@@ -2200,9 +2227,9 @@ final class CorePlayer: ObservableObject {
         gamePreviewPlaying = false
         gamePreviewPaused = false
         gamePreviewPreparing = false
-        gamePreviewProgress = 0
         gamePreviewDuration = 0
         gamePreviewPosition = 0
+        publishGamePreviewProgress(force: true)
         gamePreviewNotes = []
         gamePreviewIndex = 0
         gamePreviewStart = nil
@@ -2255,9 +2282,7 @@ final class CorePlayer: ObservableObject {
             gamePreviewPosition = min(
                 gamePreviewDuration,
                 max(0, player.currentPosition))
-            gamePreviewProgress = gamePreviewDuration > 0
-                ? min(1, gamePreviewPosition
-                      / gamePreviewDuration) : 0
+            publishGamePreviewProgress(force: false)
             let startElapsed = gamePreviewStart.map {
                 Date().timeIntervalSince($0)
             } ?? 0
@@ -2308,8 +2333,7 @@ final class CorePlayer: ObservableObject {
         }
         gamePreviewPosition = min(gamePreviewDuration,
                                   elapsed)
-        gamePreviewProgress = gamePreviewDuration > 0
-            ? min(1, elapsed / gamePreviewDuration) : 0
+        publishGamePreviewProgress(force: false)
         if elapsed >= gamePreviewDuration {
             stopGamePreview()
         }

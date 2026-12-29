@@ -1894,6 +1894,9 @@ object McPlaysoundScan {
 
     /** 自定义指令名校验（同 iOS）：合法原样用。 */
     fun customCommandNameError(raw: String): String? {
+        // 首尾空格不静默 trim 掉：生成名与用户输入
+        // 不一致会找不到函数，直接报错让改名。
+        if (raw != raw.trim()) return "指令名首尾不能有空格"
         val name = raw.trim()
         if (name.isEmpty()) return "指令名不能为空"
         if (name.length > 41) return "指令名最长 41 个字符"
@@ -2679,16 +2682,28 @@ object McPlaysoundScan {
             process(notePart + 1L)
         }
         if (tickCounts.isEmpty()) {
-            val span = duration + 1L
+            // 有效时长与生成摊开口径一致：每 tick 至多
+            // 24 音顺延摊开，密集曲实际跨度至少
+            // ceil(notes/24) tick；只按原时长均匀摊会
+            // 把单 tick 组估到上万行、文件数严重低估。
+            val span = maxOf(
+                duration + 1L,
+                (notes + 23L) / 24L,
+            )
+            val effDuration = span - 1L
             val base = notes / span
             val rest = notes % span
-            // [0,duration) 两段：前 rest 个 tick 多 1 音
-            processPeriodic(0L, minOf(rest, duration), base + 1L)
-            if (duration > rest) {
-                processPeriodic(rest, duration - rest, base)
+            // [0,effDuration) 两段：前 rest 个 tick 多 1 音
+            processPeriodic(
+                0L, minOf(rest, effDuration), base + 1L,
+            )
+            if (effDuration > rest) {
+                processPeriodic(
+                    rest, effDuration - rest, base,
+                )
             }
             processFinalTick(
-                base + if (duration < rest) 1L else 0L,
+                base + if (effDuration < rest) 1L else 0L,
             )
             // 结束活动栏+关开关两行（安卓实际多一行）
             process(2L)
@@ -2736,7 +2751,12 @@ object McPlaysoundScan {
             buckets++
             if (lines > maxLines) maxLines = lines
         }
+        // 警告优先级：超硬上限（单文件超 cap）最前，
+        // 其次档位偏粗/偏细、文件偏多。
         val warning = when {
+            maxLines > cap ->
+                "单 tick 音符过量，单文件超上限，" +
+                    "已按整 tick 入桶不丢音。"
             cap >= 6000L ->
                 (if (cap >= 9000L) "极粗档" else "") +
                     "每桶 $cap 行偏大：文件更少，但每 tick " +
@@ -2751,9 +2771,6 @@ object McPlaysoundScan {
                 "约 ${buckets + 6L} 个文件偏多：" +
                     "第一次进游戏加载会变慢；" +
                     "可调大每桶行数减少文件。"
-            maxLines > cap ->
-                "单 tick 音符过量，单文件超上限，" +
-                    "已按整 tick 入桶不丢音。"
             else -> null
         }
         fun clampInt(value: Long): Int =
@@ -4955,9 +4972,13 @@ object McPlaysoundScanSelfCheck {
             val splitDense = McPlaysoundScan.splitEstimate(
                 1_000_000, 100, bucketLineCap = 500,
             )
+            // 密集曲按 24 音/tick 摊开后有效跨度
+            // ceil(1000000/24)=41667 tick，单桶不再
+            // 冲到 9902 行，文件数按摊开后口径。
             expect(
-                splitDense.bucketCount == 102 &&
-                    splitDense.maxBucketLines == 9902,
+                splitDense.bucketCount == 2084 &&
+                    splitDense.totalLines == 1002087 &&
+                    splitDense.maxBucketLines == 481,
             ) { "splitEstimate 密集值不对：$splitDense" }
             passed.add("splitEstimate算术化")
             // 自动建议按复杂度取档：小歌细拆（不再

@@ -3,6 +3,12 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.46 排查全修+GitHub正式发布流水线
+- kotiya令：按排查全修、只用GitHub构建、发正式版。升27.8.46/build144/vc110。
+- 三路审计核实12项全修：方式弹窗点外部绕过来源同步（双端改走chooseMethod）；自定义指令名首尾空格静默生成坏包（双端校验拦截）；拆分估算与生成摊开口径不一致（估算span按24音/tick摊开、警告优先级）；安卓导出挂面板协程最小化被取消（常驻单例作用域+状态）；Dock inset双算挤菜单（底距恒设计值）；DAW轨道头溢出（安卓行高134/156+音符省略、iOS头条54）；预览进度未节流整页重绘（双端10Hz发布）；安卓划掉任务服务不止（onTaskRemoved+stopWithTask）；Bank Select被CC121清bank（安卓先121后bank、曲中121不转发逐项复位；iOS归一GM为保出声既定口径保留）；外部Intent导入无确认（双端先确认写明动作，压缩包同）；函数包整包多份拷贝（iOS流式直写临时文件+逐条目回读，注入回校验全量条目集保留并注明）；胶囊/灵动岛残留（featureChip单层、pause解析分支清岛）。
+- 发布只用GitHub：新增.github/workflows/github-release.yml，推v*标签复用iOS macos-15+安卓ubuntu流水线（workflow_call+secrets inherit），双资产齐才gh release Latest，头图docs/release-<ver>-header.png+口号。held-back release.yml未带。preflight新增6be门。
+- 未验：CI编译、真机观感/播放/导入确认。
+
 ## 2026-12-29 · v27.8.45 胶囊套胶囊+灵动岛重做（kotiya批准，推GitHub构建）
 - 升27.8.45/build143/vc109，只用GitHub构建（iOS macos-15）。
 - kotiya截图：跟随系统/浅色/深色、单曲/歌单/专辑胶囊套胶囊。根因外层玻璃轨内每段又画一层玻璃胶囊。修三处单源：GlassSegmentedBar/GlassSegmented未选中段透明、Settings segmentedRow只选中段画滑块；外层轨+选中滑块两层封顶。安卓Mochi原生分段无此套娃。

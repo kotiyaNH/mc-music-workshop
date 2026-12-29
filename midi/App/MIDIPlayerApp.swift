@@ -65,6 +65,63 @@ struct MIDIPlayerApp: App {
     @StateObject private var ui = UIState()
     @StateObject private var desktop = DesktopStore.shared
     @AppStorage("themeModeV3") private var themeModeRaw = ThemeMode.system.rawValue
+    /// 外部文件待确认：onOpenURL 先弹确认
+    /// （文件名+将发生的动作），确认才分发；
+    /// 压缩包同样先确认。
+    @State private var pendingExternalFile:
+        PendingExternalFile?
+
+    private struct PendingExternalFile {
+        enum Kind {
+            case midi
+            case soundFont
+            case syncPack
+            case archive
+        }
+        var url: URL
+        var kind: Kind
+        var fileName: String { url.lastPathComponent }
+        var title: String {
+            switch kind {
+            case .midi: return "导入播放？"
+            case .soundFont: return "启用音色？"
+            case .syncPack: return "合并同步包？"
+            case .archive: return "导入压缩包？"
+            }
+        }
+        var actionTitle: String {
+            switch kind {
+            case .midi: return "导入播放"
+            case .soundFont: return "启用音色"
+            case .syncPack: return "合并同步包"
+            case .archive: return "导入压缩包"
+            }
+        }
+        var confirmRole: ButtonRole? {
+            switch kind {
+            case .syncPack: return .destructive
+            case .midi, .soundFont, .archive: return nil
+            }
+        }
+        var message: String {
+            switch kind {
+            case .midi:
+                return "「\(fileName)」将导入曲库"
+                    + "并开始播放。"
+            case .soundFont:
+                return "「\(fileName)」将导入音色库"
+                    + "并启用为当前音色。"
+            case .syncPack:
+                return "「\(fileName)」将合并同步包，"
+                    + "覆盖收藏与播放列表。"
+            case .archive:
+                return "「\(fileName)」将按内容导入："
+                    + "曲目导入播放、音色启用、同步包"
+                    + "合并覆盖收藏与播放列表，MC 存档"
+                    + "送工坊再确认。"
+            }
+        }
+    }
 
     /// 启动装配只跑一次：SwiftUI 可多次构造 App
     /// 结构体，旧版每次 init 都新建 CoreLibrary
@@ -205,32 +262,84 @@ struct MIDIPlayerApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    // 外部分享/打开方式导入全覆盖：压缩包
-                    // 先探包（存档/MIDI/音色/同步包分流，
-                    // mcpack/mcaddon/7z/rar 明示文案）、
-                    // MIDI（含无扩展名/kar/rmi，靠 MThd
-                    // 头判定）、SF2、同步包 JSON；成败
-                    // 都明说，不静默吞。
+                    // 外部文件先确认再分发：文件名+
+                    // 将发生的动作（导入播放/启用
+                    // 音色/合并同步包覆盖收藏播放
+                    // 列表）明示，取消不导入；压缩包
+                    // 同样先确认（MC 存档确认后送工坊
+                    // 再确认）。
                     let ext = url.pathExtension.lowercased()
                     if ["zip", "mcworld", "mcpack", "mcaddon",
                         "7z", "rar"].contains(ext) {
-                        Task { @MainActor in
-                            await SharedArchiveImporter.handle(
-                                url: url, library: library,
-                                catalog: catalog) { message in
-                                library.errorMessage = message
-                            }
-                        }
+                        pendingExternalFile =
+                            PendingExternalFile(
+                                url: url, kind: .archive)
                     } else if ["sf2", "sf3", "dls"].contains(ext) {
-                        importSoundFont(at: url)
+                        pendingExternalFile =
+                            PendingExternalFile(
+                                url: url, kind: .soundFont)
                     } else if ext == "json" {
-                        importSyncPack(at: url)
+                        pendingExternalFile =
+                            PendingExternalFile(
+                                url: url, kind: .syncPack)
                     } else {
-                        Task { @MainActor in
-                            await importSharedMIDI(at: url)
-                        }
+                        pendingExternalFile =
+                            PendingExternalFile(
+                                url: url, kind: .midi)
                     }
                 }
+                .confirmationDialog(
+                    pendingExternalFile?.title ?? "导入？",
+                    isPresented: Binding(
+                        get: { pendingExternalFile != nil },
+                        set: {
+                            if !$0 {
+                                pendingExternalFile = nil
+                            }
+                        }),
+                    titleVisibility: .visible) {
+                    if let pending = pendingExternalFile {
+                        Button(pending.actionTitle,
+                               role: pending.confirmRole) {
+                            pendingExternalFile = nil
+                            dispatchExternalFile(
+                                at: pending.url)
+                        }
+                    }
+                    Button("取消", role: .cancel) {
+                        pendingExternalFile = nil
+                    }
+                } message: {
+                    Text(pendingExternalFile?.message ?? "")
+                }
+        }
+    }
+
+    /// 外部文件现有分发（确认后/压缩包直达）：
+    /// 压缩包先探包（存档/MIDI/音色/同步包
+    /// 分流，mcpack/mcaddon/7z/rar 明示文案）、
+    /// MIDI（含无扩展名/kar/rmi，靠 MThd 头
+    /// 判定）、SF2、同步包 JSON；成败都明说，
+    /// 不静默吞。
+    private func dispatchExternalFile(at url: URL) {
+        let ext = url.pathExtension.lowercased()
+        if ["zip", "mcworld", "mcpack", "mcaddon",
+            "7z", "rar"].contains(ext) {
+            Task { @MainActor in
+                await SharedArchiveImporter.handle(
+                    url: url, library: library,
+                    catalog: catalog) { message in
+                    library.errorMessage = message
+                }
+            }
+        } else if ["sf2", "sf3", "dls"].contains(ext) {
+            importSoundFont(at: url)
+        } else if ext == "json" {
+            importSyncPack(at: url)
+        } else {
+            Task { @MainActor in
+                await importSharedMIDI(at: url)
+            }
         }
     }
 

@@ -3274,6 +3274,7 @@ object CorePlayer {
                 compareBy { it.frame },
             )
             track.play()
+            var lastProgressWriteMs = 0L
             while (frame < totalFrames &&
                 gen == previewGeneration.get()
             ) {
@@ -3381,7 +3382,15 @@ object CorePlayer {
                 )
                 gamePreviewPositionSec =
                     audible.toDouble() / sampleRate
-                if (duration > 0) {
+                // 进度 StateFlow 节流 ≥100ms 才写，防逐段
+                // 写入驱动整屏重组；位置本身照常逐段更新，
+                // 暂停/拖动取位置不受节流影响。
+                val nowMs =
+                    android.os.SystemClock.elapsedRealtime()
+                if (duration > 0 &&
+                    nowMs - lastProgressWriteMs >= 100L
+                ) {
+                    lastProgressWriteMs = nowMs
                     _gamePreviewProgress.value =
                         (gamePreviewPositionSec / duration)
                             .toFloat().coerceIn(0f, 1f)
@@ -4853,6 +4862,12 @@ object CorePlayer {
     /** chase 表回放到 SF2 合成器（bank 先于 program 才生效）。 */
     private fun applyChaseToSf2(chase: List<CoreEvent>) {
         val handle = fontHandle
+        // CC121 必须在发 bank 之前：TSF 的 CC121 会把
+        // 通道 bank 清零，放 bank/program 之后会让
+        // 后续 program 落回 bank 0 选错音色。
+        for (channel in 0 until 16) {
+            NativeSynth.control(handle, channel, 121, 0)
+        }
         for (event in chase) {
             if (event.kind == 0xB0 && event.channel in 0..15 &&
                 (event.data1 == 0 || event.data1 == 32)
@@ -4869,9 +4884,8 @@ object CorePlayer {
             )
             // 显式恢复通道默认：tsf reset 不保证清 CC 状态，
             // 上一首结尾淡出的 CC11=0 残留会整首没声。
-            // CC121 先发：它会重置音量/表情/声像，放缩放 CC7
-            // 之后会把主音量/每轨音量冲掉。
-            NativeSynth.control(handle, channel, 121, 0)
+            // CC121 已在发 bank 前发过（见上），此处只补
+            // 缩放 CC7 等默认值，不再发 121 清 bank。
             NativeSynth.control(
                 handle, channel, 7, scaledVolumeValue(channel, 100),
             )
@@ -4922,6 +4936,9 @@ object CorePlayer {
             .filter { it.channel == channel }
         if (useSf2()) {
             val handle = fontHandle
+            // CC121 在发 bank 之前：TSF 的 CC121 清 bank，
+            // 放后面后续 program 会落回 bank 0。
+            NativeSynth.control(handle, channel, 121, 0)
             for (event in chase) {
                 if (event.kind == 0xB0 &&
                     (event.data1 == 0 || event.data1 == 32)
@@ -4935,7 +4952,6 @@ object CorePlayer {
             NativeSynth.setPreset(
                 handle, channel, channelPrograms[channel], channel == 9,
             )
-            NativeSynth.control(handle, channel, 121, 0)
             NativeSynth.control(
                 handle, channel, 7, scaledVolumeValue(channel, 100),
             )
@@ -4968,7 +4984,7 @@ object CorePlayer {
                 }
             }
             // 静音期 RPN 弯音范围只更新了跟踪、未转发 SF2，
-            // 且上面 CC121 可能残留旧范围：显式补发对齐跟踪。
+            // 且 CC121 复位了范围：显式补发对齐跟踪。
             sendBendRangeSf2(handle, channel)
         } else if (noteBlockHandle != 0L) {
             // 静音期间踏板/CC1 事件只更新跟踪未转发，补音前同步。
@@ -5186,23 +5202,18 @@ object CorePlayer {
                     refreshChannelVolume(channel)
                     return
                 }
-                NativeSynth.control(
-                    handle, channel, event.data1,
-                    when (event.data1) {
-                        7 -> scaledVolumeValue(channel, event.data2)
-                        10 -> panCcValue(channel)
-                        else -> event.data2.coerceIn(0, 127)
-                    },
-                )
                 if (event.data1 == 121) {
-                    // 踏板/CC1 显式清零（TSF 的 121 不保证
-                    // 清踏板，残留会扣住后续全部 noteOff）。
+                    // 曲中 CC121 不转发 TSF：TSF 的 121 会把
+                    // 通道 bank 清零，后续 program 落回
+                    // bank 0 选错音色（本层不跟踪 bank，
+                    // 无从补发）。121 的复位语义逐项显式
+                    // 补发：踏板/CC1 清零（TSF 本也不保证
+                    // 清踏板）、表情回满、缩放 CC7 与叠
+                    // 用户 Pan 的 CC10、弯音范围对齐跟踪
+                    // 的 ±2、RPN1 调音回零后空选择收尾。
                     NativeSynth.control(handle, channel, 64, 0)
                     NativeSynth.control(handle, channel, 1, 0)
-                    // CC121 把合成器音量/声像重置为默认，立即补发
-                    // 缩放 CC7 与叠用户 Pan 的 CC10，才不被冲掉；
-                    // 弯音范围跟踪已复位 ±2（与 chase 口径一致），
-                    // SF2 侧显式补发对齐，防残留旧范围。
+                    NativeSynth.control(handle, channel, 11, 127)
                     NativeSynth.control(
                         handle, channel, 7,
                         scaledVolumeValue(channel, 100),
@@ -5211,6 +5222,23 @@ object CorePlayer {
                         handle, channel, 10, panCcValue(channel),
                     )
                     sendBendRangeSf2(handle, channel)
+                    NativeSynth.control(handle, channel, 101, 0)
+                    NativeSynth.control(handle, channel, 100, 1)
+                    NativeSynth.control(handle, channel, 6, 64)
+                    NativeSynth.control(handle, channel, 38, 0)
+                    NativeSynth.control(handle, channel, 101, 127)
+                    NativeSynth.control(handle, channel, 100, 127)
+                } else {
+                    NativeSynth.control(
+                        handle, channel, event.data1,
+                        when (event.data1) {
+                            7 -> scaledVolumeValue(
+                                channel, event.data2,
+                            )
+                            10 -> panCcValue(channel)
+                            else -> event.data2.coerceIn(0, 127)
+                        },
+                    )
                 }
             }
             0xE0 -> NativeSynth.pitchWheel(

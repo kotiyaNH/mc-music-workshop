@@ -52,7 +52,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,12 +113,14 @@ import ci.kz.kotiya.midiplayer.workshop.SaveEncryption
 import ci.kz.kotiya.midiplayer.workshop.Sound
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.exp
@@ -827,6 +828,25 @@ private fun receiptWarningText(
     }
 }
 
+/**
+ * 导出常驻单例：面板最小化/关闭重开不取消在跑的
+ * 导出与存档线任务，进度/回执/再次保存跨面板存活。
+ * scope 用 SupervisorJob+Default，单任务失败不连带
+ * 其余任务；状态全 mutableState，面板委托读写。
+ */
+private object Ui2WorkshopExportStore {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val exporting = mutableStateOf(false)
+    val progress = mutableStateOf(0f)
+    val stage = mutableStateOf("")
+    val exportJob = mutableStateOf<Job?>(null)
+    val status = mutableStateOf<String?>(null)
+    val statusError = mutableStateOf(false)
+    val receipt = mutableStateOf<Ui2Receipt?>(null)
+    val lastExport =
+        mutableStateOf<Triple<File, String, String?>?>(null)
+}
+
 @Composable
 internal fun Ui2WorkshopPanel(
     currentSong: Song?,
@@ -845,7 +865,6 @@ internal fun Ui2WorkshopPanel(
     ) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var tab by rememberSaveable(key = "ws_tab") {
         mutableIntStateOf(0)
     } // 0流水线 1记录
@@ -1204,12 +1223,14 @@ internal fun Ui2WorkshopPanel(
     var density by remember { mutableStateOf<List<Float>>(emptyList()) }
     var estimating by remember { mutableStateOf(false) }
     var side by remember { mutableIntStateOf(16) }
-    var exporting by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0f) }
-    var stage by remember { mutableStateOf("") }
-    var exportJob by remember { mutableStateOf<Job?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var statusError by remember { mutableStateOf(false) }
+    // 导出状态委托常驻单例：最小化不丢进度/回执，
+    // 在跑任务不随面板销毁取消（见单例注释）。
+    var exporting by Ui2WorkshopExportStore.exporting
+    var progress by Ui2WorkshopExportStore.progress
+    var stage by Ui2WorkshopExportStore.stage
+    var exportJob by Ui2WorkshopExportStore.exportJob
+    var status by Ui2WorkshopExportStore.status
+    var statusError by Ui2WorkshopExportStore.statusError
 
     // 存档压缩包导入识别（同步 iOS 27.4.8）：进来状态
     // 明示、打包保持状态、加密/解密选了才改。安卓不做
@@ -1229,11 +1250,10 @@ internal fun Ui2WorkshopPanel(
     var pendingInjectKind by remember {
         mutableStateOf(Ui2ExportKind.INJECT)
     }
-    // 回执/再次保存绑来源键：只在当前来源下显示。
-    var receipt by remember { mutableStateOf<Ui2Receipt?>(null) }
-    var lastExport by remember {
-        mutableStateOf<Triple<File, String, String?>?>(null)
-    }
+    // 回执/再次保存绑来源键：只在当前来源下显示；
+    // 同样委托常驻单例，导出途中最小化完成回执不丢。
+    var receipt by Ui2WorkshopExportStore.receipt
+    var lastExport by Ui2WorkshopExportStore.lastExport
     // 选方式：状态隔离——清回执/状态/复制/警告/
     // 待注入，来源按方式定，展开落 01，其它
     // 方式控件与回执不串进来。
@@ -1661,7 +1681,7 @@ internal fun Ui2WorkshopPanel(
         retained: File, name: String,
         detail: String = receipt?.recordDetail() ?: "",
     ) {
-        scope.launch {
+        Ui2WorkshopExportStore.scope.launch {
             try {
                 val (copy, fileReceipt) =
                     withContext(Dispatchers.IO) {
@@ -1689,18 +1709,22 @@ internal fun Ui2WorkshopPanel(
                         it.fileName
                 } ?: (retained.absolutePath + "|" +
                     retained.length())
-                onExport(copy, name, detail, recordKey) {
-                    saved, message ->
-                    if (saved) {
-                        status = "已保存「${message ?: name}」" +
-                            "，导出记录已落（同一生成件" +
-                            "重复保存只记一条）。"
-                        statusError = false
-                    } else {
-                        status = "已生成但还没保存：" +
-                            (message ?: "已取消保存") +
-                            "。可用完成卡再次保存/分享。"
-                        statusError = false
+                // 单例 scope 在 Default 线程，保存框
+                // 交接回主线程调（与旧版 Main 口径一致）。
+                withContext(Dispatchers.Main) {
+                    onExport(copy, name, detail, recordKey) {
+                        saved, message ->
+                        if (saved) {
+                            status = "已保存「${message ?: name}」" +
+                                "，导出记录已落（同一生成件" +
+                                "重复保存只记一条）。"
+                            statusError = false
+                        } else {
+                            status = "已生成但还没保存：" +
+                                (message ?: "已取消保存") +
+                                "。可用完成卡再次保存/分享。"
+                            statusError = false
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -1771,7 +1795,7 @@ internal fun Ui2WorkshopPanel(
     ) {
         if (archiveBusy) return
         archiveBusy = true
-        scope.launch {
+        Ui2WorkshopExportStore.scope.launch {
             try {
                 when (action) {
                     "repackage" -> {
@@ -1877,7 +1901,7 @@ internal fun Ui2WorkshopPanel(
                 "自动解密只读识别中…"
             }
         statusError = false
-        scope.launch {
+        Ui2WorkshopExportStore.scope.launch {
             try {
                 val scanned = withContext(Dispatchers.IO) {
                     McPlaysoundScan.scan(entry.dir, entry.name)
@@ -1942,7 +1966,7 @@ internal fun Ui2WorkshopPanel(
         // 回执仍绑启动那一份，不串到新名字下。
         val outputName = archiveExportName(entry)
         val sourceKey = archiveSourceKey(entry)
-        scope.launch {
+        Ui2WorkshopExportStore.scope.launch {
             try {
                 val syntax = effectiveSyntax(
                     Ui2ExportKind.FUNCTION_PACK,
@@ -2097,7 +2121,7 @@ internal fun Ui2WorkshopPanel(
             bucketLineCap = bucketLineCap,
             scanned = scanned,
         )
-        scope.launch {
+        Ui2WorkshopExportStore.scope.launch {
             try {
                 val pair = withContext(Dispatchers.IO) {
                     val dir = File(
@@ -2573,7 +2597,7 @@ internal fun Ui2WorkshopPanel(
         progress = 0f
         stage = "批量函数注入准备…"
         status = null
-        exportJob = scope.launch {
+        exportJob = Ui2WorkshopExportStore.scope.launch {
             var pendingFile: File? = null
             val temps = mutableListOf<File>()
             try {
@@ -2821,7 +2845,7 @@ internal fun Ui2WorkshopPanel(
         progress = 0f
         stage = "批量结构准备…"
         status = null
-        exportJob = scope.launch {
+        exportJob = Ui2WorkshopExportStore.scope.launch {
             var pendingFile: File? = null
             try {
                 val out = withContext(Dispatchers.Default) {
@@ -3194,7 +3218,7 @@ internal fun Ui2WorkshopPanel(
         progress = 0f
         stage = "准备导出…"
         status = null
-        exportJob = scope.launch {
+        exportJob = Ui2WorkshopExportStore.scope.launch {
             var pendingFile: File? = null
             try {
                 val cacheDir = File(context.cacheDir, "exports")
@@ -3997,8 +4021,14 @@ internal fun Ui2WorkshopPanel(
         MochiDialog(
             visible = true,
             onDismissRequest = {
-                showMethodPicker = false
-                methodChosen = true
+                // 首次点外面关闭也走 chooseMethod 做
+                // 状态隔离/来源同步；已选过重开再点
+                // 外面只关弹窗，不清回执/状态。
+                if (methodChosen) {
+                    showMethodPicker = false
+                } else {
+                    chooseMethod(method)
+                }
             },
             title = "选择什么方式？",
             message = "选后流水线只显示该方式的卡片，" +

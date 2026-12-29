@@ -115,6 +115,7 @@
         </provider>
 
         <service android:name=".core2.CorePlaybackService" android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="true" />
     </application>
 </manifest>

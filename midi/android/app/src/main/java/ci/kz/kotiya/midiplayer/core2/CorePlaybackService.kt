@@ -132,7 +132,19 @@ class CorePlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // 划掉任务即停：主播放暂停自停、游戏预览全停，
+    // 不留后台出声（stopWithTask 同步登记）。
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        CorePlayer.stopGamePreview()
+        requestStop()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        // 销毁兜底：无论经哪条路径停服务，都暂停主
+        // 播放并停预览，不靠 requestStop 先行。
+        CorePlayer.pause()
+        CorePlayer.stopGamePreview()
         synchronized(stateLock) {
             running = false
             // 销毁后 refresh 不许 startService 把服务拉回来；

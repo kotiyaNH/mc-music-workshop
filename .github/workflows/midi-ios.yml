@@ -1,6 +1,7 @@
 name: 【MC音乐工坊·iOS】GitHub macOS构建IPA
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [main]
     paths:

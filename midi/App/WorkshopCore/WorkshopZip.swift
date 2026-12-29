@@ -246,6 +246,17 @@ enum WCZip {
         }
         var out = Data()
         var central = Data()
+        // 预留容量：append 倍增扩容会整包反复拷贝，
+        // 按原始大小估上界一次到位（压缩后只会更小）。
+        var estimated = 22
+        var centralEstimated = 0
+        for entry in entries {
+            estimated += 30 + entry.name.utf8.count
+                + entry.data.count
+            centralEstimated += 46 + entry.name.utf8.count
+        }
+        out.reserveCapacity(estimated + centralEstimated)
+        central.reserveCapacity(centralEstimated)
         let dosDate: UInt16 = (0 << 9) | (1 << 5) | 1
         for entry in entries {
             let nameBytes = [UInt8](entry.name.utf8)
@@ -432,6 +443,122 @@ extension WCZip {
             throw error
         }
     }
+
+    /// 内存条目流式写 zip 到文件：逐条目压缩→落盘，
+    /// 不建整包 Data（write(entries:) 的 out 整包副本）。
+    /// 字节布局与 write(entries:) 完全一致（同头序、
+    /// 同 deflate 取舍、DOS 时间固定）；写同目录临时件、
+    /// fsync 后原子改名，失败只删临时件。返回总字节数。
+    @discardableResult
+    static func write(
+        entries: [Entry], to destination: URL
+    ) throws -> Int {
+        guard entries.count < 0xFFFF else {
+            throw WCError("zip 条目数超过上限")
+        }
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: parent, withIntermediateDirectories: true)
+        let temp = parent.appendingPathComponent(
+            ".wc-zip-\(UUID().uuidString).tmp")
+        do {
+            guard FileManager.default.createFile(
+                atPath: temp.path, contents: nil) else {
+                throw WCError("无法创建 zip 临时文件")
+            }
+            let handle = try FileHandle(forWritingTo: temp)
+            var central = Data()
+            var centralEstimated = 0
+            for entry in entries {
+                centralEstimated += 46 + entry.name.utf8.count
+            }
+            central.reserveCapacity(centralEstimated)
+            var offset: UInt64 = 0
+            let dosDate: UInt16 = (0 << 9) | (1 << 5) | 1
+            func emit(_ data: Data) throws {
+                try handle.write(contentsOf: data)
+                offset += UInt64(data.count)
+                guard offset <= UInt64(UInt32.max) else {
+                    throw WCError("zip 超过 4GB，不支持 zip64")
+                }
+            }
+            for entry in entries {
+                let nameBytes = [UInt8](entry.name.utf8)
+                guard nameBytes.count <= 0xFFFF,
+                      entry.data.count <= Int(UInt32.max)
+                else {
+                    throw WCError("zip 条目名或大小超出 zip32 上限")
+                }
+                let crc = crc32(entry.data)
+                var method: UInt16 = 0
+                var payload = entry.data
+                if !entry.data.isEmpty,
+                   let comp = deflateRaw(entry.data),
+                   comp.count < entry.data.count {
+                    method = 8
+                    payload = comp
+                }
+                let localOffset = UInt32(offset)
+                var local = Data()
+                append32(0x0403_4B50, to: &local)
+                append16(20, to: &local)
+                append16(0x0800, to: &local)
+                append16(method, to: &local)
+                append16(0, to: &local)
+                append16(dosDate, to: &local)
+                append32(crc, to: &local)
+                append32(UInt32(payload.count), to: &local)
+                append32(UInt32(entry.data.count), to: &local)
+                append16(UInt16(nameBytes.count), to: &local)
+                append16(0, to: &local)
+                local.append(contentsOf: nameBytes)
+                try emit(local)
+                try emit(payload)
+
+                append32(0x0201_4B50, to: &central)
+                append16(20, to: &central)
+                append16(20, to: &central)
+                append16(0x0800, to: &central)
+                append16(method, to: &central)
+                append16(0, to: &central)
+                append16(dosDate, to: &central)
+                append32(crc, to: &central)
+                append32(UInt32(payload.count), to: &central)
+                append32(UInt32(entry.data.count), to: &central)
+                append16(UInt16(nameBytes.count), to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append16(0, to: &central)
+                append32(0, to: &central)
+                append32(localOffset, to: &central)
+                central.append(contentsOf: nameBytes)
+            }
+            guard central.count <= Int(UInt32.max) else {
+                throw WCError("zip 超过 4GB，不支持 zip64")
+            }
+            let centralOffset = UInt32(offset)
+            try emit(central)
+            var eocd = Data()
+            append32(0x0605_4B50, to: &eocd)
+            append16(0, to: &eocd)
+            append16(0, to: &eocd)
+            append16(UInt16(entries.count), to: &eocd)
+            append16(UInt16(entries.count), to: &eocd)
+            append32(UInt32(central.count), to: &eocd)
+            append32(centralOffset, to: &eocd)
+            append16(0, to: &eocd)
+            try emit(eocd)
+            try handle.synchronize()
+            try handle.close()
+            try WCAtomicFile.renameReplacing(
+                temp: temp, destination: destination)
+            return Int(offset)
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+    }
 }
 
 /// zip 中央目录流式读取器：只读目录定位条目，
@@ -521,19 +648,28 @@ final class WCZipReader {
             // 兼容三种包装：raw deflate（标准 zip）、
             // zlib 头尾、gzip 头；长度对不上时按未知
             // 长度重解。最终由下面 CRC 判定真伪。
-            var candidates: [Data] = [payload]
-            if payload.count > 6 {
-                candidates.append(payload.subdata(
-                    in: 2..<(payload.count - 4)))
-            }
-            if payload.count > 18,
-               payload[payload.startIndex] == 0x1F,
-               payload[payload.startIndex + 1] == 0x8B {
-                candidates.append(payload.subdata(
-                    in: 10..<(payload.count - 8)))
-            }
+            // 候选逐个现切：旧版预先 subdata 出全部
+            // 候选，首选成功也白拷近整条目一份。
             var decoded: Data?
-            for candidate in candidates {
+            var candidateIndex = 0
+            while decoded == nil, candidateIndex < 3 {
+                var candidate: Data?
+                if candidateIndex == 0 {
+                    candidate = payload
+                } else if candidateIndex == 1 {
+                    if payload.count > 6 {
+                        candidate = payload.subdata(
+                            in: 2..<(payload.count - 4))
+                    }
+                } else if payload.count > 18,
+                          payload[payload.startIndex] == 0x1F,
+                          payload[payload.startIndex + 1]
+                              == 0x8B {
+                    candidate = payload.subdata(
+                        in: 10..<(payload.count - 8))
+                }
+                candidateIndex += 1
+                guard let candidate else { continue }
                 if let exact = try? WCZip.inflateRaw(
                     candidate, expectedSize: meta.rawSize,
                     maxBytes: maxBytes) {

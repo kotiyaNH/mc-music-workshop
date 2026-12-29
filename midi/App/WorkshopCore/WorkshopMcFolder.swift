@@ -1885,6 +1885,11 @@ enum WCMcFolder {
         let name = raw.trimmingCharacters(
             in: .whitespacesAndNewlines)
         if name.isEmpty { return "指令名不能为空" }
+        // 首尾空格不静默 trim 掉：用户以为的名字
+        // 与实际函数名不一致，必须明示改掉
+        if raw != name {
+            return "指令名首尾不能有空格"
+        }
         if name.count > 41 {
             return "指令名最长 41 个字符"
         }
@@ -3288,20 +3293,30 @@ enum WCMcFolder {
     /// 文件数预估：与 bucketedTickEntries 同模拟
     /// （活动栏行+同 tick 整组不切），预估=实际。
     /// tickCounts 为摊开后每 tick 音数；无分布时
-    /// 按总音数均匀摊（曲库粗估，标注预估）。
+    /// 按总音数均匀摊且 span 与 24/tick 生成摊开
+    /// 同口径拉长（曲库粗估，标注预估）。
     static func splitEstimate(
         noteCount: Int, durationTicks: Int,
         tickCounts: [Int] = [], bucketLineCap: Int
     ) -> SplitEstimate {
         let cap = min(max(bucketLineCap, 10), 9000)
-        let duration = max(durationTicks, 0)
+        var duration = max(durationTicks, 0)
         var perTick: [Int: Int] = [:]
         if tickCounts.isEmpty {
-            // 均匀摊：每 tick 约 noteCount/(duration+1)
-            let span = max(duration + 1, 1)
-            let base = noteCount / span
-            var rest = noteCount % span
-            for tick in 0...duration {
+            // 均匀摊与生成摊开同口径：每 tick 至多
+            // 24 音，音密时时长被摊开拉长，span 取
+            // max(duration+1, ceil(noteCount/24))，
+            // 有效时长随 span 延展（活动栏/收尾行
+            // 同步），预估不再低估文件数
+            let notes = max(noteCount, 0)
+            let spreadSpan: Int =
+                (notes + maxNotesPerTick - 1)
+                / maxNotesPerTick
+            let span: Int = max(duration + 1, spreadSpan, 1)
+            duration = span - 1
+            let base = notes / span
+            var rest = notes % span
+            for tick in 0..<span {
                 var count = base
                 if rest > 0 { count += 1; rest -= 1 }
                 if count > 0 { perTick[tick] = count }
@@ -3347,7 +3362,16 @@ enum WCMcFolder {
         // 文件 = 桶 + 主函数/tick/sched/stop/tick.json/manifest
         let files = buckets + 6
         let warning: String?
-        if cap >= 6000 {
+        if maxLines > cap {
+            // 单文件超上限最严重，优先级最高：
+            // 摊开后单 tick 至多 24 音+活动栏，
+            // cap 小于整组时整 tick 入桶必超
+            warning = "单 tick 最多 \(maxNotesPerTick) 音"
+                + "加活动栏整组入桶，单文件约 "
+                + "\(maxLines) 行超每桶 \(cap) 行上限，"
+                + "已按整 tick 入桶不丢音；"
+                + "可调大每桶行数。"
+        } else if cap >= 6000 {
             warning = (cap >= 9000 ? "极粗档" : "")
                 + "每桶 \(cap) 行偏大：文件更少，但每 tick "
                 + "要逐行求值整桶，网易可能卡；"
@@ -3361,9 +3385,6 @@ enum WCMcFolder {
             warning = "约 \(files) 个文件偏多："
                 + "第一次进游戏加载会变慢；"
                 + "可调大每桶行数减少文件。"
-        } else if maxLines > cap {
-            warning = "单 tick 音符过量，单文件超上限，"
-                + "已按整 tick 入桶不丢音。"
         } else {
             warning = nil
         }

@@ -874,10 +874,23 @@ enum WCInjector {
         }
         var effectiveOpt = opt
         effectiveOpt.syntax = effectiveSyntax
+        // 临时目录提前建：函数包直写临时文件流式打包，
+        // 不建整包 Data 驻留到注入回校验；defer 统一
+        // 清理（中途抛错同样清）。
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent(
+                "wc-inject-fn-\(UUID().uuidString)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let packURL = tempDir.appendingPathComponent(
+            "pack.mcpack")
         onProgress(0.05, "生成函数行为包…")
-        let built = try WCExporter.buildFunctionPackWithReport(
-            song: song, opt: effectiveOpt, cancel: cancel)
-        let packData = built.data
+        let built = try WCExporter.buildFunctionPackToFile(
+            song: song, opt: effectiveOpt,
+            destination: packURL, cancel: cancel)
         let report = built.report
         let base = report.functionName
         // 包身份以报告为准（内容哈希派生），
@@ -996,15 +1009,8 @@ enum WCInjector {
         }
         // 逐条目落临时文件再流式打包，峰值内存只与
         // 单条目相关；旧同名包条目与注册文件跳过，
-        // 注册文件改写后单独加入。
-        let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory
-            .appendingPathComponent(
-                "wc-inject-fn-\(UUID().uuidString)",
-                isDirectory: true)
-        try fm.createDirectory(
-            at: tempDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tempDir) }
+        // 注册文件改写后单独加入。tempDir 已在生成
+        // 函数包前建好（见上）。
         var fileEntries: [WCZip.FileEntry] = []
         var counter = 0
         func stage(_ name: String, _ data: Data) throws {
@@ -1050,9 +1056,8 @@ enum WCInjector {
             }
             try stage(meta.name, data)
         }
-        // 行为包条目：从生成的 .mcpack 读出逐条写入
-        let packURL = tempDir.appendingPathComponent("pack.mcpack")
-        try packData.write(to: packURL)
+        // 行为包条目：从直写落盘的 .mcpack 逐条读出
+        // 写入（entryData 逐条 CRC 校验），无整包 Data。
         let packReader = try WCZipReader(url: packURL)
         for meta in packReader.entries {
             let data = try packReader.entryData(
@@ -1159,7 +1164,16 @@ enum WCInjector {
                 throw WCError("注入回校验失败：level.dat "
                     + "缺失或命令开关未打开")
             }
+            // 包条目全量数组保留：validateFunctionPack
+            // （WorkshopMcFolder）按名随机访问 manifest/
+            // tick/start/stop/桶做跨条目核对，接口只收
+            // 全量条目；逐条目流式读验需改该校验器接口，
+            // 在本文件复制一份校验逻辑会与原校验器分叉，
+            // 风险高于收益。此处逐条 entryData 已逐条
+            // CRC 校验，且整包 Data 已消除（直写临时
+            // 文件），峰值只剩这一份解压条目集。
             var packEntries: [(name: String, data: Data)] = []
+            packEntries.reserveCapacity(verify.entries.count)
             for meta in verify.entries
             where meta.name.hasPrefix(packDir)
                 && !meta.name.hasSuffix("/") {

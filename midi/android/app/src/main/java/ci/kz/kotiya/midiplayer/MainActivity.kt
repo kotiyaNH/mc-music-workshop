@@ -598,6 +598,13 @@ private fun McApp(
         mutableStateOf<Triple<Int, Int, String>?>(null)
     }
     var pendingSave by remember { mutableStateOf<PendingSave?>(null) }
+    // 外部 Intent 导入确认：其他 App 分享/打开的文件先挂
+    // pending 弹确认（Uri + 展示名），确认才走原导入链，
+    // 取消/点外关闭不导入。冷启动 initialExternalUri 与
+    // onNewIntent 都经 importExternalUri 入口，统一覆盖。
+    var pendingExternalImport by remember {
+        mutableStateOf<Pair<Uri, String>?>(null)
+    }
     var workshopSavePick by remember { mutableStateOf<Pair<File, Long>?>(null) }
     var workshopArchivePick by remember {
         mutableStateOf<Pair<File, Long>?>(null)
@@ -1022,11 +1029,49 @@ private fun McApp(
         }
     }
 
+    // 外部 Intent 入口：先置 pending 弹确认框，确认前
+    // 不读文件、不导入。文件名先用 uri 末段占位，
+    // display name 异步查到再补上（仍是同一 pending
+    // 才更新，新 Intent 顶掉旧 pending 时不串名）。
+    fun importExternalUri(uri: Uri) {
+        val fallbackName = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+            ?: "未命名文件"
+        pendingExternalImport = uri to fallbackName
+        scope.launch {
+            val display = withContext(Dispatchers.IO) {
+                var name: String? = null
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null, null, null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val i = cursor.getColumnIndex(
+                                OpenableColumns.DISPLAY_NAME,
+                            )
+                            if (i >= 0) name = cursor.getString(i)
+                        }
+                    }
+                }
+                name?.takeIf { it.isNotBlank() }
+            }
+            if (display != null &&
+                pendingExternalImport?.first == uri
+            ) {
+                pendingExternalImport = uri to display
+            }
+        }
+    }
+
     // 外部 App 分享/打开分发（与 iOS 同口径）：MIDI/kar/rmi
     // 及无扩展名靠解析验证导入播放，SF2/SF3/DLS 导入并启用，
     // JSON 同步包合并，zip/mcworld/mcpack 先探包按内容
     // 分发（见 importZipArchive）；成败都明说。
-    fun importExternalUri(uri: Uri) {
+    // 只在用户确认外部导入后调用（见 importExternalUri）。
+    fun performExternalImport(uri: Uri) {
         scope.launch {
             try {
                 val (name, mime) = withContext(Dispatchers.IO) {
@@ -1713,4 +1758,37 @@ private fun McApp(
             showOnboarding = false
         })
     }
+
+    // 外部导入确认框：放在开屏引导层之后，冷启动带
+    // 外部文件进来时不被引导盖住。确认动作捕获组合期
+    // 的 pendingExternal，库先执行 onClick 再回调
+    // onDismissRequest 清 pending，顺序不影响导入；
+    // 取消/点外关闭只清 pending，不导入。
+    val pendingExternal = pendingExternalImport
+    MochiConfirmationDialog(
+        visible = pendingExternal != null,
+        onDismissRequest = { pendingExternalImport = null },
+        title = "导入外部文件？",
+        message = "「${pendingExternal?.second ?: ""}」" +
+            "来自其他应用。确认后按文件类型处理：" +
+            "MIDI 导入曲库并播放；音色库（SF2/SF3/DLS）" +
+            "导入并启用；同步包合并，可能覆盖收藏与" +
+            "播放列表；存档/压缩包送工坊处理。" +
+            "取消则不导入。",
+        actions = persistentListOf(
+            MochiDialogAction(
+                label = "确认导入",
+                role = MochiDialogActionRole.Primary,
+                onClick = {
+                    pendingExternal?.let { (uri, _) ->
+                        performExternalImport(uri)
+                    }
+                },
+            ),
+            MochiDialogAction(
+                label = "取消",
+                role = MochiDialogActionRole.Cancel,
+            ),
+        ),
+    )
 }

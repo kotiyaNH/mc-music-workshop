@@ -71,6 +71,67 @@ enum WCExporter {
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
     ) throws -> (data: Data, report: WCMcGenerationReport) {
+        let built = try buildFunctionPackEntries(
+            song: song, opt: opt,
+            onProgress: onProgress, cancel: cancel)
+        onProgress(0.8, "打包行为包…")
+        let zipEntries = built.entries.map {
+            WCZip.Entry(name: $0.name, data: $0.data)
+        }
+        let pack = try WCZip.write(entries: zipEntries)
+        try cancel?.check()
+        // 条目版自检：条目已在内存，不再把整包写临时
+        // 文件回读、解压出第二份全量条目。zip 编码
+        // 本身由落盘回读校验覆盖（导出回校验与注入
+        // 回校验都验最终产物里的包条目）。
+        try WCMcFolder.validateFunctionPack(
+            entries: built.entries,
+            expectedFunction: built.report.functionName,
+            expectedNotes: built.report.generatedNoteCount,
+            expectedSyntax: opt.syntax,
+            expectedUUID: built.report.packUUID,
+            expectedVersion: built.report.packVersion)
+        return (pack, built.report)
+    }
+
+    /// 函数包直写文件版：条目流式打包落盘，不建整包
+    /// Data（注入/导出共用）。先条目自检再写，校验
+    /// 不过不产生文件；落盘走 WCZip 流式写（同目录
+    /// 临时件 + 原子改名），返回报告与落盘字节数。
+    static func buildFunctionPackToFile(
+        song: WCSong, opt: WCOptions, destination: URL,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (report: WCMcGenerationReport,
+                  byteCount: Int) {
+        let built = try buildFunctionPackEntries(
+            song: song, opt: opt,
+            onProgress: onProgress, cancel: cancel)
+        onProgress(0.8, "打包行为包…")
+        try cancel?.check()
+        try WCMcFolder.validateFunctionPack(
+            entries: built.entries,
+            expectedFunction: built.report.functionName,
+            expectedNotes: built.report.generatedNoteCount,
+            expectedSyntax: opt.syntax,
+            expectedUUID: built.report.packUUID,
+            expectedVersion: built.report.packVersion)
+        let zipEntries = built.entries.map {
+            WCZip.Entry(name: $0.name, data: $0.data)
+        }
+        let byteCount = try WCZip.write(
+            entries: zipEntries, to: destination)
+        return (built.report, byteCount)
+    }
+
+    /// 函数包条目生成核心（manifest + 函数条目 +
+    /// 报告），Data 版与直写文件版共用，生成算法不变。
+    private static func buildFunctionPackEntries(
+        song: WCSong, opt: WCOptions,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (entries: [(name: String, data: Data)],
+                  report: WCMcGenerationReport) {
         onProgress(0.05, "生成函数调度…")
         let effective = WCEngine.effectiveNotesWithStats(
             song, opt)
@@ -212,21 +273,11 @@ enum WCExporter {
         report.packVersion = identity.version
         let manifestData = try WCMcFolder.manifestData(
             base: base, report: report, identity: identity)
-        onProgress(0.8, "打包行为包…")
-        let pack = try WCZip.write(entries: [
-            WCZip.Entry(name: "manifest.json",
-                        data: manifestData),
-        ] + functionEntries.map {
-            WCZip.Entry(name: $0.name, data: $0.data)
-        })
-        try cancel?.check()
-        try WCMcFolder.validateFunctionPack(
-            data: pack, expectedFunction: base,
-            expectedNotes: report.generatedNoteCount,
-            expectedSyntax: opt.syntax,
-            expectedUUID: report.packUUID,
-            expectedVersion: report.packVersion)
-        return (pack, report)
+        var entries: [(name: String, data: Data)] = [
+            (name: "manifest.json", data: manifestData),
+        ]
+        entries.append(contentsOf: functionEntries)
+        return (entries, report)
     }
 
     // MARK: - 对外入口（落盘真回执版）
@@ -253,7 +304,13 @@ enum WCExporter {
             throw WCError("当前没有可导出的命令：检查声部静音"
                 + "是否把声部全关了。")
         }
-        let data: Data
+        // 函数包直写同目录临时文件（不建整包 Data），
+        // 取消检查后再原子改名到 destination，语义与
+        // 旧版「生成 Data→检查→原子写」一致；其余
+        // 类型仍走 data。
+        var data: Data?
+        var packTempURL: URL?
+        var byteCount = 0
         var warning: String?
         var functionReport: WCMcGenerationReport?
         switch kind {
@@ -276,10 +333,24 @@ enum WCExporter {
             data = built.data
             warning = built.warning
         case .functionPack:
-            let built = try buildFunctionPackWithReport(
-                song: song, opt: opt,
-                onProgress: onProgress, cancel: cancel)
-            data = built.data
+            let parent = destination
+                .deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+                at: parent, withIntermediateDirectories: true)
+            let temp = parent.appendingPathComponent(
+                ".wc-pack-\(UUID().uuidString).tmp")
+            let built: (report: WCMcGenerationReport,
+                        byteCount: Int)
+            do {
+                built = try buildFunctionPackToFile(
+                    song: song, opt: opt, destination: temp,
+                    onProgress: onProgress, cancel: cancel)
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                throw error
+            }
+            packTempURL = temp
+            byteCount = built.byteCount
             functionReport = built.report
             warning = "实际语法：\(built.report.syntax.label)；"
                 + "生成 \(built.report.generatedNoteCount) 音"
@@ -297,15 +368,31 @@ enum WCExporter {
              .batchInjectFunctionSave:
             throw WCError("注入存档请走 WCInjector")
         }
-        try cancel?.check()
-        try WCAtomicFile.write(data, to: destination)
+        if let data {
+            byteCount = data.count
+        }
+        do {
+            try cancel?.check()
+            if let data {
+                try WCAtomicFile.write(data, to: destination)
+            } else if let packTempURL {
+                try WCAtomicFile.renameReplacing(
+                    temp: packTempURL, destination: destination)
+            }
+        } catch {
+            if let packTempURL {
+                try? FileManager.default
+                    .removeItem(at: packTempURL)
+            }
+            throw error
+        }
         // 回读校验：落盘文件与生成字节一致且格式可解析，
         // 校验不过删产物并抛错，绝不发假回执。
         do {
             try verifyExportedFile(
                 at: destination, kind: kind,
                 saveEncryption: opt.saveEncryption,
-                expectedBytes: data.count,
+                expectedBytes: byteCount,
                 expectedBlocks: estimate.blocks,
                 expectedSize: [estimate.sizeX,
                                estimate.sizeY,
@@ -318,7 +405,7 @@ enum WCExporter {
         onProgress(1, "导出完成")
         return WCReceipt(
             kind: kind, fileName: fileName, url: destination,
-            byteCount: data.count, syntax: opt.syntax,
+            byteCount: byteCount, syntax: opt.syntax,
             blocks: estimate.blocks,
             events: functionReport?.generatedNoteCount
                 ?? estimate.events,
@@ -453,8 +540,28 @@ enum WCExporter {
             guard let functionReport else {
                 throw WCError("导出回读校验失败：缺生成报告")
             }
+            // 直接对落盘文件开 reader 逐条目读验：
+            // 旧版整包 Data 读入再写临时文件回读，
+            // 多两份整包拷贝。条目上限与旧版一致。
+            let reader: WCZipReader
+            do {
+                reader = try WCZipReader(url: url)
+            } catch {
+                throw WCError("函数包自检失败：行为包不是"
+                    + "有效 zip（\(error.localizedDescription)）")
+            }
+            defer { reader.close() }
+            var entries: [(name: String, data: Data)] = []
+            entries.reserveCapacity(reader.entries.count)
+            for meta in reader.entries
+            where !meta.name.hasSuffix("/") {
+                entries.append((
+                    name: meta.name,
+                    data: try reader.entryData(
+                        meta, maxBytes: 128 * 1024 * 1024)))
+            }
             try WCMcFolder.validateFunctionPack(
-                data: try Data(contentsOf: url),
+                entries: entries,
                 expectedFunction: functionReport.functionName,
                 expectedNotes: functionReport.generatedNoteCount,
                 expectedSyntax: functionReport.syntax,

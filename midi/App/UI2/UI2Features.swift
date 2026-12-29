@@ -1234,7 +1234,12 @@ struct UI2FeaturesView: View {
 func featureChip(_ title: String, _ selected: Bool,
                  danger: Bool = false,
                  action: @escaping () -> Void) -> some View {
-    Button(action: action) {
+    // 选中态只留一层胶囊：tint 玻璃单源
+    // （liquidGlassButton 内垫 tint+折射），
+    // 不再黑胶囊底叠玻璃胶囊双层
+    let tint: Color? = selected
+        ? DesignTokens.barSelectedFill : nil
+    return Button(action: action) {
         Text(title)
             .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
             .lineLimit(1)
@@ -1245,14 +1250,8 @@ func featureChip(_ title: String, _ selected: Bool,
             .padding(.horizontal, 14)
             .frame(height: DesignTokens
                 .capsuleSecondaryHeight)
-            .background {
-                if selected {
-                    Capsule().fill(Color.black.opacity(0.72))
-                }
-            }
             // 文字容器不用 clear 玻璃（对比不可控）
-            .liquidGlassSurface(in: Capsule(),
-                                interactive: true)
+            .liquidGlassButton(in: Capsule(), tint: tint)
             .contentShape(Capsule())
     }
     .buttonStyle(PressScaleButtonStyle())

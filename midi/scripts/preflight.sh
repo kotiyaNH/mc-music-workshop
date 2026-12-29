@@ -4,7 +4,7 @@
 # 入仓版（2026-12-25 v27.5.0 修复批 W6）：以仓外 ~/workspace/mc-takeover-20261223/preflight.sh 为底移植，
 # 增补版本断言、删授权残留 grep、UI2EditorView/RollWindowView 残留 grep。
 # 局限明写：Linux 无 Apple SDK，swiftc -parse 只抓语法，抓不到 SwiftUI API 签名/类型错误，
-# SwiftUI API 签名靠 Groundbox（groundbox-macos-6vcpu）首跑兜底；preflight 全过不等于 iOS 能编译过。
+# SwiftUI API 签名靠 GitHub macos-15 首跑兜底；preflight 全过不等于 iOS 能编译过。
 # 期望版本可用环境变量覆盖（发版时同步改默认值）：EXPECTED_MARKETING_VERSION / EXPECTED_BUILD_NUMBER
 set -u
 MODE="${1:-quick}"
@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.45}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-143}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-109}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.46}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-144}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-110}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1599,6 +1599,28 @@ grep -q "coverTile" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动�
 grep -q "countsDown: true" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动岛剩余时间丢失"
 echo "27.8.45 胶囊/灵动岛门通过"
 
+say "6be. 排查全修门 (27.8.46)"
+# Dock底距禁navigationBars双算（根层已避让）
+! grep -q "WindowInsets.navigationBars" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "Dock inset双算回归"
+# 划掉任务即停
+grep -q "onTaskRemoved" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/core2/CorePlaybackService.kt || bad "onTaskRemoved丢失"
+grep -q 'stopWithTask="true"' midi/android/app/src/main/AndroidManifest.xml || bad "stopWithTask丢失"
+# 自定义名首尾空格双端拦截
+grep -q "指令名首尾不能有空格" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓指令名空格校验丢失"
+grep -q "指令名首尾不能有空格" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS指令名空格校验丢失"
+# 外部导入先确认双端
+grep -q "pendingExternalImport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/MainActivity.kt || bad "安卓外部导入确认丢失"
+grep -q "pendingExternalFile" midi/App/MIDIPlayerApp.swift || bad "iOS外部导入确认丢失"
+grep -q "case archive" midi/App/MIDIPlayerApp.swift || bad "iOS压缩包确认丢失"
+# 导出常驻单例（最小化不取消）
+grep -q "Ui2WorkshopExportStore" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "导出单例丢失"
+# 预览进度节流双端
+grep -q "publishGamePreviewProgress" midi/App/Core/CorePlayer.swift || bad "iOS预览节流丢失"
+# 正式发布只走GitHub流水线
+grep -q "macos-15" .github/workflows/midi-ios.yml || bad "iOS须GitHub macos-15"
+! grep -q "groundbox" .github/workflows/midi-ios.yml .github/workflows/midi-android.yml .github/workflows/github-release.yml || bad "构建流水线混入Groundbox"
+echo "27.8.46 排查全修门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
@@ -1616,4 +1638,4 @@ echo "安卓 versionCode=$ANDROID_VERSION_CODE（期望 $EXPECTED_ANDROID_VERSIO
 
 echo; echo "总耗时 $(( $(date +%s)-START ))s  模式=$MODE"
 if [ "$FAIL" -ne 0 ]; then echo "结论: 未通过，禁止触发构建，先修上面 FAIL"; exit 1; fi
-echo "结论: 通过，可触发构建 (iOS SwiftUI API 签名本地抓不到，仍靠 Groundbox 快跑兜底)"
+echo "结论: 通过，可触发构建 (iOS SwiftUI API 签名本地抓不到，仍靠 GitHub macos-15 构建兜底)"
