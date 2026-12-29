@@ -754,7 +754,7 @@ struct UI2WorkshopView: View {
                 .easeInOut(duration: 0.32)), value: tab)
     }
 
-    @ViewBuilder private var tabContent: some View {
+    @ViewBuilder private var tabContentStage1: some View {
         Group {
             if tab == 0 {
                 if isCompactHeight {
@@ -822,6 +822,10 @@ struct UI2WorkshopView: View {
                 restorePreMixer()
             }
         }
+    }
+
+    private var tabContent: some View {
+        tabContentStage1
         .onChange(of: effectiveTrack?.id) { _, _ in
             loadEffective()
             // 换曲重新自动选所选歌来源（同曲手动

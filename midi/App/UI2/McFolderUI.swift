@@ -1018,6 +1018,112 @@ final class WCMcFolderStore: ObservableObject {
 
     // MARK: 输出（改名后生成分享 / 状态统一）
 
+    nonisolated private static func makeExportAndValidate(
+        scanResult: WCMcScanResult, name: String,
+        disp: String, syntax: WCCommandSyntax,
+        custom: String?
+    ) throws -> ([URL], String, Bool, String, Int, Int) {
+        let (files, report) = try WCMcFolder
+            .makeExportFilesWithReport(
+                result: scanResult, outputName: name,
+                displayName: disp, syntax: syntax,
+                customCommandName: custom)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "McFolderExports", isDirectory: true)
+            .appendingPathComponent(
+                UUID().uuidString, isDirectory: true)
+        let urls: [URL] = try files.map { file in
+            let dest: URL = dir.appendingPathComponent(
+                file.fileName)
+            try WCMcFolder.atomicWriteWithBackup(
+                file.data, to: dest)
+            return dest
+        }
+        // 生成后回读自检：真解包核对实际
+        // 音数/桶/tick.json/清单/函数名
+        // （validateGeneratedPack），不过
+        // 不分享；旧版对压缩字节找子串 +
+        // 找已不存在的 #play 开关，恒误报。
+        let base = report.functionName
+        var problems: [String] = []
+        var actualSoundCount = 0
+        if let packURL = urls.first(where: {
+            $0.pathExtension == "mcpack"
+        }) {
+            let verdict = Self.validateGeneratedPack(
+                packURL: packURL,
+                expectedFunction: base,
+                scannedSoundCount: scanResult
+                    .playsoundCount,
+                expectedSoundCount: report
+                    .generatedNoteCount,
+                syntax: syntax,
+                expectedUUID: report.packUUID,
+                expectedVersion: report.packVersion)
+            // 核心自检核对落盘包（实际音数/
+            // 桶/tick.json/注册/函数名）
+            do {
+                try WCMcFolder.validateFunctionPack(
+                    data: try Data(
+                        contentsOf: packURL),
+                    expectedFunction: base,
+                    expectedNotes: report
+                        .generatedNoteCount,
+                    expectedSyntax: syntax,
+                    expectedUUID: report.packUUID,
+                    expectedVersion: report.packVersion)
+            } catch {
+                problems.append(error
+                    .localizedDescription)
+            }
+            problems += verdict.problems
+            actualSoundCount = verdict
+                .actualSoundCount
+        } else {
+            problems.append("没生成出行为包文件")
+        }
+        if let jsonURL = urls.first(where: {
+            $0.pathExtension == "json"
+        }), let data = try? Data(contentsOf: jsonURL),
+           let object = try? JSONSerialization
+               .jsonObject(with: data)
+               as? [String: Any] {
+            if (object["playsoundCount"] as? Int)
+                != report.generatedNoteCount {
+                problems.append("节拍表音符数与"
+                    + "生成报告对不上")
+            }
+            if (object["name"] as? String) != base {
+                problems.append("节拍表名与函数名 "
+                    + "\(base) 对不上")
+            }
+        } else {
+            problems.append("回读不到节拍表，"
+                + "生成可能不完整")
+        }
+        let check: String
+        if problems.isEmpty {
+            var text = "自检通过：实际语法 "
+                + "\(report.syntax.label) · 包内 "
+                + "\(actualSoundCount) 音（扫描 "
+                + "\(report.scannedNoteCount) 音，时长 "
+                + "\(report.durationTicks) tick）· "
+                + "行为包齐全 · 播放指令 "
+                + "/function \(base)。"
+            if !report.warnings.isEmpty {
+                text += " " + report.warnings
+                    .joined(separator: "；")
+            }
+            check = text
+        } else {
+            check = "自检没过，已取消分享："
+                + problems.joined(separator: "；")
+        }
+        return (urls, check, problems.isEmpty, base,
+                report.durationTicks,
+                report.generatedNoteCount)
+    }
     /// 生成到沙盒临时目录并分享。
     func generateAndShare() {
         guard let scanResult else { return }
@@ -1034,102 +1140,11 @@ final class WCMcFolderStore: ObservableObject {
         let disp = activityBarTitle(outputName: name)
         let syntax = currentSyntax
         Task.detached(priority: .userInitiated) {
-            let result = Result { () -> ([URL], String, Bool, String, Int, Int) in
-                let (files, report) = try WCMcFolder
-                    .makeExportFilesWithReport(
-                        result: scanResult, outputName: name,
-                        displayName: disp, syntax: syntax,
-                        customCommandName: custom)
-                let dir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(
-                        "McFolderExports", isDirectory: true)
-                    .appendingPathComponent(
-                        UUID().uuidString, isDirectory: true)
-                let urls: [URL] = try files.map { file in
-                    let dest: URL = dir.appendingPathComponent(
-                        file.fileName)
-                    try WCMcFolder.atomicWriteWithBackup(
-                        file.data, to: dest)
-                    return dest
-                }
-                // 生成后回读自检：真解包核对实际
-                // 音数/桶/tick.json/清单/函数名
-                // （validateGeneratedPack），不过
-                // 不分享；旧版对压缩字节找子串 +
-                // 找已不存在的 #play 开关，恒误报。
-                let base = report.functionName
-                var problems: [String] = []
-                var actualSoundCount = 0
-                if let packURL = urls.first(where: {
-                    $0.pathExtension == "mcpack"
-                }) {
-                    let verdict = Self.validateGeneratedPack(
-                        packURL: packURL,
-                        expectedFunction: base,
-                        scannedSoundCount: scanResult
-                            .playsoundCount,
-                        expectedSoundCount: report
-                            .generatedNoteCount,
-                        syntax: syntax,
-                        expectedUUID: report.packUUID,
-                        expectedVersion: report.packVersion)
-                    // 核心自检核对落盘包（实际音数/
-                    // 桶/tick.json/注册/函数名）
-                    do {
-                        try WCMcFolder.validateFunctionPack(
-                            data: try Data(
-                                contentsOf: packURL),
-                            expectedFunction: base,
-                            expectedNotes: report
-                                .generatedNoteCount,
-                            expectedSyntax: syntax,
-                            expectedUUID: report.packUUID,
-                            expectedVersion: report.packVersion)
-                    } catch {
-                        problems.append(error
-                            .localizedDescription)
-                    }
-                    problems += verdict.problems
-                    actualSoundCount = verdict
-                        .actualSoundCount
-                } else {
-                    problems.append("没生成出行为包文件")
-                }
-                if let jsonURL = urls.first(where: {
-                    $0.pathExtension == "json"
-                }), let data = try? Data(contentsOf: jsonURL),
-                   let object = try? JSONSerialization
-                       .jsonObject(with: data)
-                       as? [String: Any] {
-                    if (object["playsoundCount"] as? Int)
-                        != report.generatedNoteCount {
-                        problems.append("节拍表音符数与"
-                            + "生成报告对不上")
-                    }
-                    if (object["name"] as? String) != base {
-                        problems.append("节拍表名与函数名 "
-                            + "\(base) 对不上")
-                    }
-                } else {
-                    problems.append("回读不到节拍表，"
-                        + "生成可能不完整")
-                }
-                let check = problems.isEmpty
-                    ? "自检通过：实际语法 "
-                        + "\(report.syntax.label) · 包内 "
-                        + "\(actualSoundCount) 音（扫描 "
-                        + "\(report.scannedNoteCount) 音，时长 "
-                        + "\(report.durationTicks) tick）· "
-                        + "行为包齐全 · 播放指令 "
-                        + "/function \(base)。"
-                        + (report.warnings.isEmpty ? ""
-                            : " " + report.warnings
-                                .joined(separator: "；"))
-                    : "自检没过，已取消分享："
-                        + problems.joined(separator: "；")
-                return (urls, check, problems.isEmpty, base,
-                        report.durationTicks,
-                        report.generatedNoteCount)
+            let result = Result {
+                try Self.makeExportAndValidate(
+                    scanResult: scanResult, name: name,
+                    disp: disp, syntax: syntax,
+                    custom: custom)
             }
             await MainActor.run { [weak self] in
                 guard let self, gen == self.generation else {
@@ -1639,11 +1654,7 @@ struct WCMcFolderSection: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.gap) {
-            headerRow
-            // 压缩包导入是唯一入口：网易 MC 文件夹
-            // 不暴露给「文件」，选不到存档目录。
+    private var pickArchiveButton: some View {
             Button {
                 store.pickArchive()
             } label: {
@@ -1662,6 +1673,10 @@ struct WCMcFolderSection: View {
             .expandedTouchTarget(vertical: 3)
             .disabled(store.isBusy)
             .opacity(store.isBusy ? 0.45 : 1)
+    }
+
+    @ViewBuilder
+    private var archiveSourceSection: some View {
             if let archiveName = store.archiveName {
                 HStack(spacing: 8) {
                     Text("当前来源：压缩包「\(archiveName)」"
@@ -1684,6 +1699,15 @@ struct WCMcFolderSection: View {
                     .scaledFont(size: 12, relativeTo: .footnote)
                     .foregroundStyle(onCard(0.7))
             }
+    }
+
+    private var bodyStage1: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.gap) {
+            headerRow
+            // 压缩包导入是唯一入口：网易 MC 文件夹
+            // 不暴露给「文件」，选不到存档目录。
+            pickArchiveButton
+            archiveSourceSection
 
             if let result = store.scanResult {
                 scanSummary(result)
@@ -1720,6 +1744,10 @@ struct WCMcFolderSection: View {
         .onChange(of: store.outputName) { _, _ in
             store.refreshGenerationPreview()
         }
+    }
+
+    var body: some View {
+        bodyStage1
         .confirmationDialog(
             confirm?.title ?? "",
             item: $confirm,

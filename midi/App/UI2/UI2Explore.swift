@@ -1537,14 +1537,41 @@ extension UI2ExploreView {
                     .map(\.value)
                     .filter { !$0.isEmpty })
             : nil
+        let hintText: String
+        if let error {
+            hintText = error
+        } else if let duplicateError {
+            hintText = duplicateError
+        } else if trimmedDraft.isEmpty {
+            hintText = "已清空：生成时用默认函数名"
+                + "（净化名+内容哈希，以完成卡"
+                + "为准），不回填输入框"
+        } else if storedName == nil
+            && commandDrafts[track.id] == nil {
+            hintText = "未填自定义：生成时用默认函数名"
+                + "（\(draft)+内容哈希，以完成"
+                + "卡为准）；改名后原样生成"
+        } else {
+            hintText = "播放 /function \(trimmedDraft)"
+                + "（自定义原样生成，不加哈希）"
+        }
+        let hintColor: Color = error == nil
+            && duplicateError == nil
+            ? DesignTokens.inkSecondary
+            : DesignTokens.danger
+        let splitText: String =
+            "预计拆分约 \(split.fileCount) 个文件"
+            + "（\(split.bucketCount) 桶 · 单文件最多 "
+            + "\(split.maxBucketLines.formatted()) 行）"
+        let favoriteTitle: String = library.isFavorite(track)
+            ? "取消收藏" : "收藏"
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button("改曲名") {
                     trackActions.requestRename(
                         track, title: displayTitle(track))
                 }
-                Button(library.isFavorite(track)
-                       ? "取消收藏" : "收藏") {
+                Button(favoriteTitle) {
                     library.toggleFavorite(track)
                 }
                 Button("删除", role: .destructive) {
@@ -1583,26 +1610,10 @@ extension UI2ExploreView {
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .frame(minHeight: 44)
-            Text(error ?? duplicateError
-                 ?? (trimmedDraft.isEmpty
-                     ? "已清空：生成时用默认函数名"
-                         + "（净化名+内容哈希，以完成卡"
-                         + "为准），不回填输入框"
-                     : storedName == nil
-                         && commandDrafts[track.id] == nil
-                     ? "未填自定义：生成时用默认函数名"
-                         + "（\(draft)+内容哈希，以完成"
-                         + "卡为准）；改名后原样生成"
-                     : "播放 /function \(trimmedDraft)"
-                         + "（自定义原样生成，不加哈希）"))
+            Text(hintText)
                 .scaledFont(size: 12, relativeTo: .footnote)
-                .foregroundStyle(error == nil
-                    && duplicateError == nil
-                    ? DesignTokens.inkSecondary
-                    : DesignTokens.danger)
-            Text("预计拆分约 \(split.fileCount) 个文件"
-                 + "（\(split.bucketCount) 桶 · 单文件最多 "
-                 + "\(split.maxBucketLines.formatted()) 行）")
+                .foregroundStyle(hintColor)
+            Text(splitText)
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
             SplitModePicker(

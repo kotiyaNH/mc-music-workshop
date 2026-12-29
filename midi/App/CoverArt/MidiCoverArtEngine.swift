@@ -1194,95 +1194,124 @@ struct CoverArtCanvas: View {
     /// 平滑波浪纵贯至底（渐变填充+波峰高光+峰点）。
     private var sonicContour: some View {
         Canvas { context, size in
-            let w = size.width, h = size.height
-            let m = min(w, h)
-            let energy = signature.energyTimeline
-            // 光盘溢出左上
-            let discC = CGPoint(x: w * 0.16, y: h * 0.13)
-            let discR: CGFloat = m * 0.30
-            var discGlow = context
-            discGlow.addFilter(.blur(radius: m * 0.05))
-            discGlow.fill(
-                Path(ellipseIn: CGRect(
-                    x: discC.x - discR, y: discC.y - discR,
-                    width: discR * 2, height: discR * 2)),
-                with: .color(palette.accentColor.opacity(0.42)))
-            let inner: CGFloat = discR * 0.62
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: discC.x - inner, y: discC.y - inner,
-                    width: inner * 2, height: inner * 2)),
-                with: .color(.white.opacity(0.16)))
-            context.stroke(
-                Path(ellipseIn: CGRect(
-                    x: discC.x - discR, y: discC.y - discR,
-                    width: discR * 2, height: discR * 2)),
-                with: .color(.white.opacity(0.22)),
-                lineWidth: max(1, m * 0.004))
-            // 能量柱背景（满幅，波浪之下）
-            if energy.count > 1 {
-                let barW = w / Double(energy.count)
-                for (i, value) in energy.enumerated() {
-                    let bh = max(value, 0.04) * h * 0.62
-                    context.fill(
-                        Path(CGRect(
-                            x: Double(i) * barW + barW * 0.22,
-                            y: h - bh,
-                            width: barW * 0.56, height: bh)),
-                        with: .color(.white.opacity(0.05)))
-                }
-            }
-            // 4 层平滑波浪至底
-            let values = energy.count > 1
-                ? energy
-                : (0..<40).map {
-                    0.35 + 0.25 * sin(Double($0) / 6)
-                }
-            for layer in 0..<4 {
-                let baseY = h * (0.30 + Double(layer) * 0.155)
-                let amp = h * (0.21 - Double(layer) * 0.032)
-                let points = values.enumerated().map { i, v in
-                    CGPoint(
-                        x: Double(i) / Double(values.count - 1) * w,
-                        y: baseY - v * amp
-                            + sin(Double(i) / 5
-                                  + Double(layer) * 1.4)
-                            * h * 0.012)
-                }
-                let path = smoothWave(points: points,
-                                      bottom: h)
-                let crestOpacity = 0.42 - Double(layer) * 0.08
-                context.fill(
-                    path,
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            palette.accentColor
-                                .opacity(crestOpacity),
-                            palette.cardBottomMeltColor
-                                .opacity(0.92),
-                        ]),
-                        startPoint: CGPoint(x: w / 2,
-                                            y: baseY - amp),
-                        endPoint: CGPoint(x: w / 2, y: h)))
-                // 波峰高光（只描上沿）
-                context.stroke(
-                    smoothWave(points: points, bottom: nil),
-                    with: .color(.white.opacity(
-                        0.40 - Double(layer) * 0.07)),
-                    lineWidth: max(1, m * 0.005))
-                if layer == 0 {
-                    for (i, point) in points.enumerated()
-                    where i % 5 == 2 {
-                        let d = m * 0.016
-                        context.fill(
-                            Path(ellipseIn: CGRect(
-                                x: point.x - d / 2,
-                                y: point.y - d / 2,
-                                width: d, height: d)),
-                            with: .color(.white.opacity(0.55)))
-                    }
-                }
-            }
+            drawSonicDisc(context: context, size: size)
+            drawSonicBars(context: context, size: size)
+            drawSonicWaves(context: context, size: size)
+        }
+    }
+
+    private func drawSonicDisc(context: GraphicsContext,
+                               size: CGSize) {
+        let w: CGFloat = size.width
+        let h: CGFloat = size.height
+        let m: CGFloat = min(w, h)
+        let discC = CGPoint(x: w * 0.16, y: h * 0.13)
+        let discR: CGFloat = m * 0.30
+        var discGlow = context
+        discGlow.addFilter(.blur(radius: m * 0.05))
+        let glowRect = CGRect(x: discC.x - discR,
+                              y: discC.y - discR,
+                              width: discR * 2,
+                              height: discR * 2)
+        discGlow.fill(Path(ellipseIn: glowRect),
+                      with: .color(palette.accentColor
+                          .opacity(0.42)))
+        let inner: CGFloat = discR * 0.62
+        let innerRect = CGRect(x: discC.x - inner,
+                               y: discC.y - inner,
+                               width: inner * 2,
+                               height: inner * 2)
+        context.fill(Path(ellipseIn: innerRect),
+                     with: .color(.white.opacity(0.16)))
+        let strokeWidth: CGFloat = max(1, m * 0.004)
+        context.stroke(Path(ellipseIn: glowRect),
+                       with: .color(.white.opacity(0.22)),
+                       lineWidth: strokeWidth)
+    }
+
+    private func drawSonicBars(context: GraphicsContext,
+                               size: CGSize) {
+        let w: CGFloat = size.width
+        let h: CGFloat = size.height
+        let energy: [Double] = signature.energyTimeline
+        guard energy.count > 1 else { return }
+        let barW: CGFloat = w / CGFloat(energy.count)
+        for (i, value) in energy.enumerated() {
+            let bh: CGFloat = CGFloat(max(value, 0.04))
+                * h * 0.62
+            let rect = CGRect(
+                x: CGFloat(i) * barW + barW * 0.22,
+                y: h - bh,
+                width: barW * 0.56, height: bh)
+            context.fill(Path(rect),
+                         with: .color(.white.opacity(0.05)))
+        }
+    }
+
+    private func drawSonicWaves(context: GraphicsContext,
+                                size: CGSize) {
+        let w: CGFloat = size.width
+        let h: CGFloat = size.height
+        let m: CGFloat = min(w, h)
+        let energy: [Double] = signature.energyTimeline
+        let fallback: [Double] = (0..<40).map { i in
+            0.35 + 0.25 * sin(Double(i) / 6)
+        }
+        let values: [Double] = energy.count > 1
+            ? energy : fallback
+        for layer in 0..<4 {
+            drawSonicWaveLayer(context: context,
+                               layer: layer, values: values,
+                               w: w, h: h, m: m)
+        }
+    }
+
+    private func drawSonicWaveLayer(
+        context: GraphicsContext, layer: Int,
+        values: [Double], w: CGFloat, h: CGFloat,
+        m: CGFloat
+    ) {
+        let baseY: CGFloat = h
+            * CGFloat(0.30 + Double(layer) * 0.155)
+        let amp: CGFloat = h
+            * CGFloat(0.21 - Double(layer) * 0.032)
+        var points: [CGPoint] = []
+        points.reserveCapacity(values.count)
+        for (i, v) in values.enumerated() {
+            let x: CGFloat = CGFloat(i)
+                / CGFloat(values.count - 1) * w
+            let wave: CGFloat = CGFloat(
+                sin(Double(i) / 5 + Double(layer) * 1.4))
+                * h * 0.012
+            let y: CGFloat = baseY - CGFloat(v) * amp + wave
+            points.append(CGPoint(x: x, y: y))
+        }
+        let path = smoothWave(points: points, bottom: h)
+        let crestOpacity: Double = 0.42 - Double(layer) * 0.08
+        let gradient = Gradient(colors: [
+            palette.accentColor.opacity(crestOpacity),
+            palette.cardBottomMeltColor.opacity(0.92),
+        ])
+        let shading = GraphicsContext.Shading.linearGradient(
+            gradient,
+            startPoint: CGPoint(x: w / 2, y: baseY - amp),
+            endPoint: CGPoint(x: w / 2, y: h))
+        context.fill(path, with: shading)
+        let crestWidth: CGFloat = max(1, m * 0.005)
+        let crestAlpha: Double = 0.40 - Double(layer) * 0.07
+        context.stroke(
+            smoothWave(points: points, bottom: nil),
+            with: .color(.white.opacity(crestAlpha)),
+            lineWidth: crestWidth)
+        guard layer == 0 else { return }
+        let d: CGFloat = m * 0.016
+        for (i, point) in points.enumerated()
+        where i % 5 == 2 {
+            let rect = CGRect(x: point.x - d / 2,
+                              y: point.y - d / 2,
+                              width: d, height: d)
+            context.fill(Path(ellipseIn: rect),
+                         with: .color(.white.opacity(0.55)))
         }
     }
 
