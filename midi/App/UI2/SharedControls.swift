@@ -344,16 +344,18 @@ struct MSButton: View {
                     ? (label == "M" ? Color.white : pal.text)
                     : pal.secondary)
                 .frame(width: 26, height: 20)
-                .liquidGlassButton(
-                    in: Capsule(),
-                    tint: active
-                        ? (label == "M"
-                           ? (themeStore.isMono
-                              ? DesignTokens.themed(
-                                  activeColor)
-                              : activeColor)
-                           : pal.greenSoft)
-                        : pal.panelAlt)
+                // 拆套娃：未选纯文字无底，选中才填色
+                .background {
+                    if active {
+                        Capsule().fill(
+                            label == "M"
+                            ? (themeStore.isMono
+                               ? DesignTokens.themed(
+                                   activeColor)
+                               : activeColor)
+                            : pal.greenSoft)
+                    }
+                }
                 .contentShape(Rectangle())
                 // 视觉 26×20，命中扩到 34×44（混音条宽
                 // 82 内双键并排，横向只能扩 4 不重叠）

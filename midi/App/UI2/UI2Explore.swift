@@ -638,7 +638,8 @@ extension UI2ExploreView {
                 return min(base, max(44, fit))
             }(),
             fontSize: isLandscape ? 15 : 17,
-            onReselect: { topBarHaptic() })
+            onReselect: { topBarHaptic() },
+            showsTrack: false)
     }
 
     private var timbreLabel: String {

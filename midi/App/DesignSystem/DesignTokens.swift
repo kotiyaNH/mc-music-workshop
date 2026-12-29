@@ -299,10 +299,14 @@ enum DesignTokens {
                   : value
     }
     /// 悬浮 Dock：圆钮 48 / 胶囊 56（主胶囊档）。
-    /// 底距单一口径 dockBottomPadding：竖屏
-    /// max(16, 底部安全区)——刘海机 34 不贴底
-    /// 被切、SE 安全区 0 时 16 不悬空；
-    /// 横屏显式档 12（间距不走系数缩放）。
+    /// 无小横条适配（2026-12-29 kotiya）：
+    /// 最新系统已无常驻 Home 小横条，根视图与
+    /// 播放页 persistentSystemOverlays(.hidden)
+    /// 请求自动隐藏，不再按有横条预留 32 空白。
+    /// 竖屏胶囊距物理底 16（原生悬浮栏口径）、
+    /// 横屏 12，空间还给内容；首页 Dock 与
+    /// 播放页长胶囊同源。系统 safeArea 仍报
+    /// 34 只是手势区，不等于横条占位。
     /// clearance 由底距+胶囊高+间隙同源推导，
     /// 禁再各写一份魔法数脱节（旧实际 Dock
     /// 顶 34+56=90，clearance 却按 84，末行
@@ -317,13 +321,11 @@ enum DesignTokens {
     /// padding 直接用此值）。
     static func dockBottomPadding(
         landscape: Bool = false) -> CGFloat {
-        landscape
-            ? 12
-            : max(dockBottomInset, windowBottomSafeInset)
+        landscape ? 12 : dockBottomInset
     }
     /// 滚动末行避让（物理底口径，竖屏）：
-    /// 底距 + 胶囊高 + 间隙（刘海机 34+56+16
-    /// =106、SE 16+56+16=88），同源推导。
+    /// 底距 + 胶囊高 + 间隙（16+56+16=88，
+    /// 无横条不再多留 18），同源推导。
     static var bottomClearancePhysical: CGFloat {
         dockBottomPadding() + dockCapsuleHeight
             + dockContentGap
@@ -343,10 +345,10 @@ enum DesignTokens {
             .safeAreaInsets.bottom ?? 0
     }
     /// 安全区内坐标的末行避让 padding：物理
-    /// 目标（底距+胶囊高+间隙；横屏底距显式
-    /// 12、胶囊缩放 48、间隙恒 16，合计 76）
+    /// 目标（底距+胶囊高+间隙；横屏底距 12、
+    /// 胶囊缩放 48、间隙恒 16，合计 76）
     /// 减底部安全区，下限 16 保呼吸。
-    /// 刘海机 106−34=72、SE 88−0=88。
+    /// Air 88−34=54、SE 88−0=88。
     /// extra 叠加悬浮批量栏等。
     static func bottomClearancePadding(
         landscape: Bool = false,
@@ -359,10 +361,11 @@ enum DesignTokens {
         return max(16, target - windowBottomSafeInset)
             + extra
     }
-    /// 播放页底部胶囊组距物理底 16 时，安全区内
-    /// 坐标 padding（可为负：内容被模态容器还了
-    /// 底部安全区，负 padding 把胶囊压回物理底
-    /// 上方 16，与 Dock 同口径，不再 34+8=42）。
+    /// 底部胶囊距物理底 16（横屏 12）时，安全区
+    /// 内坐标 padding（可为负：内容被模态容器还了
+    /// 底部安全区，负 padding 换算回物理口径；
+    /// Air 安全区 34 时 padding −18，胶囊底边距
+    /// 物理底 16，无小横条不留空白带）。
     static func physicalBottomPadding(
         _ physical: CGFloat = dockBottomInset,
         landscape: Bool = false) -> CGFloat {

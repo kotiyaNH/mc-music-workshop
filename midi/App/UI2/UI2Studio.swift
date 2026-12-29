@@ -49,6 +49,12 @@ struct UI2StudioView: View {
     /// （≥0.88→全屏、≥0.65→中档，其余→半屏）。
     @AppStorage("studioPanelDetentV1")
     private var panelDetentRaw = ""
+    /// 自由拖动高度比例（面板高/中间区高，0=未设
+    /// 用档位默认）：顶边把手上下拖 1:1 跟手，
+    /// 松手存比例不吸附三档，下次打开还是这个高。
+    /// 全屏档不读它（真全屏整屏），回半屏恢复。
+    @AppStorage("studioPanelHeightRatioV1")
+    private var panelHeightRatio: Double = 0
     private var panelDetent: PanelDetent {
         PanelDetent(rawValue: panelDetentRaw) ?? .half
     }
@@ -138,10 +144,9 @@ struct UI2StudioView: View {
         setPanelDetent(panelDetent.next)
     }
 
-    /// 展开钮直达真全屏（27.6.6 真机：三档循环
-    /// 点一次只到中档，用户要的全屏仍是小块+
-    /// 上方空白）。半屏/中档点展开=全屏吃满
-    /// 中间区；全屏点收起=回半屏。中档只由
+    /// 展开钮直达真全屏整屏。半屏/中档点展开
+    /// =真全屏（隐藏下方按钮）；全屏点收起
+    /// =回半屏。中档只由
     /// 拖动吸附/双击把手循环到达。
     private func togglePanelFull() {
         setPanelDetent(panelDetent == .full
@@ -433,12 +438,13 @@ struct UI2StudioView: View {
     /// - 面板两档：中间区 GeometryReader 实测高 H，
     ///   半屏 = min(H, max(H×0.54, 最小可用 300))，
     ///   H≤300 放不下半屏直接全屏（不改存储档，
-    ///   空间恢复自动回半屏）；全屏 = H，胶囊组保留。
+    ///   空间恢复自动回半屏，强制全屏下方按钮保留）；
+    ///   用户点全屏 = 真全屏整屏，下方按钮隐藏。
     ///   最小可用高本页本地 300，不引用
     ///   DesignTokens.panelMinUsableHeight（360
     ///   在矮屏把半屏顶成近全屏、mini 标题带
     ///   只剩一条空白，见 studioMiddle 吸收）。
-    /// - 顶栏竖屏恒在（含全屏面板，收起入口不丢）；
+    /// - 顶栏竖屏在（真全屏撤，面板头半屏/关闭退出）；
     ///   横屏仅无面板时在，面板时收起钮在面板头。
     /// - merged 底栏（合并两行）只许横屏；竖屏
     ///   矮屏（安全区高 <720）开面板时底部四组
@@ -448,6 +454,7 @@ struct UI2StudioView: View {
         var halfHeight: CGFloat
         var mediumHeight: CGFloat
         var panelHeight: CGFloat
+        var minHeight: CGFloat
         var effectiveFull: Bool
         var forcedFull: Bool
 
@@ -488,25 +495,56 @@ struct UI2StudioView: View {
             medium = middleHeight
         }
         let forced = half >= middleHeight
+        // 自由拖动下限：中间区 38% 与 240 取大，
+        // 拖小能露出封面、拖大吃满中间区，
+        // 不再钳死半屏高起步。
+        let minH = min(middleHeight, max(
+            middleHeight * 0.38, 240))
         let geometry = PanelGeometry(
             middleHeight: middleHeight,
             halfHeight: half,
             mediumHeight: medium,
             panelHeight: half,
+            minHeight: minH,
             effectiveFull: forced
                 || panelDetent == .full,
             forcedFull: forced && panelDetent != .full)
         let detent = geometry.height(for: panelDetent)
         let live = panelLiveHeight.map {
-            min(max($0, half), middleHeight)
+            min(max($0, minH), middleHeight)
         }
         var result = geometry
-        result.panelHeight = live ?? detent
+        if let live {
+            result.panelHeight = live
+        } else if panelDetent != .full,
+                  panelHeightRatio > 0 {
+            result.panelHeight = min(max(
+                middleHeight
+                    * CGFloat(panelHeightRatio),
+                minH), middleHeight)
+        } else {
+            result.panelHeight = detent
+        }
         return result
     }
 
     private var showHeader: Bool {
         !isCompactHeight || panel == .none
+    }
+
+    /// 拖动绿框（2026-12-29 kotiya 画框定）：
+    /// 面板上下拖动只许在绿框内——上界顶栏信息
+    /// 胶囊下方、下界进度条上方，拖动不越框。
+    /// 但点「全屏」是真全屏（kotiya 同日纠正）：
+    /// 整个屏幕都用到，下方按钮（进度/播控/
+    /// A-B·倍速·移调/工具栏）直接隐藏，顶栏
+    /// 一并撤，面板贴边吃满整屏；只留面板头
+    /// 「半屏」+关闭退出。空间不足的强制全屏
+    /// （forcedFull，非用户点全屏）不触发真
+    /// 全屏，下方按钮保留。
+    /// iPhone Air 420×912pt（截图1260×2736@3x）。
+    private var trueFull: Bool {
+        panel != .none && panelDetent == .full
     }
 
     private var studioContent: some View {
@@ -520,41 +558,56 @@ struct UI2StudioView: View {
             let portraitShort = !isCompactHeight
                 && panel != .none
                 && geo.size.height < 720
-            VStack(spacing: isCompactHeight ? 8
-                            : portraitShort ? 6 : 10) {
-                if showHeader {
+            // 上下协调：组距统一 8（4 倍数同档），
+            // 矮屏压缩 4；真全屏 0 贴边。
+            VStack(spacing: trueFull ? 0
+                            : portraitShort ? 4 : 8) {
+                // 真全屏：顶栏撤，下方按钮整组隐藏，
+                // 面板吃满整个屏幕（见 trueFull）。
+                if showHeader, !trueFull {
                     header
                 }
-                studioMiddle
+                studioMiddle(
+                    topSafeInset: geo.safeAreaInsets.top)
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .layoutPriority(0)
+                if !trueFull {
                 studioBottomBar(merged: merged,
                                 compressed: portraitShort)
                     .layoutPriority(2)
                     .fixedSize(horizontal: false,
                                vertical: true)
-                    // 底组整块下移到底边距与首页 Dock
-                    // 对等（物理底 12）：只 offset 不改
-                    // 布局高，封面位置原地不动。现口径
-                    // 安全区内 +8/6 离物理底 42/27，
-                    // 比首页多 30/17，下移补齐差值。
-                    .offset(y: max(0,
-                        DesignTokens.windowBottomSafeInset
-                            + (isCompactHeight ? 6 : 8)
-                            - DesignTokens.scaled(
-                                DesignTokens.dockBottomInset,
-                                landscape: isCompactHeight)))
+                }
             }
-            .padding(.horizontal, DesignTokens.margin)
-            .padding(.top, DesignTokens.topBarInset)
-            // 底部胶囊组保持在安全区内正边距，避免负 padding 压 Home 指示条
-            .padding(.bottom, isCompactHeight ? 6 : 8)
-            .frame(maxWidth: isCompactHeight
+            // 真全屏贴边满宽：边距全让，面板头
+            // 自行内缩避灵动岛（见 panelBlock）。
+            .padding(.horizontal, trueFull
+                     ? 0 : DesignTokens.margin)
+            .padding(.top, trueFull
+                     ? 0 : DesignTokens.topBarInset)
+            // 上下协调+无小横条：底距走物理口径
+            // padding（Air 安全区 34 时 −18，胶囊
+            // 距物理底 16、横屏 12），布局高同步
+            // 让给中间区。旧 offset 下移 26 只挪
+            // 视觉不改布局，中间到进度条间隙凭空
+            // 多 26，与其它组距 8 不协调。
+            .padding(.bottom, trueFull ? 0
+                     : DesignTokens
+                         .physicalBottomPadding(
+                             landscape:
+                                 isCompactHeight))
+            .frame(maxWidth: trueFull || isCompactHeight
                    ? .infinity : 720)
             .frame(maxWidth: .infinity,
                    maxHeight: .infinity)
         }
+        // 真全屏整个屏幕都用到：安全区全让、
+        // 状态栏隐藏；小横条全档自动隐藏
+        // （无小横条适配），半屏/拖动仍在绿框内。
+        .ignoresSafeArea(edges: trueFull ? .all : [])
+        .statusBarHidden(trueFull)
+        .persistentSystemOverlays(.hidden)
         .transaction { txn in
             if splitDragging || trackMixerDragging {
                 txn.animation = nil
@@ -563,7 +616,8 @@ struct UI2StudioView: View {
     }
 
     @ViewBuilder
-    private var studioMiddle: some View {
+    private func studioMiddle(
+        topSafeInset: CGFloat) -> some View {
         if panel != .none {
             GeometryReader { geo in
                 let geometry = panelGeometry(
@@ -599,13 +653,12 @@ struct UI2StudioView: View {
                 // var+if 赋值会被当成 () 视图报错。
                 let displayGeometry: PanelGeometry = {
                     var g = geometry
-                    // 27.8.7 全屏保证吃满中间区：全屏档
-                    // 非拖动中面板高恒 = 中间区高（顶栏
-                    // 信息胶囊下方到进度条上方），不留
-                    // 面板下方空白带；混音推子/电平条
-                    // 随面板内容高拉满（MixerView 按
-                    // 可用高算条高）。进度/播控/A-B/
-                    // 胶囊组四组原样保留不遮挡，退出
+                    // 全屏档面板高恒 = 中间区高：真
+                    // 全屏时中间区即整个屏幕（顶栏与
+                    // 下方按钮已隐藏），面板贴边吃满
+                    // 整屏；强制全屏时中间区为绿框内
+                    // 最大，下方按钮保留。混音推子/
+                    // 电平条随面板内容高拉满。退出
                     // 全屏回半屏原状。
                     if g.effectiveFull, !splitDragging {
                         g.panelHeight = geo.size.height
@@ -632,17 +685,13 @@ struct UI2StudioView: View {
                         effectiveFull:
                             displayGeometry.effectiveFull,
                         forcedFull:
-                            displayGeometry.forcedFull)
+                            displayGeometry.forcedFull,
+                        geometry: displayGeometry,
+                        trueFull: trueFull,
+                        topSafeInset: topSafeInset)
                         .frame(height:
                                    displayGeometry
                                        .panelHeight)
-                        .overlay(alignment: .bottom) {
-                            if !isCompactHeight {
-                                panelHandle(
-                                    geometry:
-                                        displayGeometry)
-                            }
-                        }
                         .clipped()
                 }
                 .frame(maxWidth: .infinity,
@@ -713,7 +762,7 @@ struct UI2StudioView: View {
         }
     }
 
-    // MARK: 底部四组（任何档位完整可见）
+    // MARK: 底部四组（真全屏时整组隐藏）
 
     private var seekGroup: some View {
         UI2SeekLeaf(seekDrag: $seekDrag,
@@ -784,7 +833,8 @@ struct UI2StudioView: View {
         .accessibilityHidden(editorStatus == nil)
     }
 
-    /// 底部固定区：四组恒在（含全屏胶囊组）。
+    /// 底部固定区：四组在半屏/拖动时恒在，
+    /// 真全屏时整组隐藏不渲染（见 trueFull）。
     /// merged 合并两行只许横屏（调用方已钳，
     /// 此处再守 isCompactHeight 防误传）；竖屏
     /// 矮屏 compressed 四组纵排、间距 10→6
@@ -816,7 +866,7 @@ struct UI2StudioView: View {
                 }
             }
         } else if panel != .none {
-            VStack(spacing: compressed ? 6 : 10) {
+            VStack(spacing: compressed ? 4 : 8) {
                 VStack(spacing: 0) {
                     editorStatusRow
                     seekGroup
@@ -828,7 +878,7 @@ struct UI2StudioView: View {
         } else if isCompactHeight {
             EmptyView()
         } else {
-            VStack(spacing: 14) {
+            VStack(spacing: 16) {
                 VStack(spacing: 0) {
                     titleRow
                     editorStatusRow
@@ -956,13 +1006,11 @@ struct UI2StudioView: View {
         return pinned...pinned
     }
 
-    /// 面板把手：贴面板底边（抓取区整宽 × 28，
-    /// 可见胶囊 56×6）。拖动实时改面板高
-    /// （钳在半屏高…中间区全高之间，布局高同步
-    /// 重排），松手吸附最近档并持久化枚举；
-    /// 双击切换档位，无障碍增减即全屏/半屏。
-    /// 面板内容底部已留 28 inset（panelBlock），
-    /// 把手不压内容、滚动能滚到把手上方。
+    /// 面板把手：贴面板顶边（抓取区整宽 × 28，
+    /// 可见胶囊 56×6）。上拖长高/下拖变矮，
+    /// 顶边 1:1 跟手指；自由高度钳在下限…
+    /// 中间区全高，松手存比例不吸附三档；
+    /// 双击复位半屏默认，无障碍增减步进 8%。
     private func panelHandle(
         geometry: PanelGeometry) -> some View {
         Capsule()
@@ -1017,7 +1065,7 @@ struct UI2StudioView: View {
                                 - (value.translation.height
                                    - start.translation)
                             panelLiveHeight = min(
-                                max(raw, geometry.halfHeight),
+                                max(raw, geometry.minHeight),
                                 geometry.middleHeight)
                         }
                     }
@@ -1033,45 +1081,45 @@ struct UI2StudioView: View {
                             splitDragging = false
                             splitDragRejected = false
                         }
-                        // 未接管（点按/横滑被拒）不吸附
-                        // 不改档；接管过才吸附，动画走
-                        // 根级 panelExpanded 单源（同
-                        // 事务 panelLiveHeight 清空一并
-                        // 动画），不再显式包一份打架。
+                        // 未接管（点按/横滑被拒）不改高；
+                        // 接管过存自由比例（不吸附），
+                        // 档位退回半屏口径防误触绿框最大，
+                        // 清 live 与存比例同事务无跳变。
                         if wasDragging {
-                            setPanelDetent(
-                                geometry.nearestDetent(
-                                    to: live))
+                            panelHeightRatio = Double(
+                                live / max(
+                                    geometry.middleHeight,
+                                    1))
+                            if panelDetent == .full {
+                                setPanelDetent(.half)
+                            }
                             panelLiveHeight = nil
                         }
                     })
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
-                    // 双击循环切档，动画走根级单源
-                    cyclePanelDetent()
+                    // 双击复位默认半屏高
+                    panelHeightRatio = 0
+                    setPanelDetent(.half)
                 })
             .accessibilityLabel("调整面板大小")
             .accessibilityValue(
-                geometry.effectiveFull
-                    ? PanelDetent.full.label
-                    : panelDetent.label)
+                "\(Int(geometry.panelHeight)) 点")
             .accessibilityAdjustableAction { direction in
+                let step = geometry.middleHeight * 0.08
+                let target: CGFloat
                 switch direction {
                 case .increment:
-                    if panelDetent == .half {
-                        setPanelDetent(.medium)
-                    } else if panelDetent == .medium {
-                        setPanelDetent(.full)
-                    }
+                    target = geometry.panelHeight + step
                 case .decrement:
-                    if panelDetent == .full {
-                        setPanelDetent(.medium)
-                    } else if panelDetent == .medium {
-                        setPanelDetent(.half)
-                    }
+                    target = geometry.panelHeight - step
                 @unknown default:
-                    break
+                    return
                 }
+                panelHeightRatio = Double(
+                    min(max(target, geometry.minHeight),
+                        geometry.middleHeight)
+                    / max(geometry.middleHeight, 1))
             }
     }
 
@@ -1468,9 +1516,12 @@ extension UI2StudioView {
 
     /// AB 设点/清除 + 变速 Menu + 移调 ±
     private var secondaryControls: some View {
+        // 拆套娃：三组撤胶囊底，细线分隔纯文字行
         HStack(spacing: isCompactHeight ? 8 : 10) {
             abCapsule
+            secondaryDivider
             speedMenu
+            secondaryDivider
             transposeCapsule
         }
         .frame(maxWidth: .infinity)
@@ -1501,10 +1552,14 @@ extension UI2StudioView {
                 .accessibilityLabel("清除 AB 循环")
             }
         }
-        .padding(.horizontal, 6)
         .frame(height: DesignTokens
             .capsuleSecondaryHeight)
-        .liquidGlassSurface(in: Capsule(), interactive: false)
+    }
+
+    private var secondaryDivider: some View {
+        Rectangle()
+            .fill(DesignTokens.inkSecondary.opacity(0.35))
+            .frame(width: 1, height: 20)
     }
 
     private func abButton(_ label: String, set: Bool,
@@ -1550,9 +1605,7 @@ extension UI2StudioView {
                 .scaledFont(size: 14, weight: .semibold, design: .monospaced, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
                 .frame(minWidth: 58, minHeight: 44)
-                .liquidGlassSurface(in: Capsule(),
-                                    interactive: false)
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("变速")
     }
@@ -1587,7 +1640,6 @@ extension UI2StudioView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .foregroundStyle(DesignTokens.ink)
-        .liquidGlassSurface(in: Capsule(), interactive: false)
     }
 
     private var transposeText: String {
@@ -1599,13 +1651,8 @@ extension UI2StudioView {
 // MARK: - 底部悬浮玻璃工具栏 + 面板
 
 extension UI2StudioView {
-    private func togglePanel(_ target: Panel) {
-        // 动画走根级 panel 单源（见 body）
-        panel = panel == target ? .none : target
-    }
-
-    /// 纯图标工具栏：歌词和弦 / LCD / 音色 | 音轨混音 /
-    /// 卷帘五线谱，点展开、再点收起。
+    /// 纯图标长胶囊工具栏：歌词和弦 / LCD / 音色 /
+    /// 音轨混音 / 卷帘五线谱，点展开、再点收起。
     /// 面板可见性：显示歌词开关管歌词入口，模块隐藏
     /// 管音色/音轨混音/卷帘五线谱（双段两项全藏才撤
     /// 入口，只藏一项时分段只剩另一项，见 panelHeader）。
@@ -1623,146 +1670,102 @@ extension UI2StudioView {
         }
     }
 
+    /// 底部一个长胶囊（2026-12-29 kotiya）：
+    /// 旧版左三颗圆钮成一组、右两颗成一组，
+    /// 中间大空档，两模块宽窄不一不协调。
+    /// 现五入口并入一条长胶囊，与首页 Dock
+    /// 同构同源（GlassSegmentedBar 玻璃轨+
+    /// 实心选中滑块滑动）：等分撑满内容宽，
+    /// 左右缘与进度条齐平；高=capsulePrimary
+    /// 56（横屏×0.85=48）、图标20（横17），
+    /// 与 Dock/顶栏同档，不高不低。iPhone
+    /// Air 420pt 宽-页边24×2=372 内容宽，
+    /// 五段各约71pt 等分，隐藏模块少段仍
+    /// 等分撑满不留空档。点已选段收起面板
+    /// （onReselect），点别段切换，动画走
+    /// 根级 panel 单源。禁 GlassEffectContainer
+    /// 罩按钮组（吃触摸定罪类，27.8.15）。
     private var toolbar: some View {
-        // 27.8.15 撤 GlassEffectContainer（罩按钮组吃触摸定罪类）
-        Group {
-            // 横屏工具栏单行不换行：按钮收窄、组距
-            // 收紧，图标不截断（纯图标无文字可截）
-            HStack(spacing: isCompactHeight ? 8 : 12) {
-                HStack(spacing: 2) {
-                    if panelVisible(.lyrics) {
-                        toolButton("text.quote",
-                                   label: "歌词和弦",
-                                   target: .lyrics)
-                    }
-                    toolButton("gauge.with.dots.needle.33percent",
-                               label: "LCD 仪表", target: .lcd)
-                    if panelVisible(.sound) {
-                        toolButton("waveform", label: "音色",
-                                   target: .sound)
-                    }
-                }
-                .padding(4)
-                .liquidGlassSurface(in: Capsule(),
-                                    interactive: false)
-                Spacer(minLength: 0)
-                if panelVisible(.tracksMixer)
-                    || panelVisible(.rollScore) {
-                    HStack(spacing: 2) {
-                        if panelVisible(.tracksMixer) {
-                            toolButton(
-                                "square.stack.3d.up",
-                                label: "音轨列表与混音台",
-                                target: .tracksMixer)
-                        }
-                        if panelVisible(.rollScore) {
-                            toolButton(
-                                "pianokeys",
-                                label: "钢琴卷帘与五线谱",
-                                target: .rollScore)
-                        }
-                    }
-                    .padding(4)
-                    .liquidGlassSurface(in: Capsule(),
-                                        interactive: false)
-                }
-            }
-        }
+        GlassSegmentedBar(
+            options: toolbarOptions,
+            selection: Binding(
+                get: { panel },
+                set: { panel = $0 }),
+            height: DesignTokens.scaled(
+                DesignTokens.capsulePrimaryHeight,
+                landscape: isCompactHeight),
+            iconSize: isCompactHeight ? 17 : 20,
+            onReselect: { panel = .none },
+            solidSelection: true)
+        .frame(maxWidth: .infinity)
     }
 
-    private func toolButton(_ icon: String, label: String,
-                            target: Panel) -> some View {
-        Button { togglePanel(target) } label: {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(panel == target
-                                 ? DesignTokens.primaryInk
-                                 : DesignTokens.ink)
-                .frame(width: isCompactHeight ? 46 : 52,
-                       height: DesignTokens.scaled(
-                           DesignTokens
-                               .capsulePrimaryHeight,
-                           landscape: isCompactHeight) - 8)
-                .background {
-                    if panel == target {
-                        Color.clear
-                            .liquidGlassButton(
-                                in: Capsule(),
-                                tint: DesignTokens
-                                    .primaryFill)
-                    } else {
-                        Color.clear
-                            .liquidGlassButton(
-                                in: Capsule())
-                    }
-                }
-                .contentShape(Capsule())
+    private var toolbarOptions:
+        [GlassSegmentedBar<Panel>.Option] {
+        var options:
+            [GlassSegmentedBar<Panel>.Option] = []
+        if panelVisible(.lyrics) {
+            options.append(.init(
+                value: .lyrics,
+                systemImage: "text.quote",
+                label: "歌词和弦"))
         }
-        .buttonStyle(PressScaleButtonStyle())
-        .accessibilityLabel(label)
+        options.append(.init(
+            value: .lcd,
+            systemImage:
+                "gauge.with.dots.needle.33percent",
+            label: "LCD 仪表"))
+        if panelVisible(.sound) {
+            options.append(.init(
+                value: .sound,
+                systemImage: "waveform",
+                label: "音色"))
+        }
+        if panelVisible(.tracksMixer) {
+            options.append(.init(
+                value: .tracksMixer,
+                systemImage: "square.stack.3d.up",
+                label: "音轨列表与混音台"))
+        }
+        if panelVisible(.rollScore) {
+            options.append(.init(
+                value: .rollScore,
+                systemImage: "pianokeys",
+                label: "钢琴卷帘与五线谱"))
+        }
+        return options
     }
 
-    /// 面板：cardStrong 卡面 + clipped，防玻璃叠影/内容溢出。
+    /// 面板：拆套娃（27.8.47）——内容不再套圆角
+    /// 卡+描边，panelOpaque 平铺满宽。拖动时
+    /// 面板在绿框内（顶栏下…进度上）；真全屏
+    /// 时贴边吃满整个屏幕，下方按钮已隐藏，
+    /// 只留面板头内缩避灵动岛、把手藏起。
     @ViewBuilder
     private func panelBlock(effectiveFull: Bool,
-                            forcedFull: Bool) -> some View {
-        VStack(spacing: isCompactHeight ? 6 : 10) {
+                            forcedFull: Bool,
+                            geometry: PanelGeometry,
+                            trueFull: Bool,
+                            topSafeInset: CGFloat)
+        -> some View {
+        VStack(spacing: isCompactHeight ? 4 : 8) {
+            // 顶边把手：面板底边贴播控不动，旧底边
+            // 把手拖动不跟手；顶边拖上长高/拖下变矮
+            // 1:1 跟手指，钳绿框内。横屏/真全屏藏。
+            if !isCompactHeight, !trueFull {
+                panelHandle(geometry: geometry)
+            }
             panelHeader(effectiveFull: effectiveFull,
                         forcedFull: forcedFull)
+                .padding(.horizontal, trueFull
+                         ? DesignTokens.margin : 0)
+                .padding(.top, trueFull
+                         ? topSafeInset + 8 : 0)
             panelContent
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
-                // D6 音轨段去圆角卡层：音轨/混音内容
-                // 自带面板底，外层再套 cardStrong 圆角
-                // 卡是卡套卡且吃掉四边空间（混音横屏
-                // 一屏看全更需要满宽）；其余面板保留。
-                .background {
-                    // 不透明底先行（真机修复）：旧版
-                    // 只有 cardStrong 白 12%，封面
-                    // 环境光整片透进面板叠文字。
-                    // 现 panelOpaque 铺满再叠提亮，
-                    // 音轨段同样铺底防透（无圆角卡层）。
-                    ZStack {
-                        RoundedRectangle(
-                            cornerRadius: panel == .tracksMixer
-                                ? 0 : DesignTokens.cardRadius,
-                            style: .continuous)
-                            .fill(DesignTokens.panelOpaque)
-                        if panel != .tracksMixer {
-                            RoundedRectangle(
-                                cornerRadius:
-                                    DesignTokens.cardRadius,
-                                style: .continuous)
-                                .fill(DesignTokens.cardStrong)
-                        }
-                    }
-                }
-                .overlay {
-                    if panel != .tracksMixer {
-                        RoundedRectangle(
-                            cornerRadius:
-                                DesignTokens.cardRadius,
-                            style: .continuous)
-                            .stroke(
-                                DesignTokens.glassStroke,
-                                lineWidth: DesignTokens
-                                    .glassStrokeWidth)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .clipShape(RoundedRectangle(
-                    cornerRadius: panel == .tracksMixer
-                        ? 0 : DesignTokens.cardRadius,
-                    style: .continuous))
+                .background(DesignTokens.panelOpaque)
                 .clipped()
-                // 把手贴底占 28：内容底部让出，
-                // 滚动末行能滚到把手上方不被压
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear
-                        .frame(height: isCompactHeight
-                               ? 0 : 28)
-                        .allowsHitTesting(false)
-                }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.gradientBlurPop)
@@ -1839,7 +1842,7 @@ extension UI2StudioView {
                     .fixedSize(horizontal: true,
                                vertical: false)
                 // 横屏面板顶栏已撤，曲名收进面板头；
-                // 竖屏顶栏恒在，曲目信息不重复
+                // 竖屏顶栏在（真全屏除外），信息不重复
                 if isCompactHeight, let track {
                     Text(library.displayTitle(for: track))
                         .scaledFont(size: 12, weight: .medium, relativeTo: .footnote)
@@ -1884,9 +1887,9 @@ extension UI2StudioView {
         forcedFull: Bool) -> some View {
         // 27.8.7 入口明示：展开钮由纯图标圆钮
         // 改玻璃胶囊「图标+全屏/半屏」文字，
-        // 高与关闭圆钮同档（竖 48/横 41），
-        // 行为不变：半屏/中档点按直达全屏吃满
-        // 中间区，全屏点按回半屏；档位动画走
+        // 高与关闭圆钮同档（竖 48/横 41）：
+        // 半屏/中档点按直达真全屏整屏（隐藏
+        // 下方按钮），全屏点按回半屏；动画走
         // 根级 panelDetentRaw snappy，不硬切。
         Button {
             // 强制全屏（放不下半屏）时点按不改
@@ -1919,7 +1922,8 @@ extension UI2StudioView {
         .accessibilityLabel(forcedFull
             ? "已全屏，空间不足以半屏"
             : panelDetent == .full
-                ? "收起到半屏" : "全屏")
+                ? "退出全屏回半屏"
+                : "真全屏，隐藏下方按钮")
         .opacity(forcedFull ? 0.4 : 1)
         glassRoundButton("xmark", label: "关闭面板",
                          size: DesignTokens.scaled(

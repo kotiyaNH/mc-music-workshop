@@ -801,8 +801,9 @@ struct GlassSegmented<T: Hashable>: View {
                         ? .isSelected : [])
             }
         }
-        .padding(4)
-        .liquidGlassSurface(in: Capsule(), interactive: true)
+        // 拆套娃（27.8.47 真机：外轨胶囊+选中
+        // 胶囊仍是一层套一层）：撤外层玻璃轨，
+        // 只选中段一颗滑块，未选中纯文字。
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        UI2Motion.sliderCurve),
@@ -849,7 +850,8 @@ struct FloatingTopSegmented<T: Hashable>: View {
             segmentWidth: DesignTokens.scaled(
                 segmentWidth, landscape: landscape),
             fontSize: landscape ? 15 : 17,
-            onReselect: { reselectTick += 1 })
+            onReselect: { reselectTick += 1 },
+            showsTrack: false)
         .sensoryFeedback(.selection, trigger: selection)
         .sensoryFeedback(.selection, trigger: reselectTick)
     }
@@ -1058,6 +1060,9 @@ struct GlassSegmentedBar<T: Hashable>: View {
     var iconSize: CGFloat = 20
     var onReselect: (() -> Void)? = nil
     var solidSelection = false
+    /// 外层玻璃轨：Dock 保留（原生 tab bar 形态），
+    /// 顶栏/曲库分段撤轨拆套娃，只剩选中滑块。
+    var showsTrack = true
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -1072,8 +1077,12 @@ struct GlassSegmentedBar<T: Hashable>: View {
                 segmentButton(option)
             }
         }
-        .padding(4)
-        .background { GlassPlatter(shape: Capsule()) }
+        .padding(showsTrack ? 4 : 0)
+        .background {
+            if showsTrack {
+                GlassPlatter(shape: Capsule())
+            }
+        }
         .frame(height: height)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -1113,7 +1122,8 @@ struct GlassSegmentedBar<T: Hashable>: View {
                 ? DesignTokens.barSelectedInk
                 : DesignTokens.ink)
             .frame(width: segmentWidth,
-                   height: height - 8)
+                   height: showsTrack ? height - 8
+                                      : height)
             .frame(maxWidth: segmentWidth == nil
                    ? .infinity : nil)
             .background {

@@ -187,9 +187,8 @@ private struct ProjectChipButtonStyle: ButtonStyle {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, horizontalPadding)
             .frame(minHeight: Layout.chipHeight)
-            .liquidGlassButton(in: Capsule(),
-                               tint: pal.glassFill)
-            .contentShape(Capsule())
+            // 拆套娃：A/B 纯文字，不再颗颗胶囊底
+            .contentShape(Rectangle())
             // chip 视觉 32 高，命中扩到 44（同 ChipButtonStyle）
             .expandedTouchTarget(vertical: 6)
             .scaleEffect(configuration.isPressed
@@ -235,6 +234,14 @@ struct ProjectView: View {
     @State private var scrubTime: Double?
     /// 最近一次捏合结束时刻：标尺 drag 在捏合后松手不误 seek
     @State private var lastPinchEnd: Double = 0
+    /// 每条轨道独立高度（通道号→pt，JSON 存 AppStorage）；
+    /// 没调过的轨道用均分默认高。拖动中走 live 值，
+    /// 松手才落盘，防逐帧写 UserDefaults。
+    @AppStorage("dawTrackHeightsV1")
+    private var trackHeightsJSON = ""
+    @State private var liveTrackHeights: [Int: CGFloat] = [:]
+    @State private var resizingChannel: Int?
+    @State private var resizeBaseHeight: CGFloat = 0
 
     /// lane 统一手势状态：一根手指的点按/滑动/长按全走一个
     /// DragGesture 状态机，避免 Tap/LongPress/Drag 三个手势互相
@@ -311,8 +318,21 @@ struct ProjectView: View {
                             : avail / CGFloat(channels.count)
                         // 行高取整：分屏拖动时小数行高让
                         // lane Canvas 每帧全重绘抽搐
-                        let rowHeight = min(140, max(
-                            baseRow, fitRow.rounded()))
+                        // iPhone Air 高屏（420×912）面板
+                        // 内容高约 335，单轨封顶 140
+                        // lane 下方留 80+ 空白（真机图）；
+                        // 内嵌封顶放宽到填满可用高，
+                        // 独立窗保留 140 防细线拉伸。
+                        let rowHeight = min(
+                            embedded ? 320 : 140, max(
+                                baseRow, fitRow.rounded()))
+                        // 每条轨道上下可调：各自高度
+                        // （拖底边把手），没调过用均分默认
+                        let rowHeights = effectiveHeights(
+                            channels: channels,
+                            defaultHeight: rowHeight)
+                        let totalLaneHeight = rowHeights
+                            .reduce(0, +)
                         // lane 宽 = 容器宽扣卡左右边距
                         // 16*2（与工具栏 dawMargin 对齐，
                         // 旧卡边距 4 时 lane 贴边、工具栏
@@ -320,7 +340,9 @@ struct ProjectView: View {
                         // 下限只防除零/负宽。
                         let laneWidth = max(
                             24, geo.size.width
-                                - DesignTokens.dawMargin * 2)
+                                - (embedded ? 0
+                                   : DesignTokens
+                                       .dawMargin * 2))
                         let visibleSeconds = Double(laneWidth) / pxPerSecond
                         let rawStart = viewportStart(position: clock.position,
                                                      duration: engine.duration,
@@ -357,7 +379,7 @@ struct ProjectView: View {
                                             fragments: fragments,
                                             start: start,
                                             pxPerSecond: pxPerSecond,
-                                            rowHeight: rowHeight,
+                                            rowHeights: rowHeights,
                                             selectedChannel: selection.effectiveChannel(in: parsed),
                                             dimmed: coreEffectiveMuted(engine),
                                             abA: engine.abA, abB: engine.abB,
@@ -365,8 +387,7 @@ struct ProjectView: View {
                                             pal: pal)
                                         .equatable()
                                         .frame(width: laneWidth + beatPad,
-                                               height: rowHeight
-                                                   * CGFloat(channels.count))
+                                               height: totalLaneHeight)
                                         .offset(x: canvasShift)
                                         if let dragChannel,
                                            let row = channels.firstIndex(
@@ -376,8 +397,9 @@ struct ProjectView: View {
                                                 .overlay(Rectangle().stroke(
                                                     pal.borderStrong, lineWidth: 1))
                                                 .frame(width: laneWidth,
-                                                       height: rowHeight)
-                                                .offset(y: rowHeight * CGFloat(row))
+                                                       height: rowHeights[row])
+                                                .offset(y: rowOffset(
+                                                    row, heights: rowHeights))
                                                 .allowsHitTesting(false)
                                         }
                                         PlayheadOverlay(
@@ -385,8 +407,20 @@ struct ProjectView: View {
                                             pxPerSecond: pxPerSecond,
                                             overrideTime: scrubTime)
                                             .frame(width: laneWidth,
-                                                   height: rowHeight
-                                                       * CGFloat(channels.count))
+                                                   height: totalLaneHeight)
+                                        // 每条轨道底边把手：
+                                        // 上下拖单独调这条轨高
+                                        ForEach(Array(channels.enumerated()),
+                                                id: \.element.channel) { row, info in
+                                            trackResizeHandle(
+                                                pal: pal, info: info,
+                                                height: rowHeights[row])
+                                                .frame(width: laneWidth,
+                                                       height: 20)
+                                                .offset(y: rowOffset(
+                                                    row, heights: rowHeights)
+                                                    + rowHeights[row] - 10)
+                                        }
                                     }
                                     .frame(width: laneWidth,
                                            alignment: .topLeading)
@@ -397,31 +431,24 @@ struct ProjectView: View {
                                     .simultaneousGesture(laneDrag(
                                         start: displayStart,
                                         laneWidth: laneWidth,
-                                        rowHeight: rowHeight, channels: channels))
+                                        rowHeights: rowHeights, channels: channels))
                                     .simultaneousGesture(pinchGesture(
                                         start: displayStart,
                                         laneWidth: laneWidth))
                             }
                             .scrollDisabled(gesture.armed
                                             || gesture.axis == .horizontal
-                                            || pinchBase != nil)
+                                            || pinchBase != nil
+                                            || resizingChannel != nil)
                         }
                         .frame(maxWidth: .infinity,
                                maxHeight: .infinity,
                                alignment: .top)
-                        // 音轨收进一张圆角卡：明暗层级区分窗口底
-                        .background(pal.panel)
-                        .clipShape(RoundedRectangle(
-                            cornerRadius:
-                                DesignTokens.smallCardRadius))
-                        .overlay(RoundedRectangle(
-                            cornerRadius:
-                                DesignTokens.smallCardRadius)
-                            .stroke(pal.border, lineWidth: 1))
-                        // 左右 DAW 边距 16 与工具栏对齐；
-                        // 上下 4 保 lane 高（avail 按 -8 算）
-                        .padding(.horizontal,
-                                 DesignTokens.dawMargin)
+                        // 拆套娃：撤内层圆角卡+描边，
+                        // lane 平铺满宽（内嵌贴边，
+                        // 独立窗保留 DAW 边距）
+                        .padding(.horizontal, embedded
+                                 ? 0 : DesignTokens.dawMargin)
                         .padding(.vertical, 4)
                         .moduleEntrance(1)
                     }
@@ -467,23 +494,139 @@ struct ProjectView: View {
         return result
     }
 
+    // MARK: - 每条轨道上下可调（独立高度）
+
+    /// 单轨高度钳制：下限留得下音符带，
+    /// 上限防一条轨吃掉整屏（iPhone Air 面板内可滚）
+    private func clampTrackHeight(_ h: CGFloat) -> CGFloat {
+        min(360, max(36, h.rounded()))
+    }
+
+    private func storedHeights() -> [Int: CGFloat] {
+        guard let data = trackHeightsJSON.data(using: .utf8),
+              let raw = try? JSONDecoder().decode(
+                [String: Double].self, from: data)
+        else { return [:] }
+        var result: [Int: CGFloat] = [:]
+        for (key, value) in raw {
+            if let channel = Int(key) {
+                result[channel] = clampTrackHeight(CGFloat(value))
+            }
+        }
+        return result
+    }
+
+    private func effectiveHeights(channels: [CoreChannelInfo],
+                                  defaultHeight: CGFloat) -> [CGFloat] {
+        let stored = storedHeights()
+        return channels.map {
+            clampTrackHeight(liveTrackHeights[$0.channel]
+                             ?? stored[$0.channel]
+                             ?? defaultHeight)
+        }
+    }
+
+    private func persistTrackHeight(channel: Int, height: CGFloat) {
+        var stored = storedHeights()
+        stored[channel] = clampTrackHeight(height)
+        let raw = Dictionary(uniqueKeysWithValues:
+            stored.map { (String($0.key), Double($0.value)) })
+        if let data = try? JSONEncoder().encode(raw),
+           let text = String(data: data, encoding: .utf8) {
+            trackHeightsJSON = text
+        }
+    }
+
+    private func resetTrackHeight(channel: Int) {
+        var stored = storedHeights()
+        stored[channel] = nil
+        liveTrackHeights[channel] = nil
+        let raw = Dictionary(uniqueKeysWithValues:
+            stored.map { (String($0.key), Double($0.value)) })
+        if let data = try? JSONEncoder().encode(raw),
+           let text = String(data: data, encoding: .utf8) {
+            trackHeightsJSON = text
+        }
+    }
+
+    private func rowOffset(_ row: Int, heights: [CGFloat]) -> CGFloat {
+        heights.prefix(row).reduce(0, +)
+    }
+
+    private func rowIndex(atY y: CGFloat, heights: [CGFloat]) -> Int {
+        var acc: CGFloat = 0
+        for (row, h) in heights.enumerated() {
+            if y < acc + h { return row }
+            acc += h
+        }
+        return max(0, heights.count - 1)
+    }
+
+    /// 轨道底边把手：整宽 20 命中、居中短线示意；
+    /// 上下拖 1:1 调这条轨，双击回默认，
+    /// 无障碍可增减。global 坐标防把手跟随自身高度反馈。
+    private func trackResizeHandle(pal: Palette,
+                                   info: CoreChannelInfo,
+                                   height: CGFloat) -> some View {
+        let active = resizingChannel == info.channel
+        return ZStack {
+            Color.clear
+            Capsule()
+                .fill(active ? pal.accent
+                      : pal.secondary.opacity(0.55))
+                .frame(width: active ? 56 : 40, height: 4)
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2,
+                             coordinateSpace: .global)
+            .onChanged { value in
+                if resizingChannel != info.channel {
+                    resizingChannel = info.channel
+                    resizeBaseHeight = height
+                    cancelLongPress()
+                }
+                liveTrackHeights[info.channel] =
+                    clampTrackHeight(resizeBaseHeight
+                                     + value.translation.height)
+            }
+            .onEnded { _ in
+                if let live = liveTrackHeights[info.channel] {
+                    persistTrackHeight(channel: info.channel,
+                                       height: live)
+                }
+                liveTrackHeights[info.channel] = nil
+                resizingChannel = nil
+            })
+        .onTapGesture(count: 2) {
+            resetTrackHeight(channel: info.channel)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("轨道 \(info.channel + 1) 高度")
+        .accessibilityValue("\(Int(height)) 点")
+        .accessibilityAdjustableAction { direction in
+            let delta: CGFloat = direction == .increment ? 12 : -12
+            persistTrackHeight(channel: info.channel,
+                               height: height + delta)
+        }
+    }
+
     // MARK: - lane 手势（点按 seek / 滑动预览 / 长按移轨 / 长按菜单 / 捏合）
 
     private func laneDrag(start: Double, laneWidth: CGFloat,
-                          rowHeight: CGFloat,
+                          rowHeights: [CGFloat],
                           channels: [CoreChannelInfo]) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 laneDragChanged(value, start: start, laneWidth: laneWidth,
-                                rowHeight: rowHeight, channels: channels)
+                                rowHeights: rowHeights, channels: channels)
             }
             .onEnded { value in
-                laneDragEnded(value, rowHeight: rowHeight, channels: channels)
+                laneDragEnded(value, rowHeights: rowHeights, channels: channels)
             }
     }
 
     private func laneDragChanged(_ value: DragGesture.Value, start: Double,
-                                 laneWidth: CGFloat, rowHeight: CGFloat,
+                                 laneWidth: CGFloat, rowHeights: [CGFloat],
                                  channels: [CoreChannelInfo]) {
         if pinchBase != nil {
             gesture.suppress = true
@@ -494,8 +637,9 @@ struct ProjectView: View {
                                        startLocation: value.startLocation,
                                        baseStart: start)
             scheduleLongPress(at: value.startLocation,
-                              rowHeight: rowHeight, channels: channels)
+                              rowHeights: rowHeights, channels: channels)
         }
+        if resizingChannel != nil { gesture.suppress = true }
         guard !gesture.suppress else { return }
         let dx = value.translation.width
         let dy = value.translation.height
@@ -504,7 +648,7 @@ struct ProjectView: View {
             if hypot(dx, dy) > 8 {
                 gesture.reordered = true
                 reorderDrag(toY: value.location.y,
-                            rowHeight: rowHeight, channels: channels)
+                            rowHeights: rowHeights, channels: channels)
             }
             return
         }
@@ -527,7 +671,7 @@ struct ProjectView: View {
     }
 
     private func laneDragEnded(_ value: DragGesture.Value,
-                               rowHeight: CGFloat,
+                               rowHeights: [CGFloat],
                                channels: [CoreChannelInfo]) {
         cancelLongPress()
         let finished = gesture
@@ -542,8 +686,12 @@ struct ProjectView: View {
             return
         }
         if finished.axis == nil {
-            // 点按任意位置 = 进度跳到该处，并选中所在音轨
-            let row = Int(finished.startLocation.y / rowHeight)
+            // 点按任意位置 = 进度跳到该处，并选中所在音轨；
+            // 落在轨道底边把手带上不 seek（那是调高区）
+            let row = rowIndex(atY: finished.startLocation.y, heights: rowHeights)
+            let rowBottom = rowOffset(row, heights: rowHeights)
+                + (rowHeights.indices.contains(row) ? rowHeights[row] : 0)
+            if abs(finished.startLocation.y - rowBottom) <= 10 { return }
             if channels.indices.contains(row) {
                 selection.channel = channels[row].channel
             }
@@ -555,10 +703,10 @@ struct ProjectView: View {
     }
 
     private func scheduleLongPress(at location: CGPoint,
-                                   rowHeight: CGFloat,
+                                   rowHeights: [CGFloat],
                                    channels: [CoreChannelInfo]) {
         cancelLongPress()
-        let row = Int(location.y / rowHeight)
+        let row = rowIndex(atY: location.y, heights: rowHeights)
         guard channels.indices.contains(row) else { return }
         let channel = channels[row].channel
         let work = DispatchWorkItem {
@@ -581,13 +729,13 @@ struct ProjectView: View {
         longPressWork = nil
     }
 
-    private func reorderDrag(toY y: CGFloat, rowHeight: CGFloat,
+    private func reorderDrag(toY y: CGFloat, rowHeights: [CGFloat],
                              channels: [CoreChannelInfo]) {
         guard let dragChannel else { return }
         var order = channelOrder.isEmpty
             ? channels.map(\.channel) : channelOrder
         guard let from = order.firstIndex(of: dragChannel) else { return }
-        let target = min(order.count - 1, max(0, Int(y / rowHeight)))
+        let target = min(order.count - 1, max(0, rowIndex(atY: y, heights: rowHeights)))
         guard target != from else { return }
         withAnimation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -733,7 +881,12 @@ struct ProjectView: View {
         let full = width >= 680
         let extreme = width < 320
         let chipPadding: CGFloat = extreme ? 7 : 10
-        let hPadding: CGFloat = extreme ? 6
+        // 左右协调：内嵌时轨道/头条/标尺贴内容
+        // 边（页边 24），工具栏不再多缩一层，
+        // 左右缘与面板头/底部长胶囊齐平；独立
+        // 窗保留 DAW 边距。
+        let hPadding: CGFloat = embedded ? 0
+            : extreme ? 6
             : (width < 400 ? 8 : Layout.page)
         let spacing: CGFloat = full ? 8
             : (width >= 560 ? 6 : (extreme ? 4 : 5))
@@ -807,7 +960,8 @@ struct ProjectView: View {
                 .frame(height: compact ? 36 : 44)
             }
         }
-        .background(pal.headerBG)
+        .background(embedded ? Color.clear
+                             : pal.headerBG)
     }
 
     /// A/B 设点 + 清除 AB：全档 fixedSize，文字永不裁。
@@ -884,7 +1038,8 @@ struct ProjectView: View {
                                 overrideTime: scrubTime)
                     .frame(width: laneWidth, height: 22)
             }
-            .background(pal.panelAlt)
+            .background(embedded ? Color.clear
+                                 : pal.panelAlt)
             .contentShape(Rectangle())
             .clipped()
             // 标尺拖动 = 播放头跟手 scrub：手指 x 即
@@ -968,10 +1123,6 @@ struct ProjectView: View {
                         }
                     })
                 .equatable()
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .stroke(pal.border, lineWidth: 1)
-                    .allowsHitTesting(false))
             }
             }
             .padding(.horizontal, 6)
@@ -982,7 +1133,8 @@ struct ProjectView: View {
         .scrollEdgeGradientBlur(axis: .horizontal,
                                 leading: 24,
                                 trailing: 24)
-        .background(pal.headerBG)
+        .background(embedded ? Color.clear
+                             : pal.headerBG)
     }
 }
 
@@ -1208,8 +1360,9 @@ struct TrackHeaderRow: View, Equatable {
             }
         }
         .frame(width: width, height: rowHeight)
+        // 拆套娃：头条平铺，选中/拖动才显底
         .background(dragHighlighted ? pal.accent.opacity(0.14)
-                    : selected ? pal.greenSoft : pal.headerBG)
+                    : selected ? pal.greenSoft : Color.clear)
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             .easeInOut(duration: 0.2)), value: selected)
@@ -1399,7 +1552,7 @@ struct LanesCanvas: View, Equatable {
     let fragments: [Int: [(Double, Double)]]
     let start: Double
     let pxPerSecond: Double
-    let rowHeight: CGFloat
+    let rowHeights: [CGFloat]
     let selectedChannel: Int
     let dimmed: Set<Int>
     let abA: Double?
@@ -1412,7 +1565,7 @@ struct LanesCanvas: View, Equatable {
             && lhs.channels.map(\.channel) == rhs.channels.map(\.channel)
             && lhs.start == rhs.start
             && lhs.pxPerSecond == rhs.pxPerSecond
-            && lhs.rowHeight == rhs.rowHeight
+            && lhs.rowHeights == rhs.rowHeights
             && lhs.selectedChannel == rhs.selectedChannel
             && lhs.dimmed == rhs.dimmed
             && lhs.abA == rhs.abA && lhs.abB == rhs.abB
@@ -1435,9 +1588,15 @@ struct LanesCanvas: View, Equatable {
             // 三级网格（小节/拍/十六分，按间距自适应省略过密层级）
             drawGrid(context: context, size: size, end: end)
             var rowOfChannel: [Int: Int] = [:]
+            var rowTops: [CGFloat] = []
+            var accY: CGFloat = 0
+            for h in rowHeights { rowTops.append(accY); accY += h }
             for (row, info) in channels.enumerated() {
                 rowOfChannel[info.channel] = row
-                let y = CGFloat(row) * rowHeight
+                let rowHeight = rowHeights.indices.contains(row)
+                    ? rowHeights[row] : 56
+                let y = rowTops.indices.contains(row)
+                    ? rowTops[row] : accY
                 if row % 2 == 1 {
                     context.fill(Path(CGRect(x: 0, y: y, width: size.width,
                                              height: rowHeight)),
@@ -1520,7 +1679,10 @@ struct LanesCanvas: View, Equatable {
                 let pitch = cell.row % 128
                 guard channels.indices.contains(row) else { continue }
                 let channel = channels[row].channel
-                let y = CGFloat(row) * rowHeight
+                let rowHeight = rowHeights.indices.contains(row)
+                    ? rowHeights[row] : 56
+                let y = rowTops.indices.contains(row)
+                    ? rowTops[row] : 0
                 let x = CGFloat(cell.minX)
                 let w = max(2, CGFloat(cell.maxX - cell.minX))
                 let frac = Double(pitch - parsed.minPitch) / pitchSpan

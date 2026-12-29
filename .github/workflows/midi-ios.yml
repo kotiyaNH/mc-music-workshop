@@ -11,11 +11,12 @@ on:
       - ".github/workflows/midi-ios.yml"
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     defaults:
       run:
         working-directory: midi
-    timeout-minutes: 15
+    # 排队也计入timeout：macos-15 runner稀缺时15分钟全耗在排队被取消（27.8.47连两轮），放宽到45保排队+编译
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26

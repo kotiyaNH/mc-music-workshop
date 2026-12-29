@@ -3,6 +3,54 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.47 拆套娃/绿框拖动/真全屏/长胶囊/逐轨调高/无小横条/上下左右协调（推GitHub构建）
+- kotiya逐项批准后令上下左右都要协调、开始。升27.8.47/build145/vc111，只用GitHub构建（iOS macos-15+安卓），held-back release.yml未带。
+- 本批含此前本地批：拆套娃容器平铺、面板顶边把手绿框内自由拖动存比例、真全屏整屏隐藏下方按钮、底部五入口一个长胶囊、每条轨道底边把手独立调高存dawTrackHeightsV1、页面适配iPhone Air 420×912、无小横条适配（全App请求自动隐藏、底胶囊距物理底16）。
+- 上下左右协调收尾：播放页底距由offset下移26（只挪视觉、中间到进度条间隙凭空多26）改physicalBottomPadding物理口径padding，布局高让给中间区；组距10/6统一8/矮屏4（4倍数同档），无面板组距14→16；内嵌DAW工具栏撤多缩8与轨道/头条/标尺左右齐边（页边24，长胶囊372×56与进度条齐平）。
+- preflight 6bf门加协调断言。安卓#152成功；iOS#240/#241排队15分钟未获runner被取消（非编译错，workflow timeout 15含排队），timeout放宽45仍排队15分钟未获runner（GitHub队列上限），改macos-latest标签amend重触发。未验：iOS CI编译、真机观感/拖动手感/横条自动隐藏。
+
+## 2026-12-29 · 无小横条适配（本地待批准，未推未升版）
+- kotiya纠正：最新系统都没有小横条了，为啥不适配。上一批按有横条把底距加大到32是错口径，留空白带。
+- 根视图UI2RootView+播放页全档persistentSystemOverlays(.hidden)请求小横条自动隐藏（旧仅真全屏隐）；底距单源dockBottomInset 32→16（横屏12），首页Dock与播放页长胶囊同距物理底16，clearance同源88（旧106），空间还给内容。系统safeArea仍报34只是手势区，不作横条占位。
+- preflight 6bf门改无横条断言。预览mc-no-home-bar-air-preview.png（Air 420×912比例示意，底胶囊距底16、无小横条，非真机截图）。held-back release.yml未带。未验：CI编译、真机横条是否如期自动隐藏（系统最终决定）。
+
+## 2026-12-29 · 底部安全区加大（本地待批准，未推未升版）
+- kotiya追问：为什么底部安全区留这么少。根因底距写死距物理底16，Air安全区34，胶囊压进Home指示条区。
+- 单源DesignTokens.dockBottomInset 16→32（横屏12→16）：首页Dock与播放页长胶囊同距物理底32，clearance同源推导；安卓本就windowInsetsPadding安全区不动。
+- preflight 6bf门加底距断言。预览mc-bottom-safe-air-preview.png（Air 420×912比例示意，非真机截图）。held-back release.yml未带。未验：CI编译、真机观感。
+
+## 2026-12-29 · 每条轨道上下可调（本地待批准，未推未升版）
+- kotiya令：每条轨道都要支持上下可调节。旧版全轨共用统一rowHeight（均分封顶），无单独调高。
+- ProjectView改逐轨高度：每条lane底边整宽20命中把手（居中短线，拖动变陶土橙加宽），上下拖1:1只调这条轨，钳36…360，松手按通道存dawTrackHeightsV1下次同高，双击把手回均分默认，无障碍增减12；没调过的轨仍均分默认。LanesCanvas/播放头/长按移轨/点按选轨全改累计高度定位，把手带点按不误seek，调高时锁滚动。
+- preflight 6bf门加逐轨高度断言。预览mc-track-height-air-preview.png（Air 420×912比例示意，非真机截图）。held-back release.yml未带。未验：CI编译、真机拖动手感；安卓DAW逐轨调高未同步。
+
+## 2026-12-29 · 底部一个长胶囊+iPhone Air协调（本地待批准，未推未升版）
+- kotiya追问：底部为啥三个组成一个模块、两个组成一个模块，不能组成一个长胶囊吗；页面必须适配iPhone Air，不准高不准低不准宽不协调。
+- 底部五入口（歌词/LCD/音色/音轨混音/卷帘五线谱）并入一条长胶囊，与首页Dock同构同源GlassSegmentedBar（玻璃轨+实心选中滑块滑动、再点收起、隐藏模块少段仍等分撑满）；旧三加二圆钮组与toolButton/togglePanel删除。
+- Air协调账：420宽-页边24×2=372内容宽，长胶囊372×56左右缘与进度条齐平，五段各约71等分，高56与Dock/顶栏同档、图标20（横屏48/17同系数），底距沿dock对等口径。
+- preflight 6bf门改长胶囊口径。预览mc-long-capsule-air-preview.png（Air真实pt比例示意，非真机截图）。held-back release.yml未带。未验：CI编译、真机观感。
+
+## 2026-12-29 · 真全屏整屏隐藏下方按钮（本地待批准，未推未升版）
+- kotiya纠正：真正的全屏范围是整个屏幕都要用到，直接把下面几个按钮隐藏了。口径分清：上下拖动仍只许绿框内（顶栏下…进度上）；点「全屏」=真全屏整屏。
+- 真全屏（panelDetent=.full且面板开）：撤顶栏，进度/播控/A-B·倍速·移调/工具栏整组不渲染隐藏，ignoresSafeArea全让贴边满宽，statusBarHidden+persistentSystemOverlays隐藏状态栏与Home指示条，面板头内缩实测topSafeInset+8避灵动岛、藏拖动把手，只留「半屏」+关闭退出；强制全屏（空间不足非用户点）不触发，下方按钮保留。
+- preflight 6bf门改真全屏口径（判定/撤顶栏/藏下方/整屏/隐状态栏/避灵动岛断言）。预览mc-true-fullscreen-preview.png（Air比例示意）。held-back release.yml未带。未验：CI编译、真机全屏观感。
+
+## 2026-12-29 · 拖动范围限绿框+iPhone Air纠正（本地待批准，未推未升版）
+- kotiya画绿框定：只允许第二张状态与绿框范围。绿框=顶栏信息胶囊…播控，灵动岛/A-B·倍速·移调/工具栏在框外。撤销上一批真全屏越框（撤顶栏播控/隐状态栏/安全区全让全删），全屏档改绿框内最大=中间区全高，顶栏/进度/播控恒保留；拖动钳下限…中间区全高不变，把手恒在框内。
+- 设备纠正：真机iPhone Air 420×912pt（截图1260×2736@3x），非iPhone 17（402×874）；预览按Air重绘，代码几何实测不写死机型。preflight 6bf门改绿框/Air口径并禁trueFull回归。held-back release.yml未带。未验：CI编译、真机拖动手感。
+
+## 2026-12-29 · iPhone 17适配+面板上下自由拖动（本地待批准，未推未升版）
+- kotiya追问：不让自己调节上下大小吗、适配一下17。根因：旧把手贴面板底边而底边贴播控不动，拖动不跟手；且松手吸附半/中/全三档、钳死半屏起步。
+- 改顶边把手整宽28抓取：上拖长高/下拖变矮1:1跟手指，自由高钳中间区38%/240下限…中间区全高，松手存studioPanelHeightRatioV1比例不吸附，下次打开同高；双击复位半屏，无障碍步进8%。全屏钮仍直达真全屏。
+- iPhone 17（402×874pt、安全区上59下34）适配：真全屏头行内缩改实测topSafeInset+8（旧写死54压灵动岛）；DAW内嵌单轨行高封顶140→320填满335内容高（旧lane下方80+空白，真机图实锤），独立窗保留140。
+- preflight 6bf门扩自由拖动/安全区/DAW填满断言。held-back release.yml未带。未验：CI编译、真机拖动手感/观感。
+
+## 2026-12-29 · 拆套娃容器+真全屏（本地待批准，未推未升版）
+- kotiya截图：音轨·混音面板一层套一层（分段外轨+选中、DAW圆角卡+头卡+M/S胶囊、底部组外胶囊+内圆钮、A/B/倍速/移调胶囊），且「全屏」只吃中间区、播控仍在。
+- 真全屏：panelDetent=.full 时撤顶栏+底部播控、ignoresSafeArea全让、statusBarHidden+persistentSystemOverlays隐藏、面板贴边满宽、头行内缩避灵动岛、藏拖动把手，半屏/关闭退出；强制全屏不触发。
+- 拆套娃：GlassSegmented撤外轨只剩选中滑块；GlassSegmentedBar加showsTrack（顶栏/曲库撤轨，Dock保留原生形态）；播放页工具组撤外胶囊按钮各自玻璃圆，A/B/倍速/移调撤底细线分隔；面板内容撤圆角卡+描边平铺；ProjectView内嵌撤内层圆角卡/描边/边距lane满宽、工具栏/头条/标尺底透明、头卡撤clip描边平铺、A/B chip纯文字；MSButton未选无底选中才填色。
+- preflight新增6bf门。held-back release.yml未带。未验：CI编译、真机观感/真全屏。
+
 ## 2026-12-29 · v27.8.46 排查全修+GitHub正式发布流水线
 - kotiya令：按排查全修、只用GitHub构建、发正式版。升27.8.46/build144/vc110。
 - 三路审计核实12项全修：方式弹窗点外部绕过来源同步（双端改走chooseMethod）；自定义指令名首尾空格静默生成坏包（双端校验拦截）；拆分估算与生成摊开口径不一致（估算span按24音/tick摊开、警告优先级）；安卓导出挂面板协程最小化被取消（常驻单例作用域+状态）；Dock inset双算挤菜单（底距恒设计值）；DAW轨道头溢出（安卓行高134/156+音符省略、iOS头条54）；预览进度未节流整页重绘（双端10Hz发布）；安卓划掉任务服务不止（onTaskRemoved+stopWithTask）；Bank Select被CC121清bank（安卓先121后bank、曲中121不转发逐项复位；iOS归一GM为保出声既定口径保留）；外部Intent导入无确认（双端先确认写明动作，压缩包同）；函数包整包多份拷贝（iOS流式直写临时文件+逐条目回读，注入回校验全量条目集保留并注明）；胶囊/灵动岛残留（featureChip单层、pause解析分支清岛）。

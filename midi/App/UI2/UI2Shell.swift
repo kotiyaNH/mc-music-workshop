@@ -407,9 +407,9 @@ struct UI2Dock: View {
         // 不随窗宽拉满、四段被撑成巨段
         .frame(maxWidth: 560)
         .padding(.horizontal, DesignTokens.margin)
-        // iPhone 17 贴底边恢复：safeAreaInset 内坐标
-        // 须用物理口径（距物理底16），旧 dockBottomPadding
-        // 在安全区内再加34致 Dock 悬空靠上。
+        // 无小横条适配：safeAreaInset 内坐标用
+        // 物理口径距物理底 16（横屏 12），与播放页
+        // 长胶囊同源，不按横条预留空白。
         .padding(.bottom, DesignTokens.physicalBottomPadding(
             landscape: isLandscape))
         .animation(UI2Motion.resolve(
@@ -798,6 +798,10 @@ struct UI2RootView: View {
             }
         }
         .onAppear { ensureVisibleTab() }
+        // 无小横条适配（2026-12-29 kotiya）：
+        // 最新系统无常驻 Home 小横条，全 App
+        // 请求自动隐藏，底胶囊按距底 16 排。
+        .persistentSystemOverlays(.hidden)
     }
 
 
