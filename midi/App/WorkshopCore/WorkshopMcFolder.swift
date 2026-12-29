@@ -2089,29 +2089,33 @@ enum WCMcFolder {
         identity: (contentHash: String, headerUUID: String,
                    moduleUUID: String, version: [Int])
     ) throws -> Data {
+        let description: String =
+            "函数播放：/function \(base)"
+            + "（\(report.syntax.label)，生成 "
+            + "\(report.generatedNoteCount) 音，"
+            + "扫描 \(report.scannedNoteCount) 音，"
+            + "去重 \(report.deduplicatedSequenceCount) 序列，"
+            + "排除 \(report.excludedSequenceCount) 序列/"
+            + "\(report.excludedNoteCount) 音，"
+            + "非声音丢弃 \(report.nonSoundDroppedCount)，"
+            + "音量归零丢弃 "
+            + "\(report.droppedZeroVolumeCount)）"
+        let header: [String: Any] = [
+            "name": "MC音乐工坊 · \(base)",
+            "description": description,
+            "uuid": identity.headerUUID,
+            "version": identity.version,
+            "min_engine_version": [1, 16, 0],
+        ]
+        let modules: [[String: Any]] = [[
+            "type": "data",
+            "uuid": identity.moduleUUID,
+            "version": identity.version,
+        ]]
         let manifest: [String: Any] = [
             "format_version": 2,
-            "header": [
-                "name": "MC音乐工坊 · \(base)",
-                "description": "函数播放：/function \(base)"
-                    + "（\(report.syntax.label)，生成 "
-                    + "\(report.generatedNoteCount) 音，"
-                    + "扫描 \(report.scannedNoteCount) 音，"
-                    + "去重 \(report.deduplicatedSequenceCount) 序列，"
-                    + "排除 \(report.excludedSequenceCount) 序列/"
-                    + "\(report.excludedNoteCount) 音，"
-                    + "非声音丢弃 \(report.nonSoundDroppedCount)，"
-                    + "音量归零丢弃 "
-                    + "\(report.droppedZeroVolumeCount)）",
-                "uuid": identity.headerUUID,
-                "version": identity.version,
-                "min_engine_version": [1, 16, 0],
-            ],
-            "modules": [[
-                "type": "data",
-                "uuid": identity.moduleUUID,
-                "version": identity.version,
-            ]],
+            "header": header,
+            "modules": modules,
         ]
         return try JSONSerialization.data(
             withJSONObject: manifest,

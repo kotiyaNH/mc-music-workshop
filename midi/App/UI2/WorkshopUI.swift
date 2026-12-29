@@ -2841,11 +2841,12 @@ struct UI2WorkshopView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                 // 已选集整表只算一次：旧版每行取两次
                 // batchSelectedIDs（逐行 split+建集）
-                let batchIDs = batchSelectedIDs
+                let batchIDs: Set<String> = batchSelectedIDs
                 ForEach(songListTracks) { track in
                     // 标题每行只格式化一次（旧版无障碍/
                     // 标题/副标题各算一遍，共 3 遍/行）
-                    let rowTitle = library.displayTitle(for: track)
+                    let rowTitle: String =
+                        library.displayTitle(for: track)
                     HStack(spacing: 10) {
                     if showCheckControls {
                     Button {
@@ -3672,6 +3673,14 @@ struct UI2WorkshopView: View {
                     let selected = occupant != nil
                     let isActive = occupant?.blockId
                         == session.inventoryPreset.activeBlockId
+                    let slotStroke: Color = isActive
+                        ? (colorScheme == .light
+                            ? DesignTokens.accent
+                            : DesignTokens.accentOnDark)
+                        : (slot < 9
+                            ? onCardFill(0.4) : onCardFill(0.14))
+                    let slotLineWidth: CGFloat = isActive
+                        ? 2 : (slot < 9 ? 1 : 0.5)
                     Button {
                         var preset = session.inventoryPreset
                         preset.tapSlot(slot)
@@ -3700,13 +3709,8 @@ struct UI2WorkshopView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .overlay(RoundedRectangle(
                             cornerRadius: 8, style: .continuous)
-                            .stroke(isActive
-                                    ? colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark
-                                    : (slot < 9
-                                       ? onCardFill(0.4)
-                                       : onCardFill(0.14)),
-                                    lineWidth: isActive ? 2
-                                        : (slot < 9 ? 1 : 0.5)))
+                            .stroke(slotStroke,
+                                    lineWidth: slotLineWidth))
                         .contentShape(RoundedRectangle(
                             cornerRadius: 8, style: .continuous))
                     }

@@ -1842,6 +1842,20 @@ struct WCMcFolderSection: View {
         let playCommand = "/function \(base)"
         // 0 音不生成空函数包（安卓 sourceReady
         // 同口径要求 playsoundCount>0，夜审P3）
+        let commandHint: String
+        if let validationError = store.commandValidationError {
+            commandHint = validationError
+        } else if store.outputName.trimmingCharacters(
+            in: .whitespacesAndNewlines).isEmpty {
+            commandHint = "已清空：生成时用默认函数名"
+                + "（带哈希），不回填输入框。"
+        } else if store.customCommandName != nil {
+            commandHint = "将原样生成 /function \(store.outputName)，文件名 \(store.outputName).mcpack。"
+        } else if previewCurrent {
+            commandHint = "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
+        } else {
+            commandHint = "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。"
+        }
         let ready = store.scanResult != nil && !store.isBusy
             && (store.scanResult?.playsoundCount ?? 0) > 0
             && store.commandValidationError == nil
@@ -1905,17 +1919,7 @@ struct WCMcFolderSection: View {
                     .onSubmit {
                         outputFocus.wrappedValue = nil
                     }
-                Text(store.commandValidationError
-                     ?? (store.outputName.trimmingCharacters(
-                            in: .whitespacesAndNewlines)
-                            .isEmpty
-                        ? "已清空：生成时用默认函数名"
-                            + "（带哈希），不回填输入框。"
-                        : store.customCommandName != nil
-                        ? "将原样生成 /function \(store.outputName)，文件名 \(store.outputName).mcpack。"
-                        : previewCurrent
-                        ? "将生成 \(base).mcpack，函数名带内容哈希防同名双跑。"
-                        : "指令预览更新中：将生成 \(sanitized) 加内容哈希后缀，实际函数名以完成卡为准。"))
+                Text(commandHint)
                     .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.65))
                     .multilineTextAlignment(.leading)

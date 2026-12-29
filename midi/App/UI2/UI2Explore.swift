@@ -802,11 +802,11 @@ extension UI2ExploreView {
             // 横屏：卡高先按可用高钳制，卡宽随高反推
             // 成横向大卡（邻卡露边更多），绝不溢出；
             // 竖屏原 84% 宽 / 1.58 高比不变。
-            let cardHeight = isLandscape
+            let cardHeight: CGFloat = isLandscape
                 ? max(geo.size.height - 8, 0)
                 : min(max(geo.size.height - 8, 0),
                       min(560, geo.size.width * 0.84) * 1.58)
-            let cardWidth = isLandscape
+            let cardWidth: CGFloat = isLandscape
                 ? min(geo.size.width * 0.46,
                       max(cardHeight * 1.85, 220))
                 // 宽屏卡宽封顶 560 并按高反推保
@@ -1362,6 +1362,23 @@ extension UI2ExploreView {
 
     private func listRow(_ track: CoreTrack) -> some View {
         let isCurrent = engine.isCurrent(track)
+        var accessibilityParts: [String] = []
+        if library.isFavorite(track) {
+            accessibilityParts.append("已收藏")
+        }
+        if isCurrent {
+            if engine.isPreparingPlayback {
+                accessibilityParts.append("准备中")
+            } else if engine.loadFailed {
+                accessibilityParts.append("播放失败，点按重试")
+            } else if engine.isPlaying {
+                accessibilityParts.append("正在播放")
+            } else {
+                accessibilityParts.append("当前曲目")
+            }
+        }
+        let accessibilityValueText: String =
+            accessibilityParts.joined(separator: "，")
         return VStack(alignment: .leading, spacing: 8) {
         Button {
             playOrToggle(track)
@@ -1442,18 +1459,7 @@ extension UI2ExploreView {
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(displayTitle(track))
-        .accessibilityValue(
-            [library.isFavorite(track) ? "已收藏" : nil,
-             isCurrent
-                ? (engine.isPreparingPlayback
-                   ? "准备中"
-                   : engine.loadFailed
-                       ? "播放失败，点按重试"
-                       : engine.isPlaying
-                           ? "正在播放" : "当前曲目")
-                : nil]
-                .compactMap { $0 }
-                .joined(separator: "，"))
+        .accessibilityValue(accessibilityValueText)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         // 左滑删除/右滑收藏由外层 List 行官方
         // swipeActions 承载，此处不重复挂（双挂
@@ -1799,12 +1805,12 @@ extension UI2ExploreView {
         // 横屏不封顶卡宽：封顶 180 时 3 列只占
         // 572/730，右侧整片黑（真机截图）；按
         // 列数均分填满可用宽。竖屏封顶不变。
-        let cardWidth = isLandscape
-            ? (available - spacing * CGFloat(count - 1))
+        let rawCardWidth: CGFloat =
+            (available - spacing * CGFloat(count - 1))
                 / CGFloat(count)
-            : min(240,
-                (available - spacing * CGFloat(count - 1))
-                    / CGFloat(count))
+        let cardWidth: CGFloat = isLandscape
+            ? rawCardWidth
+            : min(CGFloat(240), rawCardWidth)
         let columns = Array(
             repeating: GridItem(.fixed(cardWidth),
                                 spacing: spacing),

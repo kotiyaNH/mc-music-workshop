@@ -2158,15 +2158,22 @@ extension UI2StudioView {
             trackMixerStoredRatio(horizontal: horizontal),
             bounds)
         let locked = bounds.lowerBound >= bounds.upperBound
+        let dividerWidth: CGFloat = horizontal ? 6 : 56
+        let dividerHeight: CGFloat = horizontal ? 56 : 6
+        let dividerMinWidth: CGFloat? = horizontal ? 24 : nil
+        let dividerMaxWidth: CGFloat? =
+            horizontal ? nil : .infinity
+        let dividerMinHeight: CGFloat? = horizontal ? nil : 24
+        let dividerMaxHeight: CGFloat? =
+            horizontal ? .infinity : nil
         return Capsule()
             .fill(DesignTokens.inkSecondary
                 .opacity(trackMixerDragging ? 0.9 : 0.55))
-            .frame(width: horizontal ? 6 : 56,
-                   height: horizontal ? 56 : 6)
-            .frame(minWidth: horizontal ? 24 : nil,
-                   maxWidth: horizontal ? nil : .infinity,
-                   minHeight: horizontal ? nil : 24,
-                   maxHeight: horizontal ? .infinity : nil)
+            .frame(width: dividerWidth, height: dividerHeight)
+            .frame(minWidth: dividerMinWidth,
+                   maxWidth: dividerMaxWidth,
+                   minHeight: dividerMinHeight,
+                   maxHeight: dividerMaxHeight)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0,
