@@ -1092,7 +1092,7 @@ struct CoreParsedMIDI {
             // roundToInt（旧版 Int 截断）；原 CC7>0
             // 时下限 1：主音量下限×动态增益叠乘
             // 可把小 CC7 截成 0 整通道无声。
-            let scaledRaw = Double(volume) * userVolume
+            let scaledRaw: Double = Double(volume) * userVolume
                 * Double(min(1, max(0, options.masterVolume)))
             let scaledVolume = volume > 0
                 ? max(1, Int(scaledRaw.rounded()))
@@ -1101,7 +1101,7 @@ struct CoreParsedMIDI {
                      UInt8(clamping: scaledVolume)])
             emit(0, [0xB0 | byte, 11,
                      UInt8(clamping: cc[11] ?? 127)])
-            let pan = options.channelPans[ch].map {
+            let pan: Int = options.channelPans[ch].map {
                 Int((min(1, max(-1, $0)) + 1) / 2 * 127)
             } ?? cc[10] ?? 64
             emit(0, [0xB0 | byte, 10, UInt8(clamping: pan)])

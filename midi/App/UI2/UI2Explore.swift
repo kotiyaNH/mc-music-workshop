@@ -1520,10 +1520,10 @@ extension UI2ExploreView {
                 outputName: displayTitle(track))
         let trimmedDraft = draft.trimmingCharacters(
             in: .whitespacesAndNewlines)
-        let error = trimmedDraft.isEmpty ? nil
+        let error: String? = trimmedDraft.isEmpty ? nil
             : WCMcFolder.customCommandNameError(draft)
         // 与其它曲已存自定义名重名提示
-        let duplicateError = error == nil
+        let duplicateError: String? = error == nil
             ? WCMcFolder.duplicateCommandError(
                 trimmedDraft,
                 batchOthers: TrackCommandStore.all()

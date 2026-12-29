@@ -858,8 +858,9 @@ struct CoverArtCanvas: View {
     /// 无旋律音符时轨道与盘面仍成图，不空场。
     private var ribbonRoll: some View {
         Canvas { context, size in
-            let w = size.width, h = size.height
-            let m = min(w, h)
+            let w: CGFloat = size.width
+            let h: CGFloat = size.height
+            let m: CGFloat = min(w, h)
             // 黑胶盘：圆心贴右上、半径溢出裁切
             let discC = CGPoint(x: w * 0.88, y: h * 0.14)
             let discR = m * 0.46
@@ -1198,7 +1199,7 @@ struct CoverArtCanvas: View {
             let energy = signature.energyTimeline
             // 光盘溢出左上
             let discC = CGPoint(x: w * 0.16, y: h * 0.13)
-            let discR = m * 0.30
+            let discR: CGFloat = m * 0.30
             var discGlow = context
             discGlow.addFilter(.blur(radius: m * 0.05))
             discGlow.fill(
@@ -1206,7 +1207,7 @@ struct CoverArtCanvas: View {
                     x: discC.x - discR, y: discC.y - discR,
                     width: discR * 2, height: discR * 2)),
                 with: .color(palette.accentColor.opacity(0.42)))
-            let inner = discR * 0.62
+            let inner: CGFloat = discR * 0.62
             context.fill(
                 Path(ellipseIn: CGRect(
                     x: discC.x - inner, y: discC.y - inner,

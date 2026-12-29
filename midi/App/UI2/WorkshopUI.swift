@@ -745,6 +745,16 @@ struct UI2WorkshopView: View {
         // + 两侧圆钮浮在内容上方，不占死高度；
         // 内容首行留浮层高避让，滚动时从浮层下
         // 滚过，顶部色雾渐变模糊不锐利透字。
+        tabContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { topBar }
+            .keyboardDoneBar()
+            .animation(UI2Motion.resolve(
+                reduceMotion: reduceMotion,
+                .easeInOut(duration: 0.32)), value: tab)
+    }
+
+    @ViewBuilder private var tabContent: some View {
         Group {
             if tab == 0 {
                 if isCompactHeight {
@@ -759,15 +769,6 @@ struct UI2WorkshopView: View {
                     .transition(.gradientBlurPop)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 顶雾根层单源，本页不自带
-        .overlay(alignment: .top) { topBar }
-        // D7：键盘完成条（Theme.keyboardDoneBar），
-        // 覆盖本页全部输入框（含 MC 存档输出名称）。
-        .keyboardDoneBar()
-        .animation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            .easeInOut(duration: 0.32)), value: tab)
         // 旋转横竖屏分栏切换走同一动画闸门
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -5183,7 +5184,6 @@ struct UI2WorkshopView: View {
                         DesignTokens.glassStrokeWidth))
     }
 
-    @ViewBuilder
     /// 状态只显示当前来源的：选曲来源看 session，
     /// 存档来源看 mcStore，非当前来源的回执/警告
     /// 不混排。只在统一面板内出现一处。

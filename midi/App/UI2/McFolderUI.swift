@@ -1045,8 +1045,8 @@ final class WCMcFolderStore: ObservableObject {
                         "McFolderExports", isDirectory: true)
                     .appendingPathComponent(
                         UUID().uuidString, isDirectory: true)
-                let urls = try files.map { file in
-                    let dest = dir.appendingPathComponent(
+                let urls: [URL] = try files.map { file in
+                    let dest: URL = dir.appendingPathComponent(
                         file.fileName)
                     try WCMcFolder.atomicWriteWithBackup(
                         file.data, to: dest)
@@ -1625,19 +1625,23 @@ struct WCMcFolderSection: View {
                           UI2Motion.popCurve)
     }
 
+    private var headerRow: some View {
+        HStack(spacing: 8) {
+            Text("选存档识别 → 曲名指令已填好可改 → "
+                 + "点主按钮生成 → 完成卡在下方")
+                .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
+                .foregroundStyle(onCard)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if store.isBusy {
+                ProgressView().tint(onCard)
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.gap) {
-            HStack(spacing: 8) {
-                Text("选存档识别 → 曲名指令已填好可改 → "
-                     + "点主按钮生成 → 完成卡在下方")
-                    .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
-                    .foregroundStyle(onCard)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-                if store.isBusy {
-                    ProgressView().tint(onCard)
-                }
-            }
+            headerRow
             // 压缩包导入是唯一入口：网易 MC 文件夹
             // 不暴露给「文件」，选不到存档目录。
             Button {
