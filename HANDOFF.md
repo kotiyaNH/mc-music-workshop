@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.48 正式版发布+删旧版
+- kotiya令：发新的，然后把旧的删了。本地git无凭据推不了tag，github-release.yml加main触发：推docs/release-<版本>.trigger即双端构建发Latest，头图无现成时CI内现生成新橙线图；触发文件写delete-old: true时发布后删全部旧版Release（含v27.8.43草稿），保留soundfonts-v1与所有git tag。
+- 发版前现存Release：v27.8.46(Latest)/44/42/27.4.6/26.3.7/2.0.12+草稿43+soundfonts-v1。held-back release.yml未带。
+
 ## 2026-12-29 · v27.8.48 状态栏留空+顶部按钮可点全查（推GitHub构建）
 - kotiya批准预览（✓）后升27.8.48/build146/vc112推GitHub双端构建，只用GitHub，held-back release.yml未带。
 - kotiya真机截图（音轨·混音真全屏）：很多页面不给状态栏留空间、上面按钮点不动。三路并行全仓审计（安全区侵入/触摸遮挡/逐页清单）。
