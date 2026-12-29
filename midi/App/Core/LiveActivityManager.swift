@@ -3,8 +3,9 @@ import Foundation
 
 /// Live Activity 生命周期（kotiya 口径）：
 /// 只有真在播放（用户主动留后台继续播）才
-/// 保留灵动岛；暂停只短暂保留 5 分钟过期
-/// 自动结束；停止/播完/退出立即结束；
+/// 保留灵动岛；暂停/停止/播完/退出立即
+/// 结束（kotiya：退出就不要留后台，旧版
+/// 暂停留 5 分钟岛还挂着）；
 /// 没在播绝不新建（旧版暂停/加载/seek 都
 /// sync 新建且 staleDate=曲终、无过期，
 /// 灵动岛常驻后台）。计时由系统
@@ -15,9 +16,6 @@ enum LiveActivityManager {
         Activity<PlaybackActivityAttributes>?
     private static var lastState:
         PlaybackActivityAttributes.ContentState?
-    private static var pauseExpiryTask: Task<Void, Never>?
-    /// 暂停保留时长：过期自动 end，不常驻。
-    static let pauseKeepSeconds: TimeInterval = 300
 
     /// 启动清理：上次划掉/杀进程遗留的活动
     /// 本进程静态引用为 nil，旧版会再 request
@@ -44,10 +42,12 @@ enum LiveActivityManager {
             .areActivitiesEnabled, duration > 0 else {
             return
         }
-        // 没在播且无现存活动：绝不新建。
-        // 暂停/加载/seek/切歌备好态都不上岛，
-        // 只有真起播才 request。
-        if !isPlaying, activity == nil {
+        // 没在播：立即结束全部活动，绝不新建
+        // 也不保留。暂停/加载/seek/切歌备好
+        // 态都不上岛，只有真起播才 request；
+        // 恢复播放时重新 request。
+        if !isPlaying {
+            end()
             return
         }
         let safeRate = rate > 0 ? rate : 1
@@ -71,18 +71,15 @@ enum LiveActivityManager {
             return
         }
         lastState = state
-        // staleDate：播放=曲终（播完系统标过期，
-        // 本地播完路径另行立即 end）；暂停=
-        // 现在+5 分钟，并本地定时到点真 end，
-        // stale 只变灰不消失，必须主动结束。
-        let stale = isPlaying
-            ? end
-            : now.addingTimeInterval(pauseKeepSeconds)
+        // staleDate=曲终：划掉应用系统不给
+        // 回调，岛最迟曲终标过期；本地播完/
+        // 暂停/停止路径另行立即 end。
+        let stale = end
         let content = ActivityContent(
             state: state, staleDate: stale)
         if let activity {
             Task { await activity.update(content) }
-        } else if isPlaying {
+        } else {
             // 领养遗留活动防重复 request 叠加
             if let existing = Activity<
                 PlaybackActivityAttributes>.activities.first {
@@ -94,29 +91,11 @@ enum LiveActivityManager {
                     content: content)
             }
         }
-        if isPlaying {
-            pauseExpiryTask?.cancel()
-            pauseExpiryTask = nil
-        } else {
-            schedulePauseExpiry()
-        }
-    }
-
-    private static func schedulePauseExpiry() {
-        pauseExpiryTask?.cancel()
-        pauseExpiryTask = Task {
-            try? await Task.sleep(
-                for: .seconds(pauseKeepSeconds))
-            guard !Task.isCancelled else { return }
-            end()
-        }
     }
 
     /// 立即结束全部活动（含遗留），停止/播完/
     /// 退出/退后台未播放统一走这里。
     static func end() {
-        pauseExpiryTask?.cancel()
-        pauseExpiryTask = nil
         activity = nil
         lastState = nil
         let all = Activity<PlaybackActivityAttributes>

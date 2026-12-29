@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.45 胶囊套胶囊+灵动岛重做（kotiya批准，推GitHub构建）
+- 升27.8.45/build143/vc109，只用GitHub构建（iOS macos-15）。
+- kotiya截图：跟随系统/浅色/深色、单曲/歌单/专辑胶囊套胶囊。根因外层玻璃轨内每段又画一层玻璃胶囊。修三处单源：GlassSegmentedBar/GlassSegmented未选中段透明、Settings segmentedRow只选中段画滑块；外层轨+选中滑块两层封顶。安卓Mochi原生分段无此套娃。
+- 灵动岛旧版纯黑胶囊音符+正计时无曲名。重做：陶土橙渐变封面块+波形、曲名、剩余倒计时、橙进度条、暖黑底/keyline橙；展开/紧凑/最小/锁屏四态。
+- 退出即清：暂停sync立即end（删5分钟保留）、willTerminate无条件end（旧版在播退出被guard拦）、退后台未播清、启动清孤儿；划掉无回调靠暂停即清+曲终过期兜底，如实说明。
+- preflight新增6bd门。held-back release.yml未带。未验：CI编译、真机观感。
+
 ## 2026-12-29 · v27.8.44 confirmationDialog签名修（macos-15）
 - McFolderUI 加密/解密确认框原用 `item: $confirm` 变体，macos-15 工具链无此签名；改经典 `Text(标题)+isPresented Binding+presenting: confirm`，动作/说明闭包不变。preflight 新增 6bc 门防回归。held-back release.yml未带。未验：GitHub macos-15 CI 编译。
 

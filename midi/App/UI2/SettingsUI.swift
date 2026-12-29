@@ -732,7 +732,20 @@ struct UI2SettingsSheet: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity,
                                minHeight: 36)
-                        .liquidGlassButton(in: Capsule(), tint: selection.wrappedValue == option.0 ? DesignTokens.primaryFill : nil)
+                        // 只选中段画胶囊滑块；未选中
+                        // 透明靠外层轨，旧版每段一层
+                        // 玻璃胶囊套外层轨成套娃
+                        // （跟随系统/浅色/深色截图）。
+                        .background {
+                            if selection.wrappedValue
+                                == option.0 {
+                                Color.clear
+                                    .liquidGlassButton(
+                                        in: Capsule(),
+                                        tint: DesignTokens
+                                            .primaryFill)
+                            }
+                        }
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressScaleButtonStyle())

@@ -3983,10 +3983,12 @@ final class CorePlayer: ObservableObject {
         let center = NotificationCenter.default
         // kotiya 口径：退出了就不要在后台。
         // 退后台且未在播（非主动留后台播放）：
-        // 立即结束灵动岛+释放音频会话；
-        // 真在播才保留后台播放与灵动岛。
-        // 正常退出同理。划掉应用系统不给回调，
-        // 靠暂停 5 分钟过期+下次启动清孤儿兜底。
+        // 立即结束灵动岛+释放音频会话；真在
+        // 播才保留后台播放与灵动岛。正常退出
+        // 无条件结束（旧版在播退出 guard 拦下
+        // 不清，岛留着）。划掉应用系统不给
+        // 回调，靠暂停即清+曲终过期+下次
+        // 启动清孤儿兜底。
         for name in [
             UIApplication.didEnterBackgroundNotification,
             UIApplication.willTerminateNotification,
@@ -3996,7 +3998,10 @@ final class CorePlayer: ObservableObject {
                 queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self,
-                          !self.wantsPlayback else { return }
+                          name == UIApplication
+                              .willTerminateNotification
+                              || !self.wantsPlayback
+                    else { return }
                     LiveActivityManager.end()
                     MPNowPlayingInfoCenter.default()
                         .nowPlayingInfo = nil

@@ -784,11 +784,11 @@ struct GlassSegmented<T: Hashable>: View {
                                     .liquidSelectionSlider()
                                     .matchedGeometryEffect(
                                         id: "glassSegment", in: ns)
-                            } else {
-                                Color.clear
-                                    .liquidGlassButton(
-                                        in: Capsule())
                             }
+                            // 未选中段不画底：外层玻璃轨
+                            // 已是胶囊，每段再套玻璃胶囊
+                            // 成胶囊套胶囊（真机截图）。
+                            // 只选中滑块一层。
                         }
                         .contentShape(Capsule())
                         // 视觉 36 高（44-8），命中扩到 44
@@ -1130,10 +1130,11 @@ struct GlassSegmentedBar<T: Hashable>: View {
                         .matchedGeometryEffect(
                             id: "glassSegmentSlider",
                             in: ns)
-                } else if !solidSelection {
-                    Color.clear
-                        .liquidGlassButton(in: Capsule())
                 }
+                // 未选中段透明：外层 GlassPlatter
+                // 玻璃轨 + 选中滑块已两层，段再
+                // 套玻璃胶囊即套娃（单曲/歌单/
+                // 专辑真机截图）。
             }
             .contentShape(Capsule())
             // 横屏 height 48 时段命中仅 40 高，

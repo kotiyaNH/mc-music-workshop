@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.44}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-142}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-108}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.45}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-143}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-109}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1511,9 +1511,10 @@ grep -q "signing/fixed.p12.b64" .github/workflows/midi-android.yml || bad "现�
 echo "27.8.41 套装派生/壁纸/签名门通过"
 
 say "6aw. Live Activity不常驻门 (27.8.41)"
-grep -q "pauseKeepSeconds" midi/App/Core/LiveActivityManager.swift || bad "暂停过期丢失"
+# 27.8.45口径升级：暂停不再留5分钟，立即end（6bd另查）
+grep -q "没在播：立即结束全部活动" midi/App/Core/LiveActivityManager.swift || bad "暂停即清丢失"
 grep -q "cleanupOrphans" midi/App/Core/LiveActivityManager.swift || bad "启动清孤儿丢失"
-grep -q "if !isPlaying, activity == nil" midi/App/Core/LiveActivityManager.swift || bad "未播放新建活动门丢失"
+grep -q "if !isPlaying {" midi/App/Core/LiveActivityManager.swift || bad "未播放新建活动门丢失"
 grep -q "didEnterBackgroundNotification" midi/App/Core/CorePlayer.swift || bad "退后台未播放清理丢失"
 [ "$(grep -c 'LiveActivityManager.end()' midi/App/Core/CorePlayer.swift)" -ge 4 ] || bad "停止/播完/退出结束活动不全"
 echo "27.8.41 Live Activity不常驻门通过"
@@ -1584,6 +1585,19 @@ say "6bc. confirmationDialog签名门 (27.8.44 macos-15)"
 grep -q "presenting: confirm" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog presenting签名丢失"
 grep -q "Text(confirm?.title" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog标题须Text"
 echo "27.8.44 confirmationDialog签名门通过"
+
+say "6bd. 胶囊套胶囊+灵动岛门 (27.8.45)"
+# 分段未选中段禁再套玻璃胶囊：外层轨+选中滑块已两层
+! grep -q "else if !solidSelection" midi/App/DesignSystem/GlassComponents.swift || bad "GlassSegmentedBar未选中段套胶囊回归"
+grep -q "未选中段不画底" midi/App/DesignSystem/GlassComponents.swift || bad "GlassSegmented未选中透明丢失"
+grep -q "只选中段画胶囊滑块" midi/App/UI2/SettingsUI.swift || bad "设置分段套胶囊回归"
+# 灵动岛：暂停即清、退出无条件清、橙封面块+剩余时间
+! grep -q "pauseKeepSeconds" midi/App/Core/LiveActivityManager.swift || bad "暂停留岛5分钟回归"
+grep -q "没在播：立即结束全部活动" midi/App/Core/LiveActivityManager.swift || bad "暂停即清丢失"
+grep -q "willTerminateNotification" midi/App/Core/CorePlayer.swift || bad "退出清岛丢失"
+grep -q "coverTile" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动岛封面块丢失"
+grep -q "countsDown: true" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动岛剩余时间丢失"
+echo "27.8.45 胶囊/灵动岛门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
