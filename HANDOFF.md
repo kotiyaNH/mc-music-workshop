@@ -3,6 +3,9 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-29 · v27.8.44 confirmationDialog签名修（macos-15）
+- McFolderUI 加密/解密确认框原用 `item: $confirm` 变体，macos-15 工具链无此签名；改经典 `Text(标题)+isPresented Binding+presenting: confirm`，动作/说明闭包不变。preflight 新增 6bc 门防回归。held-back release.yml未带。未验：GitHub macos-15 CI 编译。
+
 ## 2026-12-29 · v27.8.44 start补functioncommandlimit+iOS sched/tick四目标（本地待批准，未推）
 - start双端补 gamerule functioncommandlimit 1000000（紧随 maxcommandchainlength，生成+自检同步；单源 functionStartText/安卓 startText，导出与注入共用）。
 - iOS sched 原无 objectives add（players add/选择器引用不存在目标整行失效，安卓 sched 本有四目标）、tick 原只 playing/owner 两目标：双补齐 clock/playing/seen/owner 四目标；安卓 tick 同为两目标，配套同步补齐四目标。双端自检同步（iOS startExpected/sched顺序/gateExpected、安卓 start gamerule/tick五体/sched头四行）。

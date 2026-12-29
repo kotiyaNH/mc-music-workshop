@@ -1749,9 +1749,12 @@ struct WCMcFolderSection: View {
     var body: some View {
         bodyStage1
         .confirmationDialog(
-            confirm?.title ?? "",
-            item: $confirm,
-            titleVisibility: .visible
+            Text(confirm?.title ?? ""),
+            isPresented: Binding(
+                get: { confirm != nil },
+                set: { if !$0 { confirm = nil } }),
+            titleVisibility: .visible,
+            presenting: confirm
         ) { confirm in
             Button(confirm.actionTitle) {
                 switch confirm {

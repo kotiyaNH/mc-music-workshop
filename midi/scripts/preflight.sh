@@ -1578,6 +1578,13 @@ say "6bb. 27.8.44门:start补functioncommandlimit/iOS sched+tick四目标齐"
 ! grep -q "两行目标初始化" midi/App/WorkshopCore/WorkshopMcFolder.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "两行目标旧口径残留"
 echo "27.8.44 functioncommandlimit/四目标门通过"
 
+say "6bc. confirmationDialog签名门 (27.8.44 macos-15)"
+# item: 变体在 macos-15 工具链无此签名；统一经典 isPresented+presenting，标题须 Text
+! grep -rqE '^\s*item: \$' midi/App/UI2/McFolderUI.swift || bad "confirmationDialog item:签名回归(macos-15无此重载)"
+grep -q "presenting: confirm" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog presenting签名丢失"
+grep -q "Text(confirm?.title" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog标题须Text"
+echo "27.8.44 confirmationDialog签名门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
 ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
