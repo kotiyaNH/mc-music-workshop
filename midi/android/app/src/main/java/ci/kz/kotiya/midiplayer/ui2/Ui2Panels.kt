@@ -1,5 +1,6 @@
 package ci.kz.kotiya.midiplayer.ui2
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.EnterTransition
@@ -36,6 +37,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,12 +59,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -90,6 +97,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.basic.MochiButtonDefaults
@@ -1026,6 +1034,253 @@ private fun Ui2DawPanel(kind: Ui2DawKind, onGoLibrary: () -> Unit) {
 }
 
 /**
+ * 每轨独立高度持久化（与 iOS 对等）：SharedPreferences
+ * `ui2_shell` 键 `dawTrackHeightsV1`，JSON 对象
+ * `{"通道号": 高度dp}`，没调过的通道不入表、用均分默认高。
+ * 单例状态供音轨/混音/卷帘三个 DawFrame 共用，任一处
+ * 调高其余面板即时同步。存值只做绝对钳制（36..320，
+ * 同 iOS clamp 下限口径）；生效时再按轨道头内容下限
+ * （宽头 134 / 窄头 156）钳制，宽窄切换不丢已调高度。
+ * 拖动中走 DawFrame 本地 live 值，松手才落盘。
+ */
+private object Ui2DawTrackHeightStore {
+    private const val PREFS = "ui2_shell"
+    private const val KEY = "dawTrackHeightsV1"
+    const val MAX_DP = 320f
+
+    var heights by mutableStateOf<Map<Int, Float>>(emptyMap())
+        private set
+
+    private var appContext: Context? = null
+
+    fun ensureInit(context: Context) {
+        if (appContext != null) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return
+        heights = runCatching {
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<Int, Float>()
+            for (key in obj.keys()) {
+                val channel = key.toIntOrNull() ?: continue
+                if (channel < 0) continue
+                val value = obj.optDouble(key, Double.NaN)
+                if (value.isFinite()) {
+                    result[channel] = value.toFloat()
+                        .coerceIn(36f, MAX_DP)
+                }
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    fun persist(channel: Int, heightDp: Float) {
+        if (!heightDp.isFinite()) return
+        heights = heights + (channel to heightDp.coerceIn(36f, MAX_DP))
+        write()
+    }
+
+    fun reset(channel: Int) {
+        if (channel !in heights) return
+        heights = heights - channel
+        write()
+    }
+
+    private fun write() {
+        val ctx = appContext ?: return
+        val obj = JSONObject()
+        for ((channel, heightDp) in heights) {
+            obj.put(channel.toString(), heightDp.toDouble())
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, obj.toString()).apply()
+    }
+}
+
+/**
+ * 轨道底边把手（时间轴侧整宽 20dp 命中带，居中短胶囊
+ * 示意，与 iOS lane 把手同口径）：上下拖 1:1 只调这条
+ * 轨，双击回默认高，带内点按不 seek。拖动与双击同
+ * 一个 pointerInput 状态机判定，不叠 detectTapGestures
+ * （内层先消费 down 会让拖动整条失效，见 WindowFrame
+ * windowDragGesture 先例）。横向主导或第二指介入（捏合）
+ * 时拒绝接管且不消费，事件留给下层滚动/捏合；纵向
+ * 激活阈值 2dp 小于系统 touchSlop，先于滚动层消费
+ * 位移，滚动不会被带起来。位移用 positionChange 累计：
+ * 把手随轨高移动时 Compose 已把 previousPosition 变换
+ * 到当前布局帧，累计值即手指真实行程，不自反馈抵消。
+ */
+@Composable
+private fun Ui2TrackResizeHandle(
+    channel: Int,
+    heightDp: Float,
+    active: Boolean,
+    onResizeStart: () -> Unit,
+    onResizeBy: (totalDeltaDp: Float) -> Unit,
+    onResizeEnd: (cancelled: Boolean) -> Unit,
+    onReset: () -> Unit,
+    onStep: (direction: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val startNow by rememberUpdatedState(onResizeStart)
+    val byNow by rememberUpdatedState(onResizeBy)
+    val endNow by rememberUpdatedState(onResizeEnd)
+    val resetNow by rememberUpdatedState(onReset)
+    val stepNow by rememberUpdatedState(onStep)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(20.dp)
+            .semantics {
+                contentDescription = "通道 ${channel + 1} 轨道高度"
+                stateDescription =
+                    "${heightDp.roundToInt()}dp，上下拖动调整，双击恢复默认"
+                customActions = listOf(
+                    CustomAccessibilityAction("增高轨道") {
+                        stepNow(1); true
+                    },
+                    CustomAccessibilityAction("降低轨道") {
+                        stepNow(-1); true
+                    },
+                )
+            }
+            .pointerInput(channel) {
+                // 拖动中手势被取消（把手被剔除/面板切换）
+                // 也要回调收尾，否则 resizingChannel 残留
+                // 会把滚动永久锁死；取消按未落盘回滚。
+                var dragActivated = false
+                try {
+                awaitPointerEventScope {
+                    var lastTapTime = 0L
+                    var lastTapPos = Offset.Zero
+                    while (true) {
+                        val down = awaitPointerEvent().changes
+                            .firstOrNull { it.changedToDown() }
+                            ?: continue
+                        if (down.isConsumed) continue
+                        val downTime = down.uptimeMillis
+                        val downPos = down.position
+                        var total = Offset.Zero
+                        var activated = false
+                        var rejected = false
+                        var done = false
+                        while (!done) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                if (activated) {
+                                    dragActivated = false
+                                    endNow(true)
+                                }
+                                done = true
+                            } else if (!change.pressed) {
+                                when {
+                                    activated -> {
+                                        change.consume()
+                                        dragActivated = false
+                                        endNow(
+                                            event.type !=
+                                                PointerEventType.Release,
+                                        )
+                                        lastTapTime = 0L
+                                    }
+                                    rejected -> Unit
+                                    event.type ==
+                                        PointerEventType.Release -> {
+                                        // 带内点按一律消费抬起，
+                                        // 不让下层 tap 误 seek；
+                                        // 短点按再判双击回默认
+                                        change.consume()
+                                        val isTap =
+                                            change.uptimeMillis -
+                                                downTime <=
+                                                viewConfiguration
+                                                    .longPressTimeoutMillis
+                                        if (isTap &&
+                                            downTime - lastTapTime in
+                                            1..viewConfiguration
+                                                .doubleTapTimeoutMillis &&
+                                            (downPos - lastTapPos)
+                                                .getDistance() <=
+                                            viewConfiguration.touchSlop * 2
+                                        ) {
+                                            lastTapTime = 0L
+                                            resetNow()
+                                        } else if (isTap) {
+                                            lastTapTime = downTime
+                                            lastTapPos = downPos
+                                        } else {
+                                            lastTapTime = 0L
+                                        }
+                                    }
+                                    else -> change.consume()
+                                }
+                                done = true
+                            } else {
+                                if (!activated &&
+                                    event.changes.count { it.pressed } >= 2
+                                ) {
+                                    // 捏合介入：本指不再调高
+                                    rejected = true
+                                }
+                                if (!rejected) {
+                                    total += change.positionChange()
+                                    if (!activated) {
+                                        val slop =
+                                            viewConfiguration.touchSlop
+                                        when {
+                                            kotlin.math.abs(total.x) > slop &&
+                                                kotlin.math.abs(total.x) >
+                                                kotlin.math.abs(total.y) ->
+                                                rejected = true
+                                            kotlin.math.abs(total.y) >=
+                                                2.dp.toPx() &&
+                                                kotlin.math.abs(total.y) >=
+                                                kotlin.math.abs(total.x) -> {
+                                                activated = true
+                                                dragActivated = true
+                                                startNow()
+                                                change.consume()
+                                                byNow(total.y.toDp().value)
+                                            }
+                                        }
+                                    } else {
+                                        change.consume()
+                                        byNow(total.y.toDp().value)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                } finally {
+                    if (dragActivated) {
+                        dragActivated = false
+                        endNow(true)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .width(if (active) 56.dp else 40.dp)
+                .height(4.dp)
+                .clip(Ui2CapsuleShape)
+                .background(
+                    if (active) {
+                        Win.Accent
+                    } else {
+                        Win.TextDim.copy(alpha = 0.55f)
+                    },
+                ),
+        )
+    }
+}
+
+/**
  * DAW 框架：顶部标尺（小节号/时间/拍刻度/播放头三角）+ 左固定轨道头 +
  * 右时间轴。时间轴用视口大小 Canvas 按滚动偏移只画可见窗（音符二分定位），
  * 上层透明滚动层提供原生横/纵滚动与惯性，点按跳转、双指捏合缩放。
@@ -1077,6 +1332,18 @@ private fun DawFrame(
     val barTextPx = with(density) { 11.sp.toPx() }
     val timeTextPx = with(density) { 9.sp.toPx() }
     val frameShape = MochiRoundedRectangle(16.dp)
+    // 逐轨调高：已存高度（单例 store，三面板同步）+
+    // 拖动中 live 值（松手才落盘）+ 正在调的通道
+    // （非空即锁滚动，见滚动层 enabled 与各手势守卫）。
+    val context = LocalContext.current
+    remember(context) { Ui2DawTrackHeightStore.ensureInit(context) }
+    val storedHeights = Ui2DawTrackHeightStore.heights
+    var liveHeights by remember {
+        mutableStateOf<Map<Int, Float>>(emptyMap())
+    }
+    var resizingChannel by remember { mutableStateOf<Int?>(null) }
+    var resizeBaseDp by remember { mutableFloatStateOf(0f) }
+    val resizingNow by rememberUpdatedState(resizingChannel)
 
     // DAW 框架外框：MochiSurface 换芯（原自绘 clip+
     // background+border）；内层 BoxWithConstraints 尺寸
@@ -1121,13 +1388,57 @@ private fun DawFrame(
             if (kind == Ui2DawKind.TRACKS) 132.dp else 148.dp,
         )
         val lanesH = (maxHeight - rulerH).coerceAtLeast(minRowH)
-        val rowH = if (parsed.channels.isNotEmpty()) {
+        // 默认行高（没调过的轨）：可用高均分，钳在内容
+        // 下限与舒展上限之间，口径与逐轨调高前一致。
+        val defaultRowH = if (parsed.channels.isNotEmpty()) {
             (lanesH / parsed.channels.size).coerceIn(minRowH, maxRowH)
         } else {
             baseRowH
         }
+        // 逐轨高度：live（拖动中）> 已存 > 默认。钳制
+        // 口径选「不低于内容下限」一档：下限 = 轨道头
+        // 内容高（宽头 134 / 窄头 156，滑杆区不折叠、
+        // 不裁切），上限 320dp 防一条轨吃掉整屏。
+        fun clampTrackDp(valueDp: Float): Float =
+            valueDp.coerceIn(
+                contentRowH.value,
+                Ui2DawTrackHeightStore.MAX_DP,
+            )
+        val rowHeights = parsed.channels.map { ch ->
+            clampTrackDp(
+                liveHeights[ch.channel]
+                    ?: storedHeights[ch.channel]
+                    ?: defaultRowH.value,
+            ).dp
+        }
+        // 累计偏移：rowTops[i] 为第 i 行顶，末位哨兵
+        // rowTops[n] = 内容总高。轨道头 Column 逐行
+        // 高度堆叠即同一累计，Canvas 行定位、滚动
+        // contentH、把手位置、点按行判定全走此表，
+        // 不再有 index * 统一行高。
+        val rowTops = ArrayList<androidx.compose.ui.unit.Dp>(
+            rowHeights.size + 1,
+        ).apply {
+            var acc = 0.dp
+            add(acc)
+            for (h in rowHeights) {
+                acc += h
+                add(acc)
+            }
+        }
+        val rowHeightsPx = rowHeights.map { it.value * densityPx }
+        val rowTopsPx = rowTops.map { it.value * densityPx }
+        // 点按/捏合/轨道头拖动的手势闭包在 pointerInput
+        // 里跨重组存活，行表与滚动偏移走 updatedState
+        // 读最新值，不拿旧行高判行。
+        val rowTopsPxNow by rememberUpdatedState(rowTopsPx)
+        val scrollYNow by rememberUpdatedState(scrollY)
         val contentW = (duration * effectivePx).dp + 64.dp
-        val contentH = rowH * parsed.channels.size.coerceAtLeast(1)
+        val contentH = if (parsed.channels.isEmpty()) {
+            defaultRowH
+        } else {
+            rowTops.last()
+        }
         // 像素列聚合缓存：窗内音数超 4000 才聚合，按滚动/缩放/窗宽
         // 缓存——播放头逐帧移动不重算，翻页/滚动/缩放才重算。
         val timelineWpx = ((maxWidth - headerW).value * densityPx)
@@ -1310,8 +1621,12 @@ private fun DawFrame(
                         .pointerInput(parsed) {
                             detectVerticalDragGestures(
                                 onVerticalDrag = { change, dragAmount ->
-                                    scope.launch {
-                                        vScroll.scrollBy(-dragAmount)
+                                    // 调高时锁滚动：轨道头
+                                    // 纵拖不带滚时间轴
+                                    if (resizingNow == null) {
+                                        scope.launch {
+                                            vScroll.scrollBy(-dragAmount)
+                                        }
                                     }
                                     change.consume()
                                 },
@@ -1326,7 +1641,9 @@ private fun DawFrame(
                             Ui2TrackHeader(
                                 ch = ch,
                                 rowIndex = index,
-                                rowHeight = rowH,
+                                // 逐轨高度堆叠 = rowTops
+                                // 累计，底边与 Canvas 行底齐
+                                rowHeight = rowHeights[index],
                                 wide = wideHeader,
                                 muted = ch.channel in mutedSet,
                                 solo = ch.channel in soloSet,
@@ -1350,17 +1667,20 @@ private fun DawFrame(
                 }
                 Box(
                     Modifier.weight(1f).fillMaxHeight()
+                        // 把手带跨行底边 ±10dp，裁在轨道区
+                        // 内不盖标尺行
+                        .clipToBounds()
                         .onSizeChanged { onViewportWidth(it.width) },
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
                         val position = positionState.value
-                        val rowHpx = rowH.toPx()
                         val t0 = (scrollX / pxPerSecPx).toDouble()
                         val t1 = ((scrollX + size.width) / pxPerSecPx)
                             .toDouble()
                         // 行底色 + 密度波形 + 卷帘八度线
                         parsed.channels.forEachIndexed { index, ch ->
-                            val rowY = index * rowHpx - scrollY
+                            val rowHpx = rowHeightsPx[index]
+                            val rowY = rowTopsPx[index] - scrollY
                             if (rowY + rowHpx < 0f || rowY > size.height) {
                                 return@forEachIndexed
                             }
@@ -1488,7 +1808,8 @@ private fun DawFrame(
                         if (aggSegments != null) {
                             for (seg in aggSegments) {
                                 val row = channelRow[seg.channel] ?: continue
-                                val rowY = row * rowHpx - scrollY
+                                val rowHpx = rowHeightsPx[row]
+                                val rowY = rowTopsPx[row] - scrollY
                                 if (rowY + rowHpx < 0f ||
                                     rowY > size.height
                                 ) {
@@ -1542,7 +1863,8 @@ private fun DawFrame(
                                 val n = parsed.notes[ni]
                                 if (n.end < t0 || n.start > t1) continue
                                 val row = channelRow[n.channel] ?: continue
-                                val rowY = row * rowHpx - scrollY
+                                val rowHpx = rowHeightsPx[row]
+                                val rowY = rowTopsPx[row] - scrollY
                                 if (rowY + rowHpx < 0f ||
                                     rowY > size.height
                                 ) {
@@ -1656,15 +1978,25 @@ private fun DawFrame(
                     // 透明滚动层：原生横/纵滚动+惯性，点按跳转，双指捏合缩放
                     Box(
                         Modifier.fillMaxSize()
-                            .scrollEdgeFadeVertical(vScroll)
-                            .scrollEdgeFadeHorizontal(hScroll)
+                            // 调高时锁滚动：横/纵滚动层
+                            // 一并禁用，把手拖动不带滚
+                            .scrollEdgeFadeVertical(
+                                vScroll,
+                                enabled = resizingChannel == null,
+                            )
+                            .scrollEdgeFadeHorizontal(
+                                hScroll,
+                                enabled = resizingChannel == null,
+                            )
                             .pointerInput(parsed) {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes
                                             .filter { it.pressed }
-                                        if (pressed.size >= 2) {
+                                        if (pressed.size >= 2 &&
+                                            resizingNow == null
+                                        ) {
                                             var prevDist = (pressed[0].position -
                                                 pressed[1].position)
                                                 .getDistance()
@@ -1707,10 +2039,110 @@ private fun DawFrame(
                                 }
                             }
                             .pointerInput(parsed) {
-                                detectTapGestures { onSeekAt(it.x) }
+                                detectTapGestures { offset ->
+                                    // 把手带点按不误 seek：
+                                    // 按 rowTops 累计判所在
+                                    // 行，落点距该行底边
+                                    // ≤10dp 即调高区（把手
+                                    // 本身也消费抬起，双保险）
+                                    val tops = rowTopsPxNow
+                                    val contentY =
+                                        offset.y + scrollYNow
+                                    var row = 0
+                                    while (row < tops.size - 2 &&
+                                        contentY >= tops[row + 1]
+                                    ) {
+                                        row++
+                                    }
+                                    val rowBottom =
+                                        tops.getOrNull(row + 1)
+                                    val inHandleBand =
+                                        rowBottom != null &&
+                                            kotlin.math.abs(
+                                                contentY - rowBottom,
+                                            ) <= 10.dp.toPx()
+                                    if (!inHandleBand) {
+                                        onSeekAt(offset.x)
+                                    }
+                                }
                             },
                     ) {
                         Box(Modifier.width(contentW).height(contentH))
+                    }
+                    // 每轨底边把手：压在滚动层上，位置走
+                    // rowTops 累计底边 - 纵滚偏移，只组合
+                    // 与视口相交的把手，免得滚出区的把手
+                    // 盖住标尺/邻行抢命中。拖动只改本轨
+                    // live 高，松手按通道落盘，双击回默认。
+                    parsed.channels.forEachIndexed { index, ch ->
+                        val bottomPx = rowTopsPx[index + 1] - scrollY
+                        val halfBandPx = 10.dp.value * densityPx
+                        // 正在拖的把手不剔除：拖出视口也要
+                        // 继续跟手到钳制界，不能半路断手势
+                        if (resizingChannel != ch.channel &&
+                            (bottomPx < -halfBandPx ||
+                                bottomPx > lanesH.value * densityPx +
+                                halfBandPx)
+                        ) {
+                            return@forEachIndexed
+                        }
+                        // key 按通道保身份：滚动剔除让槽位
+                        // 移位时不重启别条轨的手势判定
+                        key(ch.channel) {
+                        Ui2TrackResizeHandle(
+                            channel = ch.channel,
+                            heightDp = rowHeights[index].value,
+                            active = resizingChannel == ch.channel,
+                            onResizeStart = {
+                                resizingChannel = ch.channel
+                                resizeBaseDp = rowHeights[index].value
+                                liveHeights = liveHeights +
+                                    (ch.channel to
+                                        rowHeights[index].value)
+                            },
+                            onResizeBy = { totalDeltaDp ->
+                                if (resizingChannel == ch.channel) {
+                                    liveHeights = liveHeights +
+                                        (ch.channel to clampTrackDp(
+                                            resizeBaseDp + totalDeltaDp,
+                                        ))
+                                }
+                            },
+                            onResizeEnd = { cancelled ->
+                                val live = liveHeights[ch.channel]
+                                if (!cancelled && live != null) {
+                                    Ui2DawTrackHeightStore.persist(
+                                        ch.channel,
+                                        clampTrackDp(live),
+                                    )
+                                }
+                                liveHeights = liveHeights - ch.channel
+                                if (resizingChannel == ch.channel) {
+                                    resizingChannel = null
+                                }
+                            },
+                            onReset = {
+                                liveHeights = liveHeights - ch.channel
+                                Ui2DawTrackHeightStore.reset(ch.channel)
+                            },
+                            onStep = { direction ->
+                                Ui2DawTrackHeightStore.persist(
+                                    ch.channel,
+                                    clampTrackDp(
+                                        rowHeights[index].value +
+                                            direction * 12f,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.offset {
+                                IntOffset(
+                                    0,
+                                    (bottomPx - halfBandPx)
+                                        .roundToInt(),
+                                )
+                            },
+                        )
+                        }
                     }
                 }
             }

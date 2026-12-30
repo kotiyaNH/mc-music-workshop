@@ -5,6 +5,8 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 /**
@@ -1921,6 +1923,30 @@ object McPlaysoundScan {
         return null
     }
 
+    /**
+     * 自定义指令重名校验（同 iOS duplicate 判定）：
+     * 与存档已有函数主名精确命中、或已有同族
+     * （_tick/_stop/_sched/_bN/6 位哈希族）即重名；
+     * 空名不查（生成时用默认函数名）。非自定义
+     * 注入不走此校验，同族旧工坊包照常替换移除。
+     */
+    fun duplicateCommandError(
+        name: String,
+        existing: Collection<String>,
+    ): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed in existing || existing.any {
+                isFunctionFamilyStem(it, trimmed)
+            }
+        ) {
+            return "指令名重名：存档里已有函数 " +
+                "/function $trimmed，" +
+                "改个不同的名字再生成/注入。"
+        }
+        return null
+    }
+
     fun shortHash(text: String): String {
         var hash = 0x811c9dc5.toInt()
         for (byte in text.toByteArray(Charsets.UTF_8)) {
@@ -3567,9 +3593,15 @@ object McPlaysoundScan {
     )
 
     /**
-     * 注册文件合并：损坏拒绝不静默清空；同 UUID 或旧包
-     * UUID（内容变了 UUID 随之变）的旧条目先移除，再
-     * 写新条目，版本与 manifest 三处同值。
+     * 注册文件合并（org.json 真解析）：损坏拒绝不
+     * 静默清空；只删 pack_id 等于旧包 UUID 或新
+     * UUID 的条目（UUID 大小写不敏感比对），其余
+     * 条目连未知字段原样保留（非对象条目也不
+     * 静默丢），末尾追加恰好一条新注册，版本与
+     * manifest 三处同值。返回合并文本与期望条目
+     * 数，供回读校验核条目数。旧字符串抠除法会
+     * 误删未知字段里恰含 UUID 文本的条目、嵌套
+     * 对象花括号截断，故废弃。
      */
     private fun mergeRegistration(
         existing: String?,
@@ -3577,62 +3609,47 @@ object McPlaysoundScan {
         version: List<Int>,
         label: String,
         removeUuids: Set<String> = emptySet(),
-    ): String {
-        val versionText = version.joinToString(",")
-        val regEntry = "{\"pack_id\":\"$uuid\"," +
-            "\"version\":[$versionText]}"
-        if (existing == null) return "[$regEntry]\n"
-        val trimmed = existing.trim()
-        require(
-            trimmed.startsWith("[") && trimmed.endsWith("]"),
-        ) {
-            "存档 $label 注册文件损坏，已拒绝注入" +
-                "（未清空原注册）"
-        }
-        var inner = trimmed.drop(1).dropLast(1).trim()
-        for (old in removeUuids + uuid) {
-            while (true) {
-                val at = inner.indexOf(old)
-                if (at < 0) break
-                val objStart = inner.lastIndexOf('{', at)
-                val objEnd = inner.indexOf('}', at)
-                require(objStart >= 0 && objEnd > at) {
-                    "存档 $label 注册文件损坏，已拒绝注入"
+    ): Pair<String, Int> {
+        val remove = (removeUuids + uuid)
+            .map { it.lowercase(Locale.ROOT) }.toSet()
+        val kept = JSONArray()
+        if (existing != null) {
+            val trimmed = existing.trim()
+            // org.json 解析不查尾随垃圾，先卡首尾
+            // 方括号（空文件同样按损坏拒绝，不清空）
+            val parsed = if (
+                trimmed.startsWith("[") &&
+                trimmed.endsWith("]")
+            ) {
+                try {
+                    JSONArray(trimmed)
+                } catch (_: Exception) {
+                    null
                 }
-                var from = objStart
-                var to = objEnd + 1
-                // 连同相邻逗号一起删，不留 ,, 或首尾逗号
-                var probe = to
-                while (probe < inner.length &&
-                    inner[probe].isWhitespace()
+            } else {
+                null
+            }
+            require(parsed != null) {
+                "存档 $label 注册文件损坏，已拒绝注入" +
+                    "（未清空原注册）"
+            }
+            for (i in 0 until parsed.length()) {
+                val entry = parsed.optJSONObject(i)
+                val packId = entry?.opt("pack_id") as? String
+                if (packId != null &&
+                    packId.lowercase(Locale.ROOT) in remove
                 ) {
-                    probe++
+                    continue
                 }
-                if (probe < inner.length &&
-                    inner[probe] == ','
-                ) {
-                    to = probe + 1
-                } else {
-                    probe = from - 1
-                    while (probe >= 0 &&
-                        inner[probe].isWhitespace()
-                    ) {
-                        probe--
-                    }
-                    if (probe >= 0 && inner[probe] == ',') {
-                        from = probe
-                    }
-                }
-                inner = (inner.substring(0, from) +
-                    inner.substring(to)).trim()
-                    .trim(',').trim()
+                kept.put(parsed.get(i))
             }
         }
-        return if (inner.isEmpty()) {
-            "[$regEntry]\n"
-        } else {
-            "[$inner,$regEntry]\n"
-        }
+        kept.put(
+            JSONObject()
+                .put("pack_id", uuid)
+                .put("version", JSONArray(version)),
+        )
+        return kept.toString() + "\n" to kept.length()
     }
 
     /** level.dat 命令开关打开（副本）：解析失败拒绝不明示假成功。 */
@@ -3681,6 +3698,15 @@ object McPlaysoundScan {
         customCommandName: String? = null,
         bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
     ): InjectFunctionResult {
+        // 同文件校验最先：save 与 out canonical
+        // 路径相同直接拒绝，绝不先截断再读（旧
+        // 流程读完扫描后 out.outputStream() 会把
+        // 原存档截成坏件）。符号链接/相对路径差异
+        // 由 canonical 一并归一。
+        require(save.canonicalPath != out.canonicalPath) {
+            "注入输出不能覆盖原存档：输出与原存档" +
+                "是同一文件，已拒绝注入（原存档未改动）"
+        }
         // 世界根判定对齐 iOS locateDbPrefix：以
         // db/CURRENT 定根（优先根目录 db/CURRENT，
         // 否则首个 /db/CURRENT），不以最短 level.dat
@@ -3813,6 +3839,23 @@ object McPlaysoundScan {
             dbCurrentEncryptedByName.getValue(
                 dbPrefix + "CURRENT",
             )
+        // 自定义指令与存档已有函数重名：核心层
+        // 拒绝（同 iOS duplicate 判定，只认世界
+        // 根下行为包的函数 stem），不再静默移除
+        // 同名旧包冒充更新；非自定义不查，同族
+        // 旧工坊包在下方照常替换移除。
+        if (customCommandName != null) {
+            val existingStems = packStems.entries
+                .filter {
+                    it.key.startsWith(
+                        worldRoot + "behavior_packs/",
+                    )
+                }
+                .flatMap { it.value }
+            duplicateCommandError(
+                customCommandName, existingStems,
+            )?.let { throw IllegalStateException(it) }
+        }
         val levelDatName = worldRoot + "level.dat"
         val levelDatRaw = levelDatByName[levelDatName]
             ?: throw IllegalStateException(
@@ -3955,14 +3998,17 @@ object McPlaysoundScan {
             stableUUID("header:$sanitized"),
             stableUUID("header:v2:$base"),
         )
-        val regText = mergeRegistration(
+        val (regText, regCount) = mergeRegistration(
             registration, uuid, receipt.packVersion,
             "world_behavior_packs.json", removeUuids,
         )
-        val neteaseRegText = mergeRegistration(
-            neteaseRegistration, uuid, receipt.packVersion,
-            "netease_world_behavior_packs.json", removeUuids,
-        )
+        val (neteaseRegText, neteaseRegCount) =
+            mergeRegistration(
+                neteaseRegistration, uuid,
+                receipt.packVersion,
+                "netease_world_behavior_packs.json",
+                removeUuids,
+            )
         try {
             java.util.zip.ZipOutputStream(
                 out.outputStream(),
@@ -4042,22 +4088,61 @@ object McPlaysoundScan {
                     e = zip.nextEntry
                 }
             }
-            val versionCompact =
-                receipt.packVersion.joinToString(",")
-            for (regName in listOf(
-                "world_behavior_packs.json",
-                "netease_world_behavior_packs.json",
+            // 双注册回校验真解析：条目数与合并期望
+            // 一致（旧 UUID 条目已删净、只追加一条），
+            // 新 UUID 恰好一条且版本与 manifest 同值。
+            // 不再子串匹配（未知字段含 UUID 文本会
+            // 假通过、键序/空格差异会假失败）。
+            for ((regName, expectedCount) in listOf(
+                "world_behavior_packs.json" to regCount,
+                "netease_world_behavior_packs.json" to
+                    neteaseRegCount,
             )) {
                 val text = check[worldRoot + regName]
                     ?.toString(Charsets.UTF_8)
+                val parsed = text?.let {
+                    try {
+                        JSONArray(it)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val mine = mutableListOf<JSONObject>()
+                if (parsed != null) {
+                    for (i in 0 until parsed.length()) {
+                        val entry = parsed.optJSONObject(i)
+                            ?: continue
+                        val packId =
+                            entry.opt("pack_id") as? String
+                        if (packId != null &&
+                            packId.equals(
+                                uuid, ignoreCase = true,
+                            )
+                        ) {
+                            mine.add(entry)
+                        }
+                    }
+                }
+                val versionArray =
+                    mine.singleOrNull()?.optJSONArray("version")
+                val versionOk = versionArray != null &&
+                    versionArray.length() ==
+                    receipt.packVersion.size &&
+                    receipt.packVersion.indices.all { i ->
+                        val value = versionArray.opt(i)
+                        value is Number &&
+                            value.toInt() ==
+                            receipt.packVersion[i]
+                    }
                 require(
-                    text != null && text.contains(uuid) &&
-                        text.contains(
-                            "\"version\":[$versionCompact]",
-                        ),
+                    parsed != null &&
+                        parsed.length() == expectedCount &&
+                        mine.size == 1 &&
+                        mine[0].opt("pack_id") == uuid &&
+                        versionOk,
                 ) {
-                    "注入自检失败：$regName 注册" +
-                        " UUID/版本与 manifest 不一致"
+                    "注入自检失败：$regName 注册条目数/" +
+                        "UUID/版本与 manifest 不一致"
                 }
             }
             val patchedRaw = check[worldRoot + "level.dat"]

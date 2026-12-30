@@ -1208,11 +1208,11 @@ final class MidiEditorState: ObservableObject {
 /// 安全区口径（DesignTokens）：左右 dawMargin
 /// 16（DAW 二级面口径，非全 App margin 24）、
 /// 顶距安全区 topBarInset 8 横竖同档不缩放、
-/// 底 padding 8（安全区
-/// 内坐标，不再 physicalBottomPadding 负 padding
-/// 压回物理底——编辑页是 fullScreenCover 且
-/// 检查器把手行在最底，压回物理底会把把手行
-/// 推进 home 指示条区）。横屏
+/// 底距走 physicalBottomPadding 物理口径
+/// （距物理底 16、横屏 12，与 Dock/播放页
+/// 同源）+ 根 persistentSystemOverlays
+/// (.hidden) 隐藏 home 小横条，不再按有
+/// 横条在安全区内多留空白。横屏
 /// （verticalSizeClass .compact）工具栏/检查器
 /// 紧凑、检查器默认收起。
 /// `onExport` 收到新 MIDI 数据与已消毒的建议文件名，
@@ -1512,9 +1512,15 @@ struct MidiEditorView: View {
         }
         .padding(.horizontal, DesignTokens.dawMargin)
         .padding(.top, DesignTokens.topBarInset)
-        .padding(.bottom, 8)
+        // 底距物理口径同源（距物理底 16 /
+        // 横屏 12），小横条由下方
+        // persistentSystemOverlays 隐藏。
+        .padding(.bottom, DesignTokens
+            .physicalBottomPadding(
+                landscape: isCompactHeight))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesignTokens.canvas.ignoresSafeArea())
+        .persistentSystemOverlays(.hidden)
         // dirty 时禁下拉关闭（E6）：必须点关闭走
         // 确认（导出/放弃/取消），不静默溜走；
         // 草稿另有自动保存兜底。
@@ -1595,8 +1601,6 @@ struct MidiEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(-1)
             if state.isDirty {
-                Circle().fill(pal.green)
-                    .frame(width: 6, height: 6)
                 Text("未保存")
                     .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(pal.secondary)
@@ -2183,11 +2187,6 @@ struct MidiEditorView: View {
                             channel: note.channel)
         } label: {
             HStack(spacing: 8) {
-                if isSelected {
-                    Circle().fill(pal.green).frame(width: 6, height: 6)
-                } else {
-                    Spacer().frame(width: 6)
-                }
                 Text(MidiPitchNames.name(note.pitch))
                     .scaledFont(size: 13, weight: isSelected ? .bold : .medium, relativeTo: .subheadline)
                     .foregroundStyle(pal.text)

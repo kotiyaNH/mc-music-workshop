@@ -4,7 +4,7 @@
 # 入仓版（2026-12-25 v27.5.0 修复批 W6）：以仓外 ~/workspace/mc-takeover-20261223/preflight.sh 为底移植，
 # 增补版本断言、删授权残留 grep、UI2EditorView/RollWindowView 残留 grep。
 # 局限明写：Linux 无 Apple SDK，swiftc -parse 只抓语法，抓不到 SwiftUI API 签名/类型错误，
-# SwiftUI API 签名靠 GitHub macos-15 首跑兜底；preflight 全过不等于 iOS 能编译过。
+# SwiftUI API 签名靠 GitHub macos-latest 首跑兜底；preflight 全过不等于 iOS 能编译过。
 # 期望版本可用环境变量覆盖（发版时同步改默认值）：EXPECTED_MARKETING_VERSION / EXPECTED_BUILD_NUMBER
 set -u
 MODE="${1:-quick}"
@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.48}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-146}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-112}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.49}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-147}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-113}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -876,7 +876,6 @@ ok = (ios_pages.find("为解决问题的人打造的移动端应用") < ios_page
 sys.exit(0 if ok else 1)
 PYEOF
 head -1 README.md | grep -q "为解决问题的人打造的移动端应用" || bad "README口号未置首"
-head -1 docs/release-27.8.35.md | grep -q "为解决问题的人打造的移动端应用" || bad "Release口号未置首"
 # 图标多线条无光点：奶油纸/暖黑底 + 粗线前景
 grep -q "#FAF9F5" midi/android/app/src/main/res/values/colors.xml || bad "安卓图标底非奶油纸"
 grep -q "#1A1613" midi/android/app/src/main/res/values-night/colors.xml || bad "安卓图标深底非暖黑"
@@ -1300,10 +1299,10 @@ grep -q "极细" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS极细�
 grep -q "极细" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓极细标记丢失"
 grep -q "每刻" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS每档每刻翻行标注丢失"
 grep -q "每刻" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓每档每刻翻行标注丢失"
-grep -q "bucketLineCapManual" midi/App/WorkshopCore/WorkshopSession.swift || bad "iOS默认自动手动标记丢失"
+grep -qF '@Published var bucketLineCapManual: Bool =' midi/App/WorkshopCore/WorkshopSession.swift || bad "iOS默认自动手动标记丢失"
 grep -q "SplitModePicker" midi/App/UI2/WorkshopUI.swift || bad "iOS工坊拆分跟随丢失"
 grep -q "SplitModePicker" midi/App/UI2/UI2Explore.swift || bad "iOS曲库拆分跟随丢失"
-grep -q "bucketLineCapManual" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓默认自动手动标记丢失"
+grep -qF 'prefs.getBoolean("bucketLineCapManual", false)' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2SplitMode.kt || bad "安卓默认自动手动标记丢失（旧bool迁移读）"
 grep -q "Ui2SplitMode" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt || bad "安卓曲库拆分丢失"
 ! grep -rn "100\.\.\.8000\|100f\.\.8000f\|coerceIn(100, 8000)" midi/App midi/android/app/src/main/java --include='*.swift' --include='*.kt' | grep -q . || bad "拆分旧范围100-8000残留极限档被钳"
 echo "拆分极限档+默认自动门通过"
@@ -1512,9 +1511,9 @@ echo "27.8.41 套装派生/壁纸/签名门通过"
 
 say "6aw. Live Activity不常驻门 (27.8.41)"
 # 27.8.45口径升级：暂停不再留5分钟，立即end（6bd另查）
-grep -q "没在播：立即结束全部活动" midi/App/Core/LiveActivityManager.swift || bad "暂停即清丢失"
+grep -q "guard wantsPlayback else" midi/App/Core/LiveActivityManager.swift && grep -q "endingIDs" midi/App/Core/LiveActivityManager.swift || bad "暂停即清/竞态闸门丢失"
 grep -q "cleanupOrphans" midi/App/Core/LiveActivityManager.swift || bad "启动清孤儿丢失"
-grep -q "if !isPlaying {" midi/App/Core/LiveActivityManager.swift || bad "未播放新建活动门丢失"
+grep -q "wantsPlayback: Bool" midi/App/Core/LiveActivityManager.swift && grep -q "generation" midi/App/Core/LiveActivityManager.swift || bad "未播放新建活动门丢失"
 grep -q "didEnterBackgroundNotification" midi/App/Core/CorePlayer.swift || bad "退后台未播放清理丢失"
 [ "$(grep -c 'LiveActivityManager.end()' midi/App/Core/CorePlayer.swift)" -ge 4 ] || bad "停止/播完/退出结束活动不全"
 echo "27.8.41 Live Activity不常驻门通过"
@@ -1579,9 +1578,9 @@ say "6bb. 27.8.44门:start补functioncommandlimit/iOS sched+tick四目标齐"
 ! grep -q "两行目标初始化" midi/App/WorkshopCore/WorkshopMcFolder.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "两行目标旧口径残留"
 echo "27.8.44 functioncommandlimit/四目标门通过"
 
-say "6bc. confirmationDialog签名门 (27.8.44 macos-15)"
-# item: 变体在 macos-15 工具链无此签名；统一经典 isPresented+presenting，标题须 Text
-! grep -rqE '^\s*item: \$' midi/App/UI2/McFolderUI.swift || bad "confirmationDialog item:签名回归(macos-15无此重载)"
+say "6bc. confirmationDialog签名门 (27.8.44)"
+# item: 变体在当时工具链无此签名；统一经典 isPresented+presenting，标题须 Text
+! grep -rqE '^\s*item: \$' midi/App/UI2/McFolderUI.swift || bad "confirmationDialog item:签名回归(旧工具链无此重载)"
 grep -q "presenting: confirm" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog presenting签名丢失"
 grep -q "Text(confirm?.title" midi/App/UI2/McFolderUI.swift || bad "confirmationDialog标题须Text"
 echo "27.8.44 confirmationDialog签名门通过"
@@ -1593,7 +1592,7 @@ grep -q "未选中段不画底" midi/App/DesignSystem/GlassComponents.swift || b
 grep -q "只选中段画胶囊滑块" midi/App/UI2/SettingsUI.swift || bad "设置分段套胶囊回归"
 # 灵动岛：暂停即清、退出无条件清、橙封面块+剩余时间
 ! grep -q "pauseKeepSeconds" midi/App/Core/LiveActivityManager.swift || bad "暂停留岛5分钟回归"
-grep -q "没在播：立即结束全部活动" midi/App/Core/LiveActivityManager.swift || bad "暂停即清丢失"
+grep -q "guard wantsPlayback else" midi/App/Core/LiveActivityManager.swift && grep -q "endingIDs" midi/App/Core/LiveActivityManager.swift || bad "暂停即清/竞态闸门丢失"
 grep -q "willTerminateNotification" midi/App/Core/CorePlayer.swift || bad "退出清岛丢失"
 grep -q "coverTile" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动岛封面块丢失"
 grep -q "countsDown: true" midi/LiveActivity/PlaybackLiveActivity.swift || bad "灵动岛剩余时间丢失"
@@ -1617,13 +1616,14 @@ grep -q "Ui2WorkshopExportStore" midi/android/app/src/main/java/ci/kz/kotiya/mid
 # 预览进度节流双端
 grep -q "publishGamePreviewProgress" midi/App/Core/CorePlayer.swift || bad "iOS预览节流丢失"
 # 正式发布只走GitHub流水线
-grep -q "macos-15" .github/workflows/midi-ios.yml || bad "iOS须GitHub macos-15"
+grep -qE '^[[:space:]]*runs-on:[[:space:]]*macos-latest[[:space:]]*$' .github/workflows/midi-ios.yml || bad "iOS须GitHub runs-on macos-latest"
+grep -qE '^[[:space:]]*runs-on:[[:space:]]*ubuntu-latest[[:space:]]*$' .github/workflows/midi-android.yml || bad "安卓须GitHub runs-on ubuntu-latest"
 ! grep -q "groundbox" .github/workflows/midi-ios.yml .github/workflows/midi-android.yml .github/workflows/github-release.yml || bad "构建流水线混入Groundbox"
 echo "27.8.46 排查全修门通过"
 
 say "6bf. 拆套娃容器+绿框拖动+真全屏门 (27.8.47)"
 # 拖动只许绿框内；点全屏=真全屏整屏隐藏下方按钮
-grep -q "拖动绿框" midi/App/UI2/UI2Studio.swift || bad "拖动绿框口径丢失"
+grep -qF 'min(max($0, minH), middleHeight)' midi/App/UI2/UI2Studio.swift || bad "面板拖动高度未钳绿框(中间区)内"
 grep -q "private var trueFull" midi/App/UI2/UI2Studio.swift || bad "真全屏判定丢失"
 grep -q "if showHeader, !trueFull" midi/App/UI2/UI2Studio.swift || bad "真全屏未撤顶栏"
 grep -q "if !trueFull {" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐藏下方按钮"
@@ -1633,40 +1633,60 @@ grep -q "if !trueFull {" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐藏
 grep -q "ignoresSafeArea(edges: trueFull ? .bottom : \[\])" midi/App/UI2/UI2Studio.swift || bad "真全屏未只让底部（状态栏留空回归）"
 grep -q "\.statusBarHidden" midi/App/UI2/UI2Studio.swift && bad "真全屏隐状态栏回归（须给状态栏留空）"
 grep -q "persistentSystemOverlays" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐Home指示条"
-grep -q "顶部给状态栏留空" midi/App/UI2/UI2Studio.swift || bad "真全屏状态栏留空口径丢失"
+grep -qF '? DesignTokens.topBarInset : 0)' midi/App/UI2/UI2Studio.swift || bad "真全屏面板头顶距未在安全区内留空"
 grep -q "interactive: false" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块 interactive 玻璃回归（选中段点不动）"
-grep -q "只占底条 overlay" midi/App/UI2/UI2Shell.swift || bad "平板任务栏全高层回归（窗口顶栏点不动）"
-grep -q "视觉 36/横 30 扩命中回 44" midi/App/MidiEditorView.swift || bad "编辑器顶栏 chip 命中<44回归"
-grep -q "选轨命中补齐" midi/App/Editors.swift || bad "选轨 Menu 命中<44回归"
+grep -A2 -F '.overlay(alignment: .bottom) {' midi/App/UI2/UI2Shell.swift | grep -qF 'HStack(alignment: .bottom, spacing: 12)' || bad "平板任务栏非只占底条overlay（全高层回归，窗口顶栏点不动）"
+grep -qF 'vertical: compact ? 7 : 4)' midi/App/MidiEditorView.swift || bad "编辑器顶栏 chip 未扩命中回44"
+grep -A2 -F '.frame(minHeight: 36)' midi/App/Editors.swift | grep -qF '.expandedTouchTarget(vertical: 4)' || bad "选轨 Menu 未扩命中回44"
 # 拆套娃：分段撤外轨（Dock保留）、工具组/A-B/倍速/移调撤外胶囊、DAW撤内卡
 grep -q "showsTrack: false" midi/App/UI2/UI2Explore.swift || bad "曲库分段外轨回归"
-grep -q "底部一个长胶囊" midi/App/UI2/UI2Studio.swift || bad "底部长胶囊丢失（三加二分组回归）"
+grep -qF 'options: toolbarOptions,' midi/App/UI2/UI2Studio.swift || bad "底部长胶囊五入口单条丢失（三加二分组回归）"
 grep -q "toolbarOptions" midi/App/UI2/UI2Studio.swift || bad "长胶囊五入口丢失"
 grep -q "onReselect: { panel = .none }" midi/App/UI2/UI2Studio.swift || bad "长胶囊再点收起丢失"
-grep -q "撤内层圆角卡" midi/App/Editors.swift || bad "DAW内卡回归"
-grep -q "未选纯文字无底" midi/App/UI2/SharedControls.swift || bad "M/S未选底回归"
+grep -qF '? 0 : DesignTokens.dawMargin)' midi/App/Editors.swift || bad "DAW内嵌未贴边平铺（内卡/边距回归）"
+grep -qF 'if active {' midi/App/UI2/SharedControls.swift || bad "M/S未选仍画底回归"
 grep -q "studioPanelHeightRatioV1" midi/App/UI2/UI2Studio.swift || bad "自由拖动高度持久化丢失"
-grep -q "顶边把手" midi/App/UI2/UI2Studio.swift || bad "顶边把手丢失（底边不跟手）"
-grep -q "iPhone Air 420" midi/App/UI2/UI2Studio.swift || bad "iPhone Air尺寸口径丢失（勿用17）"
+grep -qF 'panelHandle(geometry: geometry)' midi/App/UI2/UI2Studio.swift || bad "顶边把手调用丢失（底边不跟手）"
+# iPhone Air 尺寸不写死（几何实测），无代码可断言；高屏填充由下行 embedded 320 门覆盖
 grep -q "embedded ? 320 : 140" midi/App/Editors.swift || bad "iPhone Air高屏DAW填满回归"
 grep -q "dawTrackHeightsV1" midi/App/Editors.swift || bad "每条轨道独立高度持久化丢失"
 grep -q "trackResizeHandle" midi/App/Editors.swift || bad "轨道底边调高把手丢失"
 grep -q "rowHeights: \[CGFloat\]" midi/App/Editors.swift || bad "lane逐轨高度丢失（统一行高回归）"
 grep -q "dockBottomInset: CGFloat = 16" midi/App/DesignSystem/DesignTokens.swift || bad "无小横条底距回退32留空白带"
 grep -q "persistentSystemOverlays(.hidden)" midi/App/UI2/UI2Shell.swift || bad "根视图小横条自动隐藏丢失"
-grep -q "无小横条适配" midi/App/UI2/UI2Studio.swift || bad "播放页无小横条口径丢失"
+grep -qF '.persistentSystemOverlays(.hidden)' midi/App/UI2/UI2Studio.swift || bad "播放页小横条自动隐藏丢失"
 # 上下左右协调：底距物理口径padding（禁offset下移撑大间隙）、组距统一8、DAW工具栏内嵌齐边
-grep -q "上下协调+无小横条" midi/App/UI2/UI2Studio.swift || bad "底距物理口径padding丢失（offset撑间隙回归）"
+grep -qF '.padding(.bottom, trueFull ? 0' midi/App/UI2/UI2Studio.swift || bad "底距非物理口径padding（offset撑间隙回归）"
 grep -q "physicalBottomPadding(" midi/App/UI2/UI2Studio.swift || bad "播放页底距未走物理口径单源"
-grep -q "左右协调：内嵌时轨道" midi/App/Editors.swift || bad "DAW工具栏内嵌齐边丢失（左右错位回归）"
+grep -qF 'let hPadding: CGFloat = embedded ? 0' midi/App/Editors.swift || bad "DAW工具栏内嵌未齐边（左右错位回归）"
 echo "27.8.47 拆套娃/绿框拖动/真全屏整屏/iPhone Air门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
-ACTUAL_MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
-ACTUAL_BUILD_NUMBER=$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | head -1 | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
-echo "project.yml: MARKETING_VERSION=$ACTUAL_MARKETING_VERSION CURRENT_PROJECT_VERSION=$ACTUAL_BUILD_NUMBER（期望 $EXPECTED_MARKETING_VERSION / $EXPECTED_BUILD_NUMBER）"
-[ "$ACTUAL_MARKETING_VERSION" = "$EXPECTED_MARKETING_VERSION" ] || bad "MARKETING_VERSION=$ACTUAL_MARKETING_VERSION != 期望 $EXPECTED_MARKETING_VERSION（升版时同步改本脚本默认值或传 EXPECTED_MARKETING_VERSION）"
-[ "$ACTUAL_BUILD_NUMBER" = "$EXPECTED_BUILD_NUMBER" ] || bad "CURRENT_PROJECT_VERSION=$ACTUAL_BUILD_NUMBER != 期望 $EXPECTED_BUILD_NUMBER（升版时同步改本脚本默认值或传 EXPECTED_BUILD_NUMBER）"
+# project.yml 两处（主 App + PlaybackLiveActivity 扩展）都须与期望一致，
+# 只查 head -1 会漏扩展没升版（扩展版本与主 App 不一致装不上/被拒）
+ACTUAL_MARKETING_VERSION=""
+MARKETING_COUNT=0
+while IFS= read -r v; do
+  [ -n "$v" ] || continue
+  MARKETING_COUNT=$((MARKETING_COUNT+1))
+  [ -n "$ACTUAL_MARKETING_VERSION" ] || ACTUAL_MARKETING_VERSION="$v"
+  [ "$v" = "$EXPECTED_MARKETING_VERSION" ] || bad "project.yml 第 $MARKETING_COUNT 处 MARKETING_VERSION=$v != 期望 $EXPECTED_MARKETING_VERSION（主+扩展两处升版时同步改本脚本默认值或传 EXPECTED_MARKETING_VERSION）"
+done <<EOF
+$(grep -E '^[[:space:]]*MARKETING_VERSION:' midi/project.yml | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
+EOF
+[ "$MARKETING_COUNT" = "2" ] || bad "project.yml MARKETING_VERSION 应恰 2 处（主+扩展），实得 $MARKETING_COUNT"
+ACTUAL_BUILD_NUMBER=""
+BUILD_COUNT=0
+while IFS= read -r v; do
+  [ -n "$v" ] || continue
+  BUILD_COUNT=$((BUILD_COUNT+1))
+  [ -n "$ACTUAL_BUILD_NUMBER" ] || ACTUAL_BUILD_NUMBER="$v"
+  [ "$v" = "$EXPECTED_BUILD_NUMBER" ] || bad "project.yml 第 $BUILD_COUNT 处 CURRENT_PROJECT_VERSION=$v != 期望 $EXPECTED_BUILD_NUMBER（主+扩展两处升版时同步改本脚本默认值或传 EXPECTED_BUILD_NUMBER）"
+done <<EOF
+$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION:' midi/project.yml | sed -E 's/.*:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')
+EOF
+[ "$BUILD_COUNT" = "2" ] || bad "project.yml CURRENT_PROJECT_VERSION 应恰 2 处（主+扩展），实得 $BUILD_COUNT"
+echo "project.yml: MARKETING_VERSION=$ACTUAL_MARKETING_VERSION x$MARKETING_COUNT CURRENT_PROJECT_VERSION=$ACTUAL_BUILD_NUMBER x$BUILD_COUNT（期望 $EXPECTED_MARKETING_VERSION / $EXPECTED_BUILD_NUMBER）"
 # 安卓 versionName 必须与 iOS MARKETING_VERSION 对齐
 # （27.7.0 前安卓落后一档没人拦，装上看旧版号）
 ANDROID_VERSION=$(grep -E 'versionName' midi/android/app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
@@ -1678,4 +1698,4 @@ echo "安卓 versionCode=$ANDROID_VERSION_CODE（期望 $EXPECTED_ANDROID_VERSIO
 
 echo; echo "总耗时 $(( $(date +%s)-START ))s  模式=$MODE"
 if [ "$FAIL" -ne 0 ]; then echo "结论: 未通过，禁止触发构建，先修上面 FAIL"; exit 1; fi
-echo "结论: 通过，可触发构建 (iOS SwiftUI API 签名本地抓不到，仍靠 GitHub macos-15 构建兜底)"
+echo "结论: 通过，可触发构建 (iOS SwiftUI API 签名本地抓不到，仍靠 GitHub macos-latest 构建兜底)"

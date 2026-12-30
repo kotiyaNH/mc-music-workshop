@@ -1298,6 +1298,8 @@ final class CorePlayer: ObservableObject {
             }
             player.currentPosition = max(0, target - preparedStart)
             if wasPlaying {
+                // 真起播入口统一先停预览（同 beginPlayback）
+                if gamePreviewActive { stopGamePreview() }
                 if !player.isPlaying { player.play() }
                 anchorDate = Date()
                 if timer == nil { startTimer() }
@@ -2131,6 +2133,13 @@ final class CorePlayer: ObservableObject {
     @discardableResult
     func resumeGamePreview() -> Bool {
         if gamePreviewPlaying { return true }
+        // 主播放有意图（含切歌/SF2 加载过渡）时
+        // 拒绝续播预览，同 toggleGamePreview
+        // 口径：UI 直达续播入口不与主播放叠声。
+        guard !wantsPlayback else {
+            errorMessage = "主播放进行中，先暂停再实时预览"
+            return false
+        }
         guard gamePreviewPaused || gamePreviewPreparing
         else { return false }
         if gamePreviewPreparing {
@@ -2532,6 +2541,11 @@ final class CorePlayer: ObservableObject {
     private func beginPlayback() {
         guard let parsed, let track = currentTrack,
               duration > 0 else { return }
+        // 主播放接管统一先停工坊预览：切歌自动
+        // 续播/seek/参数重建/媒体服务重置都直达
+        // 此处不经 play()，旧版只 play() 停预览，
+        // 这些路径与预览叠声抢合成器。
+        if gamePreviewActive { stopGamePreview() }
         cancelPendingRebuild()
         // 睡眠截止不在此处装：SF2 还要后台加载，
         // 此刻装会把加载耗时算进定时、甚至加载
@@ -2609,6 +2623,8 @@ final class CorePlayer: ObservableObject {
             updateNowPlaying()
             return
         }
+        // 真起播入口统一先停预览（同 beginPlayback）
+        if gamePreviewActive { stopGamePreview() }
         ensurePreferredSampleRate()
         synth.stopAll()
         player.rate = rate
@@ -2651,6 +2667,8 @@ final class CorePlayer: ObservableObject {
 
     private func beginPlaybackNoteBlock(parsed: CoreParsedMIDI,
                                         track: CoreTrack) {
+        // 真起播入口统一先停预览（同 beginPlayback）
+        if gamePreviewActive { stopGamePreview() }
         guard synth.startIfNeeded() else {
             isPlaying = false
             anchorDate = nil
@@ -3970,10 +3988,15 @@ final class CorePlayer: ObservableObject {
             refreshNowPlayingArtwork(for: track)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        // 灵动岛按播放意图同步：切歌解析/SF2
+        // 加载过渡（isPlaying=false 但 pending
+        // autoplay 已登记）保留并更新活动，
+        // 不误杀；明确暂停/停止/播完意图落定
+        // 为假时 sync 立即结束（暂停即清不变）。
         LiveActivityManager.sync(
             title: CoreTitleFormatter.title(
                 for: track, aliases: aliases, unnamed: [:]),
-            isPlaying: isPlaying,
+            wantsPlayback: wantsPlayback,
             position: currentPositionNow(),
             duration: duration, rate: Double(rate))
     }
@@ -4026,6 +4049,12 @@ final class CorePlayer: ObservableObject {
                               .willTerminateNotification
                               || !self.wantsPlayback
                     else { return }
+                    // 退后台无主播放意图：明确停工坊
+                    // 预览，不留后台叠声/空转（旧版只
+                    // 清岛与会话，预览 timer 继续跑）。
+                    if self.gamePreviewActive {
+                        self.stopGamePreview()
+                    }
                     LiveActivityManager.end()
                     MPNowPlayingInfoCenter.default()
                         .nowPlayingInfo = nil

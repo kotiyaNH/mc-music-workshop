@@ -930,9 +930,14 @@ extension DesignTokens {
     }
     /// 工坊编号字：底为 duetOrange 线色，按底
     /// 亮度自动黑/白（onAccentHex 同法，恒
-    /// ≥4.58:1）；mono 底为墨色双态反转。
+    /// ≥4.58:1）。单色风格底为墨色双态反转，
+    /// 走 primaryInk 不变；黑白灰套装（莫奈
+    /// 风格）底为 lineHex #9A9A9A 双态同值，
+    /// 必须走 onAccent 自动取黑——旧版按
+    /// isMonoAppearance 一并走 primaryInk，
+    /// 浅色白字压 #9A9A9A 仅约 2.8:1。
     static var stepNumberInk: Color {
-        if isMonoAppearance { return primaryInk }
+        if isMono { return primaryInk }
         return Color(hex: AccentContrast.onAccentHex(
             UI2ThemeStore.shared.lineHexEffective))
     }

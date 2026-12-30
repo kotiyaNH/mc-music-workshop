@@ -31,7 +31,6 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -44,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.ui2.Ui2Slider
 import ci.kz.kotiya.midiplayer.ui2.ui2ChipColors
-import ci.kz.kotiya.midiplayer.ui2.Ui2
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
 import ci.kz.kotiya.midiplayer.workshop.MidiSong

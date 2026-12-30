@@ -1119,11 +1119,20 @@ enum WCInjector {
             try stage(name, data)
         }
         onProgress(0.85, "打包注入副本…")
-        try WCZip.writeFiles(fileEntries, to: outputURL)
+        // 先落输出同目录自建临时文件回校验，
+        // 通过且复核别名后才原子改名发布：
+        // 旧版直写 outputURL、校验失败无条件
+        // 删 outputURL，输出与既有文件同名时
+        // 先覆盖再删除毁既有文件；失败只删
+        // 自己新建的临时文件，输出原样不动。
+        let parent = outputURL.deletingLastPathComponent()
+        let tempURL = parent.appendingPathComponent(
+            ".wc-inject-fn-\(UUID().uuidString).tmp")
         // 回校验：双注册齐全且含本包、行为包条目
-        // 完整自检通过才发回执，失败删产物抛错。
+        // 完整自检通过才发布，失败删临时件抛错。
         do {
-            let verify = try WCZipReader(url: outputURL)
+            try WCZip.writeFiles(fileEntries, to: tempURL)
+            let verify = try WCZipReader(url: tempURL)
             defer { verify.close() }
             for name in registerNames {
                 guard let meta = verify.meta(named: name) else {
@@ -1205,8 +1214,15 @@ enum WCInjector {
                 throw WCError("注入回校验失败：manifest "
                     + "UUID/版本与注册不一致")
             }
+            // 改名前复核别名：防校验期间输出被
+            // 换成指向原存档的链接再改名覆盖。
+            try WCAtomicFile.guardNotAlias(
+                input: saveURL, output: outputURL,
+                message: "注入输出不能覆盖原存档")
+            try WCAtomicFile.renameReplacing(
+                temp: tempURL, destination: outputURL)
         } catch {
-            try? fm.removeItem(at: outputURL)
+            try? fm.removeItem(at: tempURL)
             throw error
         }
         onProgress(1, "注入完成")
@@ -1231,7 +1247,8 @@ enum WCInjector {
 
     /// 07 批量注入：多首歌依次注入同一存档副本链，
     /// 每首独立行为包/曲名/指令名/文件拆分；任一首
-    /// 失败整批不发布（删输出），不交半成品。
+    /// 失败整批不发布（只删自建临时文件，输出与
+    /// 原存档原样不动），不交半成品。
     /// 重复自定义指令名/实际函数名直接拒绝，防后一首
     /// 静默覆盖前一首。
     static func injectFunctionBatch(
@@ -1245,6 +1262,15 @@ enum WCInjector {
         guard items.count >= 2 else {
             throw WCError("批量注入至少勾选 2 首歌")
         }
+        // 原始输入与最终输出别名校验（canonical
+        // 路径解析 + inode 双查）：批量末步的
+        // 输入是临时链文件，单首校验查不到原档
+        // 与最终输出同档，旧版末步直写 outputURL
+        // 覆盖原档、失败再无条件删 outputURL，
+        // 原存档直接被毁。入口先拦，发布前复核。
+        try WCAtomicFile.guardNotAlias(
+            input: saveURL, output: outputURL,
+            message: "注入输出不能覆盖原存档")
         var customNames = Set<String>()
         for item in items where !item.opt.commandName.isEmpty {
             if let error = WCMcFolder
@@ -1266,6 +1292,11 @@ enum WCInjector {
         try fm.createDirectory(
             at: tempDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempDir) }
+        // 末步产物先落输出同目录自建临时文件，
+        // 整批（含函数名去重）通过才原子改名
+        // 发布到 outputURL；失败只删该临时文件
+        // 与 tempDir，绝不无条件删 outputURL。
+        var finalTempURL: URL?
         var current = saveURL
         var receipts: [WCReceipt] = []
         var functionNames: [String] = []
@@ -1273,9 +1304,22 @@ enum WCInjector {
             for (index, item) in items.enumerated() {
                 try cancel?.check()
                 let isLast = index == items.count - 1
-                let target = isLast ? outputURL
-                    : tempDir.appendingPathComponent(
+                let target: URL
+                if isLast {
+                    let parent = outputURL
+                        .deletingLastPathComponent()
+                    try fm.createDirectory(
+                        at: parent,
+                        withIntermediateDirectories: true)
+                    let temp = parent.appendingPathComponent(
+                        ".wc-batch-inject-"
+                            + "\(UUID().uuidString).tmp")
+                    finalTempURL = temp
+                    target = temp
+                } else {
+                    target = tempDir.appendingPathComponent(
                         "step-\(index).zip")
+                }
                 let receipt = try injectFunction(
                     saveURL: current, outputURL: target,
                     song: item.song, opt: item.opt,
@@ -1310,8 +1354,20 @@ enum WCInjector {
                 receipts.append(receipt)
                 current = target
             }
+            // 发布前复核原始输入与最终输出别名，
+            // 再把末步临时产物原子改名到输出。
+            try WCAtomicFile.guardNotAlias(
+                input: saveURL, output: outputURL,
+                message: "注入输出不能覆盖原存档")
+            if let finalTempURL {
+                try WCAtomicFile.renameReplacing(
+                    temp: finalTempURL,
+                    destination: outputURL)
+            }
         } catch {
-            try? fm.removeItem(at: outputURL)
+            if let finalTempURL {
+                try? fm.removeItem(at: finalTempURL)
+            }
             throw error
         }
         guard let last = receipts.last else {

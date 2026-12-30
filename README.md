@@ -15,7 +15,7 @@
 - **平板多窗口、手机单页**：平板上可拖动缩放的浮动窗口并排干活，手机单页铺满不挤窗口。
 - **支持函数导入**：不止命令方块塔。工坊可把当前曲目直接导出为函数行为包 `.mcpack`（计分板按节拍调度），导入游戏、在世界行为包里启用后输入 `/function 函数名` 播放，播放指令一键复制；也支持导入带音乐的存档压缩包只读识别后转函数包。
 
-当前版本：**v27.8.39**（安卓修复+iOS外观同步：红绿灯恢复纯色圆无符号、标题栏整条可拖、权限弹窗置顶、卡片白渐变清零、方式卡彩虹、黑白灰套装（iOS纯黑/安卓深灰，功能彩色保留）、底栏圆缩小、顶底渐变模糊、设置层级统一，口径见 `HANDOFF.md`。iOS 未签名包需自签；安卓 debug 签名，覆盖升级失败请先导出同步包再卸载安装）。Release 描述见 `docs/release-27.8.39.md`。
+当前版本：**v27.8.48 正式版（Latest）**（iOS build 146 + 安卓 vc 112；状态栏留空、顶部按钮可点、拆套娃、面板绿框内拖动、真全屏、底部一个长胶囊、逐轨调高、无小横条适配、适配 iPhone Air，口径见 `HANDOFF.md`。iOS 未签名包需自签；安卓 debug 签名，覆盖升级失败请先导出同步包再卸载安装）。构建与正式发布只用 GitHub（iOS `macos-latest`、安卓 `ubuntu-latest`）。
 
 ## 功能
 
@@ -33,8 +33,7 @@
 | 路径 | 说明 |
 |---|---|
 | `midi/` | **现行整合版 App**（安卓 `midi/android/`、iOS `midi/App/`），包名 `ci.kz.kotiya.midiplayer`，显示名「MC音乐工坊」 |
-| `.github/workflows/` | `midi-android.yml` / `midi-ios.yml` 现行双端构建 |
-| `codemagic.yaml` | Codemagic 备用构建（手动/API 触发） |
+| `.github/workflows/` | `midi-ios.yml`（GitHub `macos-latest`）/ `midi-android.yml`（GitHub `ubuntu-latest`）双端构建；`github-release.yml` 正式发布（双资产齐才发 Latest） |
 
 版权与第三方许可证见 [`NOTICE.md`](NOTICE.md)。音色库不入库：TimGM6mb 构建时下载校验随包，GeneralUser GS / FluidR3 Mono 由 App 从 `soundfonts-v1` Release 附件按需下载并校验 SHA-256，许可证见 `midi/*-LICENSE.txt`；不含 Mojang 原版采样。
 

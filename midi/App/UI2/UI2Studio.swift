@@ -1011,8 +1011,9 @@ struct UI2StudioView: View {
         return pinned...pinned
     }
 
-    /// 面板把手：贴面板顶边（抓取区整宽 × 28，
-    /// 可见胶囊 56×6）。上拖长高/下拖变矮，
+    /// 面板把手：贴面板顶边（布局整宽 × 28、
+    /// 命中上下各扩 8 到 44，可见胶囊 56×6
+    /// 不变）。上拖长高/下拖变矮，
     /// 顶边 1:1 跟手指；自由高度钳在下限…
     /// 中间区全高，松手存比例不吸附三档；
     /// 双击复位半屏默认，无障碍增减步进 8%。
@@ -1024,6 +1025,8 @@ struct UI2StudioView: View {
             .frame(width: 56, height: 6)
             .frame(maxWidth: .infinity, minHeight: 28)
             .contentShape(Rectangle())
+            // 视觉/布局高 28 不变，命中扩到 44
+            .expandedTouchTarget(vertical: 8)
             .gesture(
                 // global 坐标：把手随面板高移动，
                 // local translation 被自身位移反馈
@@ -2020,9 +2023,9 @@ extension UI2StudioView {
     /// 单段判定（D6 半屏默认单段不双截；
     /// 2026-12-25 P0 后 geo 为面板实际档位高，
     /// 不再是冻结全高，半屏不再误判双段双截）：
-    /// - 竖屏：可用高-分屏条 < 轨道最小 170 +
+    /// - 竖屏：可用高-分屏条 44 < 轨道最小 170 +
     ///   混音最小 270 = 440 时双段必双截（半屏
-    ///   内容约 402、avail 378，旧版轨道 lane
+    ///   内容约 402、avail 358，旧版轨道 lane
     ///   只剩 46、混音条 173 两头截），改单段
     ///   满高，面板头胶囊切换；拖高/展开到
     ///   avail ≥440 自动回双段分屏。
@@ -2034,7 +2037,7 @@ extension UI2StudioView {
     private func tracksMixerIsSingleMode(
         size: CGSize) -> Bool {
         if isCompactHeight {
-            let avail = max(0, size.width - 24)
+            let avail = max(0, size.width - 44)
             let bounds = trackMixerBounds(
                 avail: avail,
                 minFirst: 300, minSecond: 240,
@@ -2049,7 +2052,7 @@ extension UI2StudioView {
                 / CGFloat(count + 1)
             return fit < 34
         }
-        return size.height - 24 < 440
+        return size.height - 44 < 440
     }
 
     @ViewBuilder
@@ -2067,9 +2070,12 @@ extension UI2StudioView {
                 // 子视图恒同序（轨道/分屏条/混音），
                 // 单段只撤另一段与分屏条。
                 let horizontal = isCompactHeight
+                // avail 扣分屏条命中厚 44（与
+                // trackMixerDivider 同源，改一处
+                // 必须同步另一处与单段判定）。
                 let avail = max(
                     0, (horizontal ? geo.size.width
-                        : geo.size.height) - 24)
+                        : geo.size.height) - 44)
                 let bounds = horizontal
                     ? trackMixerBounds(
                         avail: avail, minFirst: 300,
@@ -2150,7 +2156,7 @@ extension UI2StudioView {
         }
     }
 
-    /// 轨道/混音分屏条：抓取区 32 厚整边（可见
+    /// 轨道/混音分屏条：抓取区 44 厚整边（可见
     /// 胶囊 56×6，拖动中加深），minimumDistance 0
     /// 按下即跟、位移按可用长 1:1 分配（旧版按含
     /// 分隔条的总长换算且双层钳制，拖动滞后+死区），
@@ -2172,10 +2178,10 @@ extension UI2StudioView {
         let locked = bounds.lowerBound >= bounds.upperBound
         let dividerWidth: CGFloat = horizontal ? 6 : 56
         let dividerHeight: CGFloat = horizontal ? 56 : 6
-        let dividerMinWidth: CGFloat? = horizontal ? 24 : nil
+        let dividerMinWidth: CGFloat? = horizontal ? 44 : nil
         let dividerMaxWidth: CGFloat? =
             horizontal ? nil : .infinity
-        let dividerMinHeight: CGFloat? = horizontal ? nil : 24
+        let dividerMinHeight: CGFloat? = horizontal ? nil : 44
         let dividerMaxHeight: CGFloat? =
             horizontal ? .infinity : nil
         return Capsule()

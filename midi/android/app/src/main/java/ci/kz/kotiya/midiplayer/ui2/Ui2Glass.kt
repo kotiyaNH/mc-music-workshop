@@ -270,11 +270,12 @@ internal fun Modifier.scrollEdgeFadeVertical(
 
 internal fun Modifier.scrollEdgeFadeHorizontal(
     state: ScrollState,
+    enabled: Boolean = true,
 ): Modifier = scrollEdgeFadeDraw(
     vertical = false,
-    canBackward = { state.canScrollBackward },
-    canForward = { state.canScrollForward },
-).horizontalScroll(state)
+    canBackward = { enabled && state.canScrollBackward },
+    canForward = { enabled && state.canScrollForward },
+).horizontalScroll(state, enabled = enabled)
 
 @Composable
 internal fun Modifier.scrollEdgeFadeHorizontal(): Modifier =

@@ -1110,13 +1110,21 @@ object CorePlayer {
     }
 
     /**
-     * 用户意图在播：正在播、准备中、或加载完自动播。
-     * 路由/中断回调判它，不只看 isPlaying（准备中切
-     * 路由重建合成器会与开播竞态）。
+     * 用户意图在播：正在播，或加载完自动播。
+     * 裸 isPreparing 不算意图：暂停态切歌加载中
+     * isPreparing=true 但用户没要播，算进去会让
+     * 路由/中断恢复/删曲顺延擅自开播（同 iOS：
+     * isPreparing 须与 pendingAutoplay 同真）。
+     * 调用方审计：reprobeSampleRate 在 control
+     * 单线程与 load 串行，暂停加载中立即换采样率
+     * 安全（渲染已停、试听另判）；自动播加载中
+     * pendingAutoplay=true 仍挂起。onTrackDeleted
+     * 顺延与焦点中断恢复按真实意图，不破自动续播
+     * （自然播完走 handleFinishedLocked 显式
+     * autoplay，不经此判定）。
      */
     val wantsPlayback: Boolean
-        get() = _state.value.isPlaying ||
-            _state.value.isPreparing || pendingAutoplay
+        get() = _state.value.isPlaying || pendingAutoplay
 
     /**
      * 曲库点播统一入口：点当前/待加载曲 = togglePlay，
@@ -1161,9 +1169,12 @@ object CorePlayer {
         }
     }
 
-    /** 自动连播专用：从头播且不清除该曲已有断点。 */
-    private fun loadFromStart(track: CoreTrack) {
-        loadInternal(track, autoplay = true, startAt = 0.0) {
+    /** 自动连播专用：从头且不清除该曲已有断点。 */
+    private fun loadFromStart(
+        track: CoreTrack,
+        autoplay: Boolean = true,
+    ) {
+        loadInternal(track, autoplay = autoplay, startAt = 0.0) {
             CoreMidi.parseCached(track.file)
         }
     }
@@ -1831,19 +1842,45 @@ object CorePlayer {
         }
     }
 
+    /**
+     * 手动下一首：传真实播放意图（正在播或加载完
+     * 自动播），暂停态切歌保持暂停、不擅自开播。
+     * 只有自然播完的自动续播才无条件 autoplay
+     * （handleFinishedLocked）。
+     */
     fun next() {
+        val autoplay = _state.value.isPlaying || pendingAutoplay
         if (repeatMode == RepeatMode.SHUFFLE) {
-            playRandom()
+            playRandom(autoplay = autoplay)
         } else {
-            playAdjacent(offset = 1)
+            playAdjacent(offset = 1, autoplay = autoplay)
         }
     }
 
+    /**
+     * 手动上一首：同 iOS，当前曲已播 >3 秒先回
+     * 曲首（seek 保留播/暂停态），否则切上一首
+     * 并传真实意图。加载中不回曲首：positionNow
+     * 还是旧曲位置，seek 会串到待加载曲，此时
+     * 直接按待加载曲算上一首。
+     */
     fun previous() {
-        playAdjacent(offset = -1)
+        if (pendingTrackId == null &&
+            _state.value.currentTrack != null &&
+            positionNow() > 3.0
+        ) {
+            seekTo(0.0)
+            return
+        }
+        val autoplay = _state.value.isPlaying || pendingAutoplay
+        playAdjacent(offset = -1, autoplay = autoplay)
     }
 
-    private fun playAdjacent(offset: Int, resume: Boolean = true) {
+    private fun playAdjacent(
+        offset: Int,
+        autoplay: Boolean,
+        resume: Boolean = true,
+    ) {
         val tracks = queueSnapshot()
         if (tracks.isEmpty()) return
         // 以待加载曲算下标：连点 next 逐首前进，不重复同一首。
@@ -1873,24 +1910,28 @@ object CorePlayer {
                 if (offset >= 0) 0 else tracks.size - 1
             else -> (currentIndex + offset + tracks.size) % tracks.size
         }
-        // 用户上下首读断点；自动连播从头且保留该曲旧断点。
+        // 用户上下首读断点、按真实意图播/暂停；
+        // 自动连播从头且保留该曲旧断点。
         if (resume) {
-            load(track = tracks[nextIndex], autoplay = true)
+            load(track = tracks[nextIndex], autoplay = autoplay)
         } else {
-            loadFromStart(tracks[nextIndex])
+            loadFromStart(tracks[nextIndex], autoplay = autoplay)
         }
     }
 
     /** 随机下一首（尽量不与当前/待加载曲重复）。 */
-    private fun playRandom(resume: Boolean = true) {
+    private fun playRandom(
+        autoplay: Boolean,
+        resume: Boolean = true,
+    ) {
         val tracks = queueSnapshot()
         if (tracks.isEmpty()) return
         val baseId = effectiveCurrentId()
         val candidates = tracks.filter { it.id != baseId }
         val pick = (if (candidates.isEmpty()) tracks else candidates)
             .random()
-        if (resume) load(track = pick, autoplay = true)
-        else loadFromStart(pick)
+        if (resume) load(track = pick, autoplay = autoplay)
+        else loadFromStart(pick, autoplay = autoplay)
     }
 
     // MARK: - 通道混音（静音/solo/音量/声像）
@@ -4042,9 +4083,13 @@ object CorePlayer {
             // 列表模式下当前曲已被移出队列时，playAdjacent
             // 优先跳移出时记下的原下一首。
             repeatMode == RepeatMode.ONE -> startLocked(0.0)
+            // 自然播完才无条件 autoplay 自动续播；
+            // 手动上下首走 next/previous 的真实意图。
             repeatMode == RepeatMode.SHUFFLE && hasQueue ->
-                playRandom(resume = false)
-            hasQueue -> playAdjacent(offset = 1, resume = false)
+                playRandom(autoplay = true, resume = false)
+            hasQueue -> playAdjacent(
+                offset = 1, autoplay = true, resume = false,
+            )
             else -> {
                 resumeOnFocusGain.set(false)
                 abandonAudioFocus()
@@ -5347,7 +5392,9 @@ object CorePlayer {
                         pause(manual = false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                        // 准备中/待自动播也算想播，中断后恢复。
+                        // 待自动播算想播、中断后恢复；
+                        // 暂停态加载中不算，焦点回来
+                        // 不擅自开播。
                         resumeOnFocusGain.set(wantsPlayback)
                         pauseGamePreview()
                         pause(manual = false)

@@ -317,6 +317,12 @@ struct ProjectView: View {
                         // lane 贴顶、卡内余白在底部。
                         let baseRow: CGFloat = compactHeight ? 28
                             : (geo.size.width < 560 ? 50 : 56)
+                        // 逐轨高钳制下限跟档：紧凑 28 /
+                        // 常规 36。旧版 clamp 恒 36，
+                        // 紧凑均分 28 被顶回 36、总高
+                        // 超可用高被迫滚动。
+                        let trackFloor: CGFloat =
+                            compactHeight ? 28 : 36
                         let avail = max(0, geo.size.height
                                         - 22 - headStripHeight - 8)
                         let fitRow = channels.isEmpty ? baseRow
@@ -335,7 +341,8 @@ struct ProjectView: View {
                         // （拖底边把手），没调过用均分默认
                         let rowHeights = effectiveHeights(
                             channels: channels,
-                            defaultHeight: rowHeight)
+                            defaultHeight: rowHeight,
+                            floor: trackFloor)
                         let totalLaneHeight = rowHeights
                             .reduce(0, +)
                         // lane 宽 = 容器宽扣卡左右边距
@@ -414,17 +421,26 @@ struct ProjectView: View {
                                             .frame(width: laneWidth,
                                                    height: totalLaneHeight)
                                         // 每条轨道底边把手：
-                                        // 上下拖单独调这条轨高
+                                        // 上下拖单独调这条轨高。
+                                        // 命中高 44 以底边为中心
+                                        // （±22）；最小行高 28/36
+                                        // 时相邻把手带重叠，靠
+                                        // zIndex 行序定胜负（后行
+                                        // 在上），且行高下限 >22
+                                        // 保每条可见把手线本身
+                                        // 不被邻行把手带盖住。
                                         ForEach(Array(channels.enumerated()),
                                                 id: \.element.channel) { row, info in
                                             trackResizeHandle(
                                                 pal: pal, info: info,
-                                                height: rowHeights[row])
+                                                height: rowHeights[row],
+                                                floor: trackFloor)
                                                 .frame(width: laneWidth,
-                                                       height: 20)
+                                                       height: 44)
                                                 .offset(y: rowOffset(
                                                     row, heights: rowHeights)
-                                                    + rowHeights[row] - 10)
+                                                    + rowHeights[row] - 22)
+                                                .zIndex(Double(row))
                                         }
                                     }
                                     .frame(width: laneWidth,
@@ -501,10 +517,12 @@ struct ProjectView: View {
 
     // MARK: - 每条轨道上下可调（独立高度）
 
-    /// 单轨高度钳制：下限留得下音符带，
-    /// 上限防一条轨吃掉整屏（iPhone Air 面板内可滚）
-    private func clampTrackHeight(_ h: CGFloat) -> CGFloat {
-        min(360, max(36, h.rounded()))
+    /// 单轨高度钳制：下限跟档（紧凑 28 /
+    /// 常规 36，调用方传 floor），上限防一条
+    /// 轨吃掉整屏（iPhone Air 面板内可滚）。
+    private func clampTrackHeight(_ h: CGFloat,
+                                  floor: CGFloat) -> CGFloat {
+        min(360, max(floor, h.rounded()))
     }
 
     private func storedHeights() -> [Int: CGFloat] {
@@ -515,25 +533,33 @@ struct ProjectView: View {
         var result: [Int: CGFloat] = [:]
         for (key, value) in raw {
             if let channel = Int(key) {
-                result[channel] = clampTrackHeight(CGFloat(value))
+                // 存储下限取紧凑档 28：常规档读
+                // 到 28 存值只在显示时钳到 36，
+                // 不毁掉紧凑档存下的高度。
+                result[channel] = clampTrackHeight(
+                    CGFloat(value), floor: 28)
             }
         }
         return result
     }
 
     private func effectiveHeights(channels: [CoreChannelInfo],
-                                  defaultHeight: CGFloat) -> [CGFloat] {
+                                  defaultHeight: CGFloat,
+                                  floor: CGFloat) -> [CGFloat] {
         let stored = storedHeights()
         return channels.map {
             clampTrackHeight(liveTrackHeights[$0.channel]
                              ?? stored[$0.channel]
-                             ?? defaultHeight)
+                             ?? defaultHeight,
+                             floor: floor)
         }
     }
 
-    private func persistTrackHeight(channel: Int, height: CGFloat) {
+    private func persistTrackHeight(channel: Int, height: CGFloat,
+                                    floor: CGFloat) {
         var stored = storedHeights()
-        stored[channel] = clampTrackHeight(height)
+        stored[channel] = clampTrackHeight(height,
+                                           floor: floor)
         let raw = Dictionary(uniqueKeysWithValues:
             stored.map { (String($0.key), Double($0.value)) })
         if let data = try? JSONEncoder().encode(raw),
@@ -567,12 +593,14 @@ struct ProjectView: View {
         return max(0, heights.count - 1)
     }
 
-    /// 轨道底边把手：整宽 20 命中、居中短线示意；
-    /// 上下拖 1:1 调这条轨，双击回默认，
+    /// 轨道底边把手：整宽 44 命中（底边为中心
+    /// ±22）、居中短线示意；上下拖 1:1 调这条
+    /// 轨（钳制下限 floor 跟档），双击回默认，
     /// 无障碍可增减。global 坐标防把手跟随自身高度反馈。
     private func trackResizeHandle(pal: Palette,
                                    info: CoreChannelInfo,
-                                   height: CGFloat) -> some View {
+                                   height: CGFloat,
+                                   floor: CGFloat) -> some View {
         let active = resizingChannel == info.channel
         return ZStack {
             Color.clear
@@ -592,12 +620,14 @@ struct ProjectView: View {
                 }
                 liveTrackHeights[info.channel] =
                     clampTrackHeight(resizeBaseHeight
-                                     + value.translation.height)
+                                     + value.translation.height,
+                                     floor: floor)
             }
             .onEnded { _ in
                 if let live = liveTrackHeights[info.channel] {
                     persistTrackHeight(channel: info.channel,
-                                       height: live)
+                                       height: live,
+                                       floor: floor)
                 }
                 liveTrackHeights[info.channel] = nil
                 resizingChannel = nil
@@ -611,7 +641,8 @@ struct ProjectView: View {
         .accessibilityAdjustableAction { direction in
             let delta: CGFloat = direction == .increment ? 12 : -12
             persistTrackHeight(channel: info.channel,
-                               height: height + delta)
+                               height: height + delta,
+                               floor: floor)
         }
     }
 
@@ -692,11 +723,13 @@ struct ProjectView: View {
         }
         if finished.axis == nil {
             // 点按任意位置 = 进度跳到该处，并选中所在音轨；
-            // 落在轨道底边把手带上不 seek（那是调高区）
+            // 落在轨道底边把手带（底边上方 22 内，
+            // 与 44 命中带同宽）不 seek（那是调高区）；
+            // 最小行高 28 时行顶仍留 6pt 可点 seek。
             let row = rowIndex(atY: finished.startLocation.y, heights: rowHeights)
             let rowBottom = rowOffset(row, heights: rowHeights)
                 + (rowHeights.indices.contains(row) ? rowHeights[row] : 0)
-            if abs(finished.startLocation.y - rowBottom) <= 10 { return }
+            if abs(finished.startLocation.y - rowBottom) <= 22 { return }
             if channels.indices.contains(row) {
                 selection.channel = channels[row].channel
             }

@@ -1038,15 +1038,17 @@ struct UI2WorkshopView: View {
     // + 两侧圆钮，浮在内容上方不占死高度）
 
     /// 浮层占高：顶距 8 + 胶囊高 + 不同组间隙
-    /// 16（与曲库页同档同公式；间距横竖同值
-    /// 不缩放，只胶囊高走组件缩放）。内容首行
-    /// 按此留白，滚动时从浮层下滚过。
+    /// gap 16（与曲库页 topBarClearance 同档
+    /// 同公式；间距横竖同值不缩放，只胶囊高
+    /// 走组件缩放）。旧版 gap 外多叠 +16，
+    /// 首行比曲库多沉一截。内容首行按此留白，
+    /// 滚动时从浮层下滚过。
     private var topOverlayClearance: CGFloat {
         DesignTokens.topBarInset
             + DesignTokens.scaled(
                 DesignTokens.capsulePrimaryHeight,
                 landscape: isCompactHeight)
-            + DesignTokens.gap + 16
+            + DesignTokens.gap
     }
 
     private var topBar: some View {
@@ -2492,8 +2494,9 @@ struct UI2WorkshopView: View {
                             ? onCardFill(0.22)
                             : DesignTokens.glassStroke,
                             lineWidth: DesignTokens.glassStrokeWidth))
-                .shadow(color: .black.opacity(
-                            colorScheme == .dark ? 0.32 : 0.08),
+                // 阴影色走 token（深 0.20 / 浅
+                // 0.12），不再本地写深 0.32。
+                .shadow(color: DesignTokens.shadow,
                         radius: 26, y: 14)
         }
     }
@@ -5221,7 +5224,6 @@ struct UI2WorkshopView: View {
             let color: Color = current.isError
                 ? canvasError : DesignTokens.inkSecondary
             HStack(spacing: 7) {
-                Circle().fill(color).frame(width: 7, height: 7)
                 Text(status)
                     .scaledFont(size: 13, weight: .medium, relativeTo: .subheadline)
                     .foregroundStyle(color)

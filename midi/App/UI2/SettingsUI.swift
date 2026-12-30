@@ -748,6 +748,10 @@ struct UI2SettingsSheet: View {
                             }
                         }
                         .contentShape(Capsule())
+                        // 段视觉高 36 不变，命中上下
+                        // 各扩 4 到 44（正好吃满外层
+                        // 轨 padding 4，不越轨抢邻段）
+                        .expandedTouchTarget(vertical: 4)
                 }
                 .buttonStyle(PressScaleButtonStyle())
                 .accessibilityAddTraits(

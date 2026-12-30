@@ -3,6 +3,13 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-30 · v27.8.49 连夜审计修复批（本地待推GitHub构建）
+- kotiya令：跟隔壁一样审计修复、可以开始了。四路并行只读审计（iOS界面/播放注入灵动岛/安卓对等性能/代码健康旧排查项），无P0；五路并行修复，升27.8.49/build147/vc113，held-back release.yml未带。
+- P1修：注入输出与原存档同文件毁原档（iOS批量入口别名校验+临时文件原子发布失败只删临时件；安卓函数注入canonical拒绝）；安卓自定义指令重名剪外来包函数改拒绝（对齐iOS）；iOS灵动岛结束/重建竞态（generation代际闸门+endingIDs+成功才写lastState+activityState失效重建）与切歌过渡误杀岛（sync传wantsPlayback意图，暂停即清不变）；安卓暂停态上下首擅自开播（传真实意图、wantsPlayback删裸isPreparing、上一首>3秒回曲首）；iOS逐轨高紧凑档被36下限顶高（floor随档28/36）+三处把手命中扩44；安卓DAW逐轨调高同步iOS（累计偏移、底边把手、双击复位、dawTrackHeightsV1持久化、钳制不低于内容下限134/156上限320、调高锁滚动）。
+- P2/P3修：状态圆点3处删；设置分段命中44；黑白灰套装浅色步骤编号对比度；编辑器无小横条+底距同源；工坊顶留白对齐曲库、步骤卡阴影走token；工坊预览叠声（真起播入口统一停预览、退后台停预览）；安卓双注册真JSON解析+回校验；README/AGENT_HANDOVER口径更新48正式版+只用GitHub；preflight版本门查两处、macos假门改查runs-on、6bf注释门改代码断言；Kotlin未用import删7处。
+- 审计未修待排：安卓导出整包多份驻留流式化、旁路发声（游戏预览/节拍器/模拟器）划掉停止钩子、平板被遮挡窗口停帧、DAW滚动重算、functioncommandlimit上限与极细拆分二级调度、离线玩家旧歌复活、level.dat世界根选取双端统一、UUID/版本纳入contentHash、死代码清理（Supabase骨架等）。外部v27.6.8六项核：五项+雾代码层已修、阴影本批走token，未真机复验。
+- 未验：双端CI编译、真机全部（灵动岛时序、安卓逐轨手势、暂停上下首、注入重名拒绝）。
+
 ## 2026-12-29 · v27.8.48 正式版发布+删旧版
 - kotiya令：发新的，然后把旧的删了。本地git无凭据推不了tag，github-release.yml加main触发：推docs/release-<版本>.trigger即双端构建发Latest，头图无现成时CI内现生成新橙线图；触发文件写delete-old: true时发布后删全部旧版Release（含v27.8.43草稿），保留soundfonts-v1与所有git tag。
 - 发版前现存Release：v27.8.46(Latest)/44/42/27.4.6/26.3.7/2.0.12+草稿43+soundfonts-v1。held-back release.yml未带。
