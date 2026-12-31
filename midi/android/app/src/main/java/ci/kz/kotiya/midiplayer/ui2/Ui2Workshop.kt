@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +75,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -172,7 +175,7 @@ private enum class Ui2ExportKind(val label: String, val desc: String) {
 /**
  * 导出/注入单一来源（推倒重做）：全屏只认一个当前来源，
  * 自定义名/预览/主按钮/回执全绑它，非当前来源不混排。
- * SONG=曲库所选歌；ARCHIVE=存档里已有的歌（扫描转换）。
+ * SONG=工坊所选歌；ARCHIVE=存档已有音乐（扫描转换）。
  */
 
 /** 函数文件 stem 归一：base_tick/_sched/_stop/_b3 都算 base。 */
@@ -190,8 +193,16 @@ private fun ui2PackAndStem(path: String): Pair<String, String>? {
     if (!path.endsWith(".mcfunction")) return null
     val stem = path.substringAfterLast('/')
         .removeSuffix(".mcfunction")
-    val marker = "/behavior_packs/"
-    val at = path.indexOf(marker)
+    // 世界根在 zip 根时路径是 behavior_packs/<包>/...
+    // 无前导斜杠，旧判定只认 /behavior_packs/ 会把
+    // 自有包判外来；两种形态都认。
+    val marker = "behavior_packs/"
+    val at = when {
+        path.startsWith(marker) -> 0
+        else -> path.indexOf("/" + marker).let {
+            if (it >= 0) it + 1 else -1
+        }
+    }
     if (at >= 0) {
         val parts = path.substring(at + marker.length)
             .split("/")
@@ -223,6 +234,13 @@ private fun ui2SplitExistingFunctions(
         }
         target.add(stem)
         target.add(ui2FunctionBaseName(stem))
+        // 默认名带内容哈希：净化名也算已有，重复
+        // 注入弹窗靠它认出旧包（合并包每首同理）。
+        target.add(
+            McPlaysoundScan.sanitizedStem(
+                ui2FunctionBaseName(stem),
+            ),
+        )
     }
     return foreign to own
 }
@@ -495,7 +513,7 @@ private enum class Ui2PipelineMethod(
     ),
     ARCHIVE_MUSIC(
         "存档已有音乐",
-        "识别存档里已有的歌，转换注入副本",
+        "识别存档已有音乐，转换注入副本",
         listOf(0, 1, 5),
         Color(0xFF6B3FA0),
     ),
@@ -858,17 +876,13 @@ internal fun parseWorkshopSong(
     )
 }
 
-/** 回执警告拼装：只挑生成相关警告，空则不带前缀。 */
+/** 回执警告拼装：警告一条不丢（旧包移除/消失
+ *  歌曲/每首生成警告都进回执），空则不带前缀。 */
 private fun receiptWarningText(
     warnings: List<String>,
 ): String {
-    val keys = listOf(
-        "主簇", "Jaccard", "摊开", "音量归零", "钳到",
-        "时钟", "压扁", "警告", "弯音",
-    )
-    val picked = warnings.filter { warning ->
-        keys.any { warning.contains(it) }
-    }
+    val picked = warnings.filter { it.isNotBlank() }
+        .distinct()
     return if (picked.isEmpty()) {
         ""
     } else {
@@ -985,7 +999,7 @@ internal fun Ui2WorkshopPanel(
             ?: CoreLibrary.stripHashPrefix(it.title)
             ?: "未命名曲目"
     } ?: "音乐"
-    // 单一来源状态：选择器决定全屏逻辑，默认所选歌。
+    // 单一来源状态：选择器决定全屏逻辑，默认工坊所选歌。
     // 自定义名只有一份，按来源键存（song:<id> /
     // archive:<存档路径>），默认值由当前来源自动填好，
     // 改了立刻进预览/生成/回执；切来源不串名。
@@ -1146,6 +1160,13 @@ internal fun Ui2WorkshopPanel(
     }
     var towerZText by rememberSaveable(key = "ws_tower_z") {
         mutableStateOf("4")
+    }
+    // 结构名手填（与 iOS 对齐）：空=按曲名智能名，
+    // 禁 minecraft 命名空间，校验在 MusicExporter。
+    var structureNameText by rememberSaveable(
+        key = "ws_structure_name",
+    ) {
+        mutableStateOf("")
     }
     var presetEnabled by rememberSaveable(key = "ws_preset_enabled") {
         mutableStateOf(wsOptions.presetEnabled)
@@ -1422,7 +1443,7 @@ internal fun Ui2WorkshopPanel(
         Ui2SourceKind.SONG -> songDefaultName()
         Ui2SourceKind.ARCHIVE -> selectedArchiveEntry?.let {
             archiveDefaultName(it)
-        } ?: "存档里已有的歌"
+        } ?: "存档已有音乐"
     }
     fun currentSourceName(): String = when (sourceKind) {
         Ui2SourceKind.SONG -> songExportTitle()
@@ -1547,7 +1568,7 @@ internal fun Ui2WorkshopPanel(
             ?.takeIf {
                 McPlaysoundScan.customCommandNameError(it) == null
             }
-    // 已导入存档里已有函数（重名校验，目录变才重扫）
+    // 已导入存档已有函数（重名校验，目录变才重扫）
     val archiveExistingFunctions = remember(
         selectedArchiveEntry?.dir?.path,
     ) {
@@ -1577,8 +1598,17 @@ internal fun Ui2WorkshopPanel(
         return null
     }
     fun currentCommandError(): String? {
-        val edit = resolvedCommandEdit() ?: return null
-        if (edit.isBlank()) return null // 允许空
+        val edit = resolvedCommandEdit()
+        if (edit == null || edit.isBlank()) {
+            val default = currentCommandDefault()
+            if (default == "batch" ||
+                Regex("batch_[0-9a-f]{6}").matches(default)
+            ) {
+                return "指令名 $default 是批量合并保留名，" +
+                    "改曲名或自定义指令名。"
+            }
+            return null
+        }
         McPlaysoundScan.customCommandNameError(edit)
             ?.let { return it }
         return commandDuplicateError(
@@ -1596,7 +1626,8 @@ internal fun Ui2WorkshopPanel(
     // 旧判断只认 batch: 致其完成卡永不显示（夜审P1）
     fun isBatchKey(key: String?): Boolean =
         key?.startsWith("batch:") == true ||
-            key?.startsWith("batch-structure:") == true
+            key?.startsWith("batch-structure:") == true ||
+            key?.startsWith("batch-tower:") == true
     val visibleReceipt = receipt?.takeIf {
         it.sourceKey == currentSourceKey() ||
             isBatchKey(it.sourceKey)
@@ -1611,26 +1642,57 @@ internal fun Ui2WorkshopPanel(
         mutableMapOf<String, McPlaysoundScan.SplitEstimate>()
     }
     fun batchSplit(item: Song): McPlaysoundScan.SplitEstimate {
+        // 批量每桶下限 4000 与生成同口径，估算不拿
+        // 未 floor 的 cap 算文件数。
+        val cap = maxOf(bucketLineCap, 4000)
         val key = item.id + "|" + item.noteCount + "|" +
-            item.duration + "|" + bucketLineCap
+            item.duration + "|" + cap
         batchSplitCache[key]?.let { return it }
         if (batchSplitCache.size > 512) batchSplitCache.clear()
-        val result = McPlaysoundScan.splitEstimate(
+        val raw = McPlaysoundScan.splitEstimate(
             item.noteCount,
             (item.duration * 20).toInt(),
-            bucketLineCap = bucketLineCap.coerceIn(10, 9000),
+            bucketLineCap = cap,
+        )
+        // 合并单包每首文件 = 桶 + start + stop，
+        // 共享 manifest/tick.json/tick/sched 只算一次
+        // （batchTotalFiles 的 +4），警告按此口径。
+        val result = raw.copy(
+            fileCount = raw.bucketCount + 2,
+            warning = when {
+                raw.maxBucketLines > cap ->
+                    "单 tick 音符过量，单文件超上限，" +
+                        "已按整 tick 入桶不丢音。"
+                cap >= 6000 ->
+                    "每桶 $cap 行偏大：文件更少，但每 " +
+                        "tick 要逐行求值整桶，网易可能卡。"
+                else -> null
+            },
         )
         batchSplitCache[key] = result
         return result
     }
     fun batchTotalFiles(): Int =
-        batchSongs().sumOf { batchSplit(it).fileCount }
+        batchSongs().sumOf { batchSplit(it).bucketCount + 2 } + 4
     fun batchWarning(): String? {
-        // 批量内重名按生成有效名查（已清空走默认名）
-        val effective = batchSongs().map { batchCommand(it) }
-        if (effective.size != effective.toSet().size) {
-            return "指令名有重复：每首歌的 /function " +
-                "名字必须不同，先改掉重复的。"
+        // 批量内重名按生成有效名查（已清空走默认名），
+        // 点名哪两首；batch/batch_哈希保留名拦截。
+        val items = batchSongs()
+        val effective = items.map { batchCommand(it) }
+        for ((index, name) in effective.withIndex()) {
+            if (name == "batch" ||
+                Regex("batch_[0-9a-f]{6}").matches(name)
+            ) {
+                return "《${batchTitle(items[index])}》" +
+                    "指令名 $name 是批量合并保留名，" +
+                    "改曲名或自定义指令名。"
+            }
+            val prev = effective.indexOf(name)
+            if (prev < index) {
+                return "指令名重复：《${batchTitle(items[prev])}》" +
+                    "与《${batchTitle(items[index])}》" +
+                    "都是 /function $name，先改掉重复的。"
+            }
         }
         for (item in batchSongs()) {
             val custom = batchStoredCommand(item)
@@ -1659,7 +1721,7 @@ internal fun Ui2WorkshopPanel(
         }
     }
     // 智能拆分档随当前来源重算有效 cap：批量按总
-    // 复杂度、存档来源按扫描、单首按所选歌；生成
+    // 复杂度、存档来源按扫描、单首按工坊所选歌；生成
     // 前就同步，不等打开 06 才生效。custom 不动。
     val splitNotesNow = when {
         batchSongs().size >= 2 ->
@@ -1763,9 +1825,8 @@ internal fun Ui2WorkshopPanel(
                     onExport(copy, name, detail, recordKey) {
                         saved, message ->
                         if (saved) {
-                            status = "已保存「${message ?: name}」" +
-                                "，导出记录已落（同一生成件" +
-                                "重复保存只记一条）。"
+                            status =
+                                "已保存「${message ?: name}」"
                             statusError = false
                         } else {
                             status = "已生成但还没保存：" +
@@ -1847,15 +1908,18 @@ internal fun Ui2WorkshopPanel(
             try {
                 when (action) {
                     "repackage" -> {
+                        val displayName = entry.name.replace(
+                            Regex("[\\/:*?\"<>|]"), "_",
+                        ) + ".zip"
                         val out = withContext(Dispatchers.IO) {
                             val dir = File(
                                 context.cacheDir, "exports",
                             ).apply { mkdirs() }
-                            val target = File(
-                                dir,
-                                entry.name.replace(
-                                    Regex("[\\/:*?\"<>|]"), "_",
-                                ) + ".zip",
+                            // 唯一临时名：固定缓存名并发/
+                            // 重入会互相覆盖
+                            val target = File.createTempFile(
+                                "ws-repackage-",
+                                "-" + displayName, dir,
                             )
                             McArchiveImport.repackage(
                                 entry.dir, target,
@@ -1865,7 +1929,7 @@ internal fun Ui2WorkshopPanel(
                             "（${entry.encryptionLabel}），选择保存位置"
                         statusError = false
                         onExport(
-                            out, out.name,
+                            out, displayName,
                             "形式：存档副本 zip（不注入）；" +
                                 "位置：无塔，未注入任何内容；" +
                                 "加解密：进来" +
@@ -1876,8 +1940,7 @@ internal fun Ui2WorkshopPanel(
                                 "|" + entry.encryptionLabel,
                         ) { saved, message ->
                             status = if (saved) {
-                                "已保存「${message ?: out.name}」" +
-                                    "，导出记录已落。"
+                                "已保存「${message ?: displayName}」"
                             } else {
                                 "已打包但还没保存：" +
                                     (message ?: "已取消保存") +
@@ -2033,6 +2096,7 @@ internal fun Ui2WorkshopPanel(
                 var receiptWarnings: List<String> = emptyList()
                 var genBase = ""
                 var genNotes = 0
+                var displayName = ""
                 val out = withContext(Dispatchers.IO) {
                     val (files, receipt) = McPlaysoundScan
                         .makeExportFilesWithReceipt(
@@ -2048,8 +2112,11 @@ internal fun Ui2WorkshopPanel(
                         context.cacheDir, "exports",
                     ).apply { mkdirs() }
                     if (withBeatTableZip) {
-                        val zipFile = File(
-                            dir, "${receipt.base}-函数导入.zip",
+                        displayName =
+                            "${receipt.base}-函数导入.zip"
+                        val zipFile = File.createTempFile(
+                            "ws-archive-pack-",
+                            "-" + displayName, dir,
                         )
                         java.util.zip.ZipOutputStream(
                             zipFile.outputStream().buffered(),
@@ -2065,7 +2132,11 @@ internal fun Ui2WorkshopPanel(
                         zipFile
                     } else {
                         val fn = files[0]
-                        File(dir, fn.fileName).apply {
+                        displayName = fn.fileName
+                        File.createTempFile(
+                            "ws-archive-pack-",
+                            "-" + fn.fileName, dir,
+                        ).apply {
                             writeBytes(fn.bytes)
                         }
                     }
@@ -2082,9 +2153,9 @@ internal fun Ui2WorkshopPanel(
                     "$playCommand 播放，停止加 _stop。" +
                     receiptWarningText(receiptWarnings)
                 receipt = Ui2Receipt(
-                    sourceKey, outputName, out.name,
+                    sourceKey, outputName, displayName,
                     playCommand, detail,
-                    sourceLabel = "存档里已有的歌 · ${entry.name}",
+                    sourceLabel = "存档已有音乐 · ${entry.name}",
                     durationText = ui2DurationText(
                         scanned.durationTicks / 20.0,
                     ),
@@ -2100,11 +2171,11 @@ internal fun Ui2WorkshopPanel(
                         "$playCommand 播放，活动栏显示" +
                         "「$outputName」",
                     exportedWhat = if (withBeatTableZip) {
-                        "行为包与节拍表 zip：${out.name}"
+                        "函数行为包与节拍表 zip：$displayName"
                     } else {
-                        "函数行为包：${out.name}"
+                        "函数行为包：$displayName"
                     },
-                    injectedWhat = "未注入任何存档",
+                    injectedWhat = "未注入存档",
                     form = if (withBeatTableZip) {
                         "行为包 + 节拍表 zip"
                     } else {
@@ -2120,10 +2191,10 @@ internal fun Ui2WorkshopPanel(
                     kind = "archive-pack",
                     fingerprint = fingerprint,
                 )
-                retainExport(out, out.name, sourceKey)
+                retainExport(out, displayName, sourceKey)
                 status = detail
                 statusError = false
-                handOffExport(out, out.name)
+                handOffExport(out, displayName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -2179,9 +2250,22 @@ internal fun Ui2WorkshopPanel(
                         .sanitizeOutputName(
                             outputName, "playsound",
                         )
-                    val tmp = File(dir, "$base-注入前.zip")
-                    McArchiveImport.repackage(entry.dir, tmp)
-                    val out = File(dir, "$base-注入函数.zip")
+                    // 注入前后 zip 都用唯一临时名，
+                    // 固定缓存名并发/重入会互相覆盖
+                    val tmp = File.createTempFile(
+                        "ws-archive-before-",
+                        "-$base-注入前.zip", dir,
+                    )
+                    try {
+                        McArchiveImport.repackage(entry.dir, tmp)
+                    } catch (e: Throwable) {
+                        tmp.delete()
+                        throw e
+                    }
+                    val out = File.createTempFile(
+                        "ws-archive-inject-",
+                        "-$base-注入函数.zip", dir,
+                    )
                     val injected = McPlaysoundScan
                         .injectFunctionIntoSaveZip(
                             tmp, out, scanned, outputName,
@@ -2200,19 +2284,12 @@ internal fun Ui2WorkshopPanel(
                     tmp.delete()
                     Triple(out, grownKB, injected)
                 }
-                // 文件名与实际函数名同源（带内容哈希）
-                val named = File(
-                    pair.first.parentFile,
-                    "${pair.third.base}-注入函数.zip",
-                )
-                val outFile = if (named == pair.first ||
-                    pair.first.renameTo(named)
-                ) {
-                    named
-                } else {
-                    pair.first
-                }
-                val detail = "一步注入函数并导出存档成功" +
+                // 显示文件名与实际函数名同源（带内容
+                // 哈希），缓存文件本身是唯一临时名
+                val outFile = pair.first
+                val displayName =
+                    "${pair.third.base}-注入函数.zip"
+                val detail = "单首函数注入完成，已导出存档副本" +
                     "（自检回读通过：${pair.third.noteCount} 音 · " +
                     "${pair.third.bucketCount} 桶），文件增长约 " +
                     "${pair.second} KB；${pair.third.encryptionNote}；" +
@@ -2228,22 +2305,22 @@ internal fun Ui2WorkshopPanel(
                     "${pair.third.playCommand}_stop 停止。" +
                     receiptWarningText(pair.third.warnings)
                 receipt = Ui2Receipt(
-                    sourceKey, outputName, outFile.name,
+                    sourceKey, outputName, displayName,
                     pair.third.playCommand, detail,
-                    sourceLabel = "存档里已有的歌 · ${entry.name}",
+                    sourceLabel = "存档已有音乐 · ${entry.name}",
                     durationText = ui2DurationText(
                         scanned.durationTicks / 20.0,
                     ),
                     sizeText = "增长约 ${pair.second} KB · " +
                         "共 ${outFile.length() / 1024} KB",
-                    headline = "注入完成，已导出副本",
-                    method = "注入函数到存档副本",
+                    headline = "单首函数注入完成，已导出存档副本",
+                    method = "单首函数注入",
                     inGame = "进副本世界输入 " +
                         "${pair.third.playCommand} 播放，" +
                         "活动栏显示「$outputName」；" +
                         "原存档不动",
-                    exportedWhat = "注入后的存档副本：" +
-                        outFile.name,
+                    exportedWhat = "已导出存档副本：" +
+                        displayName,
                     injectedWhat = "函数行为包（${pair.third.noteCount} 音 · " +
                         "${pair.third.bucketCount} 桶，双写注册" +
                         "+命令开关）",
@@ -2256,10 +2333,10 @@ internal fun Ui2WorkshopPanel(
                     kind = "archive-inject",
                     fingerprint = fingerprint,
                 )
-                retainExport(outFile, outFile.name, sourceKey)
+                retainExport(outFile, displayName, sourceKey)
                 status = detail
                 statusError = false
-                handOffExport(outFile, outFile.name)
+                handOffExport(outFile, displayName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -2296,7 +2373,7 @@ internal fun Ui2WorkshopPanel(
         mixerConfirmed = false
         mismatchKey = ""
         injectRetry = null
-        // 切歌清上一首的 status（只在所选歌来源下；
+        // 切歌清上一首的 status（只在工坊所选歌来源下；
         // 存档来源的状态不被后台切歌清掉）
         if (sourceKind == Ui2SourceKind.SONG) {
             status = null
@@ -2370,7 +2447,8 @@ internal fun Ui2WorkshopPanel(
             title = songExportTitle()
                 .filter { it.code >= 0x20 && it.code != 0x7F }
                 .trim().take(512).ifBlank { "音乐" },
-            structureName = "mystructure:音乐",
+            structureName = structureNameText
+                .ifBlank { "mystructure:音乐" },
             layout = layout,
             side = sideValue.coerceIn(2, 2048),
             mutedChannels = (mutedVoices + mixerMuted)
@@ -2466,10 +2544,25 @@ internal fun Ui2WorkshopPanel(
                         ),
                         syntaxAutoDetect =
                             commandStyle == CommandStyle.FOLLOW,
+                        // 与生成同口径 floor，防回执假过期
+                        bucketLineCap =
+                            maxOf(bucketLineCap, 4000),
                     ),
                     encryptionExplicit =
                         saveEncryptionExplicit,
                 )
+            "batch-tower" -> ui2BatchFingerprint(
+                kind = Ui2ExportKind.INJECT,
+                entries = batchSongs().map { item ->
+                    "${item.id}\u001e${batchTitle(item)}\u001e"
+                },
+                shared = optionsFor(16).copy(
+                    syntax = effectiveSyntax(
+                        Ui2ExportKind.INJECT,
+                    ),
+                ),
+                encryptionExplicit = saveEncryptionExplicit,
+            )
             "batch-structure" -> ui2BatchFingerprint(
                 kind = Ui2ExportKind.STRUCTURE,
                 entries = batchSongs().map { item ->
@@ -2571,9 +2664,10 @@ internal fun Ui2WorkshopPanel(
     }
 
 
-    /** 批量函数注入（06 多选）：勾选多首歌
-     * 依次注入同一存档副本链，每首各自曲名/指令名/
-     * 文件拆分；任一首失败整批不发布。 */
+    /** 批量函数注入（06 多选）：勾选多首歌合并为
+     *  一个函数行为包一次注入同一存档副本，共享
+     *  调度；每首各自曲名/指令名，任一首失败
+     *  整批不发布。 */
     fun startBatchExport(saveFile: File): Boolean {
         // 生成前强制重读：曲库改的名以 prefs 为准，
         // 不拿工坊内存旧名批量注入
@@ -2585,7 +2679,7 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         batchWarning()?.let { warning ->
-            if ("重复" in warning ||
+            if ("重复" in warning || "保留名" in warning ||
                 ("指令名" in warning && "文件" !in warning)
             ) {
                 status = warning
@@ -2624,7 +2718,7 @@ internal fun Ui2WorkshopPanel(
             batchStoredCommand(it)?.takeIf { c -> c.isNotBlank() }
         }
         val eff = effectiveSyntax(kind)
-        // 批量文件预算：每桶至少 4000 行防多包多文件
+        // 批量文件预算：每桶至少 4000 行防多文件
         // 卡网易加载资源（真机 5 首卡死）
         val cap = maxOf(bucketLineCap, 4000)
         val totalFiles = batchTotalFiles()
@@ -2650,7 +2744,6 @@ internal fun Ui2WorkshopPanel(
         status = null
         exportJob = Ui2WorkshopExportStore.scope.launch {
             var pendingFile: File? = null
-            val temps = mutableListOf<File>()
             try {
                 val out = withContext(Dispatchers.Default) {
                     val dir = File(context.cacheDir, "exports")
@@ -2665,13 +2758,11 @@ internal fun Ui2WorkshopPanel(
                         "-$base-批量注入函数.zip", dir,
                     )
                     pendingFile = target
-                    var currentSave = saveFile
-                    val bases = mutableListOf<String>()
-                    var totalNotes = 0
-                    var totalBuckets = 0
-                    var lastSyntax = eff
-                    var batchEncryption = ""
-                    items.forEachIndexed { index, item ->
+                    // 先解析全部并组装合并输入，base
+                    // 重复/owner 撞号在注入前拦截，
+                    // 不再逐首链式重 zip。
+                    val inputs = items.mapIndexed {
+                            index, item ->
                         val file = item.file
                             ?: throw IllegalArgumentException(
                                 "《${titles[index]}》没有本地文件",
@@ -2686,7 +2777,8 @@ internal fun Ui2WorkshopPanel(
                         stage = "批量函数注入 " +
                             "${index + 1}/${items.size}" +
                             "《${titles[index]}》解析中…"
-                        progress = index.toFloat() / items.size
+                        progress = index.toFloat() /
+                            items.size * 0.5f
                         val parsedSong = parseWorkshopSong(
                             file.readBytes(), file.name,
                             knownNoteCount = item.noteCount,
@@ -2723,77 +2815,78 @@ internal fun Ui2WorkshopPanel(
                                         0
                                     },
                             ).copy(droppedZeroVolume = dropped)
-                        val isLast = index == items.lastIndex
-                        val stepOut = if (isLast) {
-                            target
-                        } else {
-                            File.createTempFile(
-                                "ws-batch-step-", ".zip", dir,
-                            ).also { temps += it }
-                        }
-                        stage = "批量函数注入 " +
-                            "${index + 1}/${items.size}" +
-                            "《${titles[index]}》注入中…"
-                        val injected = McPlaysoundScan
-                            .injectFunctionIntoSaveZip(
-                                currentSave, stepOut, result,
-                                titles[index],
-                                syntax = eff,
-                                syntaxAutoDetect =
-                                    commandStyle ==
-                                    CommandStyle.FOLLOW,
-                                displayName = titles[index],
-                                customCommandName =
-                                    customs[index],
-                                bucketLineCap = cap,
-                            )
-                        if (injected.base in bases) {
-                            throw IllegalArgumentException(
-                                "批量注入函数名重复：" +
-                                    injected.playCommand +
-                                    "，请改曲名或指令名",
-                            )
-                        }
-                        batchEncryption =
-                            injected.encryptionNote
-                        bases += injected.base
-                        totalNotes += injected.noteCount
-                        totalBuckets += injected.bucketCount
-                        lastSyntax = injected.syntax
-                        currentSave = stepOut
-                        progress =
-                            (index + 1).toFloat() / items.size
+                        McPlaysoundScan.BatchSongInput(
+                            result = result,
+                            outputName = titles[index],
+                            displayName = titles[index],
+                            customCommandName = customs[index],
+                        )
                     }
-                    Triple(
-                        target,
-                        bases.toList(),
-                        Triple(
-                            totalNotes, totalBuckets,
-                            lastSyntax to batchEncryption,
-                        ),
-                    )
+                    val previewBases = inputs.map { input ->
+                        McPlaysoundScan.previewBase(
+                            input.result, input.outputName,
+                            eff, input.customCommandName,
+                        )
+                    }
+                    McPlaysoundScan.batchBaseError(
+                        previewBases, titles,
+                    )?.let {
+                        throw IllegalArgumentException(it)
+                    }
+                    stage = "批量函数注入：${items.size} 首" +
+                        "合并单包注入中…"
+                    progress = 0.5f
+                    val injected = McPlaysoundScan
+                        .injectBatchFunctionIntoSaveZip(
+                            saveFile, target, inputs,
+                            syntax = eff,
+                            syntaxAutoDetect =
+                                commandStyle ==
+                                CommandStyle.FOLLOW,
+                            bucketLineCap = cap,
+                        )
+                    progress = 1f
+                    target to injected
                 }
+                val injected = out.second
                 val fileName = MusicExporter
                     .sanitizeFileBase(
                         saveFile.nameWithoutExtension, "存档",
                     ) + "-批量注入函数-" +
-                    if (out.third.third.first ==
+                    if (injected.syntax ==
                         CommandSyntax.INTERNATIONAL
                     ) {
                         "国际新语法"
                     } else {
                         "网易旧语法"
                     } + ".zip"
-                val commands = out.second.map {
-                    "/function $it"
+                val commands = injected.songs.map {
+                    it.playCommand
                 }
+                val songLines = injected.songs
+                    .mapIndexed { index, song ->
+                        "《${titles[index]}》${song.playCommand}" +
+                            "（${song.noteCount} 音 · " +
+                            "${song.bucketCount} 桶）"
+                    }
+                val allWarnings = injected.warnings +
+                    injected.songs.flatMapIndexed {
+                            index, song ->
+                        song.warnings.map {
+                            "《${titles[index]}》$it"
+                        }
+                    }
                 val detail = "批量函数注入完成：${items.size} 首" +
-                    "一次注入同一存档副本，共 " +
-                    "${out.third.first} 音 · " +
-                    "${out.third.second} 桶 · 约 $totalFiles 个文件。" +
-                    "进世界分别输入 " +
+                    "合并为一个函数行为包 " +
+                    "mcw_${injected.batchBase}（共享调度），" +
+                    "共 ${injected.totalNotes} 音 · " +
+                    "${injected.totalBuckets} 桶 · " +
+                    "约 $totalFiles 个文件。" +
+                    songLines.joinToString("、") +
+                    "。进世界分别输入 " +
                     commands.joinToString("、") +
-                    " 播放，原存档不动。"
+                    " 播放，原存档不动。" +
+                    receiptWarningText(allWarnings)
                 receipt = Ui2Receipt(
                     sourceKey,
                     "${items.size} 首歌批量注入",
@@ -2801,26 +2894,26 @@ internal fun Ui2WorkshopPanel(
                     commands.firstOrNull(),
                     detail,
                     sourceLabel = "批量函数注入 · " +
-                        items.joinToString("、") {
-                            batchTitle(it)
-                        },
+                        titles.joinToString("、"),
                     sizeText = "共 ${out.first.length() / 1024} KB",
-                    headline = "批量函数注入完成，已导出副本",
-                    method = "批量函数注入多首歌到同一存档副本",
+                    headline = "批量函数注入完成，已导出存档副本",
+                    method = "批量函数注入（合并单包共享调度）",
                     inGame = "进副本世界分别输入 " +
                         commands.joinToString("、") +
                         " 播放，活动栏显示各自曲名；" +
                         "原存档不动",
-                    exportedWhat = "批量注入后的存档副本：$fileName",
-                    injectedWhat = "${items.size} 个函数行为包" +
-                        "（共 ${out.third.first} 音 · " +
-                        "${out.third.second} 桶，双写注册" +
-                        "+命令开关）",
+                    exportedWhat = "已导出存档副本：$fileName",
+                    injectedWhat = "一个合并函数行为包 " +
+                        "mcw_${injected.batchBase}（" +
+                        songLines.joinToString("、") +
+                        "；共 ${injected.totalNotes} 音 · " +
+                        "${injected.totalBuckets} 桶，" +
+                        "双写注册+命令开关）",
                     form = "批量函数注入存档副本 zip" +
-                        "（${items.size} 首）",
-                    location = "无塔：函数行为包注入，" +
+                        "（${items.size} 首合并单包）",
+                    location = "无塔：合并函数行为包注入，" +
                         "不占世界坐标",
-                    encryption = out.third.third.second +
+                    encryption = injected.encryptionNote +
                         "；全程未实际加密/解密，db " +
                         "跟随原存档",
                     kind = kind.name,
@@ -2841,7 +2934,6 @@ internal fun Ui2WorkshopPanel(
                     "（整批未发布，原存档不动）"
                 statusError = true
             } finally {
-                temps.forEach { it.delete() }
                 exporting = false
                 exportJob = null
             }
@@ -2856,6 +2948,20 @@ internal fun Ui2WorkshopPanel(
         val items = batchSongs()
         if (items.size < 2) {
             status = "塔批量注入至少勾选 2 首歌"
+            statusError = true
+            return false
+        }
+        MusicExporter.structureNameError(
+            structureNameText,
+        )?.let {
+            status = it
+            statusError = true
+            return false
+        }
+        if (presetEnabled && items.size > 36) {
+            status = "塔批量预置格位超限：${items.size} 首" +
+                "超过背包 36 格，每首一个预置方块" +
+                "放不下；减少勾选或关背包预置再注入。"
             statusError = true
             return false
         }
@@ -2911,6 +3017,32 @@ internal fun Ui2WorkshopPanel(
                     val usedNames = mutableSetOf<String>()
                     val lines = mutableListOf<String>()
                     var cursorX: Int? = null
+                    // 格位逐首错格：基格起按序取背包
+                    // 空位，全批不同格；扫不到占用
+                    // 明示按顺序分配。
+                    val presetBase = optionsFor(16)
+                        .inventoryPreset
+                    val occupied = if (presetBase.enabled) {
+                        MusicExporter
+                            .saveInventoryOccupiedSlots(saveFile)
+                    } else {
+                        emptySet()
+                    }
+                    if (presetBase.enabled &&
+                        occupied == null
+                    ) {
+                        lines += "背包占用没扫出来，预置" +
+                            "格位按基格顺序分配（可能覆盖" +
+                            "原有物品）"
+                    }
+                    val presetSlots = if (presetBase.enabled) {
+                        MusicExporter.batchPresetSlots(
+                            presetBase.slot, items.size,
+                            occupied ?: emptySet(),
+                        )
+                    } else {
+                        List(items.size) { -1 }
+                    }
                     items.forEachIndexed { index, item ->
                         val file = item.file
                             ?: throw IllegalArgumentException(
@@ -2939,13 +3071,17 @@ internal fun Ui2WorkshopPanel(
                         var sName = MusicExporter
                             .effectiveStructureName(baseOpts)
                         var sSuffix = 2
-                        while (sName in usedNames) {
+                        while (MusicExporter
+                                .normalizedNameKey(sName) in
+                            usedNames
+                        ) {
                             sName = MusicExporter
                                 .effectiveStructureName(baseOpts) +
                                 "-$sSuffix"
                             sSuffix++
                         }
-                        usedNames += sName
+                        usedNames += MusicExporter
+                            .normalizedNameKey(sName)
                         val est = MusicExporter.estimate(
                             parsedSong, baseOpts,
                         )
@@ -2968,6 +3104,7 @@ internal fun Ui2WorkshopPanel(
                         val originX = cursorX ?: origin0.first
                         cursorX = originX + est.sizeX + 16
                         val preset = baseOpts.inventoryPreset
+                        val slot = presetSlots[index]
                         val opts = baseOpts.copy(
                             structureName = sName,
                             towerOriginCustom = true,
@@ -2976,7 +3113,11 @@ internal fun Ui2WorkshopPanel(
                             towerZ = origin0.third,
                             inventoryPreset = preset.copy(
                                 structureName = "",
-                                slot = (preset.slot + index) % 36,
+                                slot = if (slot >= 0) {
+                                    slot
+                                } else {
+                                    preset.slot
+                                },
                             ),
                         )
                         val isLast = index == items.lastIndex
@@ -3012,7 +3153,12 @@ internal fun Ui2WorkshopPanel(
                         lines += "《${titles[index]}》结构名 " +
                             "$sName，坐标 X $originX " +
                             "Y ${origin0.second} " +
-                            "Z ${origin0.third}"
+                            "Z ${origin0.third}，" +
+                            if (slot >= 0) {
+                                "背包预置第 ${slot + 1} 格"
+                            } else {
+                                "未开启背包预置"
+                            }
                         currentSave = stepOut
                         progress =
                             (index + 1).toFloat() / items.size
@@ -3038,13 +3184,14 @@ internal fun Ui2WorkshopPanel(
                             batchTitle(it)
                         },
                     sizeText = "共 ${out.first.length() / 1024} KB",
-                    headline = "塔批量注入完成，已导出副本",
-                    method = "塔批量注入多首歌到同一存档副本",
+                    headline = "塔批量注入完成，已导出存档副本",
+                    method = "塔批量注入",
                     inGame = "进副本世界用各自结构方块" +
                         "按回执坐标逐个加载；原存档不动",
-                    exportedWhat = "塔批量注入后的存档副本：$fileName",
+                    exportedWhat = "已导出存档副本：$fileName",
                     injectedWhat = "${items.size} 座命令方块塔" +
-                        "（结构名各按曲名、坐标错开）",
+                        "（结构名逐首唯一、坐标错开、" +
+                        "预置格位逐首错格）",
                     form = "塔批量注入存档副本 zip" +
                         "（${items.size} 首）",
                     location = out.second.joinToString("；"),
@@ -3083,6 +3230,13 @@ internal fun Ui2WorkshopPanel(
         val items = batchSongs()
         if (items.size < 2) {
             status = "批量结构至少勾选 2 首歌"
+            statusError = true
+            return false
+        }
+        MusicExporter.structureNameError(
+            structureNameText,
+        )?.let {
+            status = it
             statusError = true
             return false
         }
@@ -3140,6 +3294,7 @@ internal fun Ui2WorkshopPanel(
                     val usedStructureNames = mutableSetOf<String>()
                     var totalBlocks = 0
                     val structSizes = mutableListOf<String>()
+                    val structNames = mutableListOf<String>()
                     var totalEvents = 0
                     items.forEachIndexed { index, item ->
                         val file = item.file
@@ -3177,13 +3332,19 @@ internal fun Ui2WorkshopPanel(
                         var sName = MusicExporter
                             .effectiveStructureName(baseOpts)
                         var sSuffix = 2
-                        while (sName in usedStructureNames) {
+                        while (MusicExporter
+                                .normalizedNameKey(sName) in
+                            usedStructureNames
+                        ) {
                             sName = MusicExporter
                                 .effectiveStructureName(baseOpts) +
                                 "-$sSuffix"
                             sSuffix++
                         }
-                        usedStructureNames += sName
+                        usedStructureNames += MusicExporter
+                            .normalizedNameKey(sName)
+                        structNames +=
+                            "《${titles[index]}》$sName"
                         val opts = baseOpts.copy(
                             structureName = sName,
                             inventoryPreset = baseOpts
@@ -3234,12 +3395,16 @@ internal fun Ui2WorkshopPanel(
                             ) + "-$tag"
                         var name = "$stem.mcstructure"
                         var suffix = 2
-                        while (name in usedNames) {
+                        while (MusicExporter
+                                .normalizedNameKey(name) in
+                            usedNames
+                        ) {
                             name =
                                 "$stem-$suffix.mcstructure"
                             suffix++
                         }
-                        usedNames += name
+                        usedNames += MusicExporter
+                            .normalizedNameKey(name)
                         entries += name to bytes
                         totalBlocks += est.blocks
                         structSizes += titles[index] +
@@ -3308,7 +3473,11 @@ internal fun Ui2WorkshopPanel(
                         entries.map { it.first },
                         Triple(
                             totalBlocks, totalEvents,
-                            receipt to structSizes.toList(),
+                            Triple(
+                                receipt,
+                                structSizes.toList(),
+                                structNames.toList(),
+                            ),
                         ),
                     )
                 }
@@ -3319,8 +3488,12 @@ internal fun Ui2WorkshopPanel(
                     "${out.third.first} 块 · " +
                     "${out.third.second} 命令 · " +
                     "${out.first.length() / 1024} KB · " +
-                    "SHA ${out.third.third.first.shortSha}" +
-                    "（已回读校验）。解压后逐个用" +
+                    "SHA ${out.third.third.first.shortSha}，" +
+                    "结构名 " +
+                    out.third.third.third.joinToString("、") +
+                    "。" +
+                    "（已回读校验，未注入存档）。" +
+                    "解压后逐个用" +
                     "结构方块加载进存档（一个结构" +
                     "方块一次加载一个结构）。"
                 receipt = Ui2Receipt(
@@ -3342,12 +3515,14 @@ internal fun Ui2WorkshopPanel(
                     exportedWhat = "结构批量包：$fileName" +
                         "（内含 ${names.size} 个 " +
                         ".mcstructure）",
-                    injectedWhat = "未注入任何存档",
+                    injectedWhat = "未注入存档",
                     form = "批量结构 zip（内含 " +
                         "${names.size} 个 .mcstructure）",
                     location = "无固定世界坐标：结构" +
-                        "靠结构方块加载时定位；占地" +
-                        "尺寸 " +
+                        "靠结构方块加载时定位；结构名 " +
+                        out.third.third.third
+                            .joinToString("、") +
+                        "；占地尺寸 " +
                         out.third.third.second
                             .joinToString("、"),
                     encryption = "结构文件无 db：" +
@@ -3382,8 +3557,8 @@ internal fun Ui2WorkshopPanel(
 
     fun startExport(kind: Ui2ExportKind, saveFile: File? = null): Boolean {
         if (sourceKind != Ui2SourceKind.SONG) {
-            status = "当前来源是存档里已有的歌，" +
-                "所选歌的导出已停用；切回所选歌再导"
+            status = "当前来源是存档已有音乐，" +
+                "工坊所选歌的导出已停用；切回工坊所选歌再导"
             statusError = true
             return false
         }
@@ -3416,6 +3591,19 @@ internal fun Ui2WorkshopPanel(
                 selfSongId = song?.id,
                 existing =
                     ui2ExistingFunctionsInZip(saveFile).first,
+            )?.let {
+                status = it
+                statusError = true
+                return false
+            }
+        }
+        if (kind == Ui2ExportKind.STRUCTURE ||
+            kind == Ui2ExportKind.INJECT ||
+            kind == Ui2ExportKind.FLAT_ZIP ||
+            kind == Ui2ExportKind.MCWORLD
+        ) {
+            MusicExporter.structureNameError(
+                structureNameText,
             )?.let {
                 status = it
                 statusError = true
@@ -3715,7 +3903,7 @@ internal fun Ui2WorkshopPanel(
                             val grownKB = ((cacheFile.length() -
                                 save.length()).coerceAtLeast(0) /
                                 1024)
-                            injectNote = "一步注入函数并导出存档成功" +
+                            injectNote = "单首函数注入完成，已导出存档副本" +
                                 "（自检回读通过：${injected.noteCount} 音 · " +
                                 "${injected.bucketCount} 桶），" +
                                 "文件增长约 $grownKB KB；" +
@@ -3888,7 +4076,12 @@ internal fun Ui2WorkshopPanel(
                                 "结构 .mcstructure"
                             exportLocation =
                                 "无固定世界坐标：靠结构" +
-                                "方块加载定位；占地尺寸 " +
+                                "方块加载定位；结构名 " +
+                                MusicExporter
+                                    .effectiveStructureName(
+                                        options,
+                                    ) +
+                                "；占地尺寸 " +
                                 "${est?.sizeX}×" +
                                 "${est?.sizeY}×" +
                                 "${est?.sizeZ}"
@@ -3993,11 +4186,17 @@ internal fun Ui2WorkshopPanel(
                         " · ${expectedEstimate?.blocks} 块 · "
                     } +
                     "${finalReceipt.sizeBytes / 1024} KB · " +
-                    "SHA ${finalReceipt.shortSha}（已回读校验）"
+                    "SHA ${finalReceipt.shortSha}（已回读校验）" +
+                    if (kind == Ui2ExportKind.STRUCTURE) {
+                        "，结构名 " + MusicExporter
+                            .effectiveStructureName(options)
+                    } else {
+                        ""
+                    }
                 receipt = Ui2Receipt(
                     exportSourceKey, rawTitle, actualFileName,
                     actualPlayCommand, detail,
-                    sourceLabel = "所选歌",
+                    sourceLabel = "工坊所选歌 · $rawTitle",
                     durationText = ui2DurationText(
                         current.durationSec,
                     ),
@@ -4007,9 +4206,10 @@ internal fun Ui2WorkshopPanel(
                         "${finalReceipt.sizeBytes / 1024} KB · " +
                         "SHA ${finalReceipt.shortSha}",
                     headline = when (kind) {
-                        Ui2ExportKind.INJECT,
+                        Ui2ExportKind.INJECT ->
+                            "塔注入完成，已导出存档副本"
                         Ui2ExportKind.INJECT_FUNCTION ->
-                            "注入完成，已导出副本"
+                            "单首函数注入完成，已导出存档副本"
                         else -> "导出完成，未注入存档"
                     },
                     method = kind.label,
@@ -4037,7 +4237,7 @@ internal fun Ui2WorkshopPanel(
                     exportedWhat = when (kind) {
                         Ui2ExportKind.INJECT,
                         Ui2ExportKind.INJECT_FUNCTION ->
-                            "注入后的存档副本：" +
+                            "已导出存档副本：" +
                                 actualFileName
                         Ui2ExportKind.FUNCTION_PACK ->
                             "函数行为包：" + actualFileName
@@ -4052,7 +4252,7 @@ internal fun Ui2WorkshopPanel(
                         Ui2ExportKind.INJECT ->
                             "命令方块音乐塔" +
                                 "（${expectedEstimate?.blocks} 块）"
-                        else -> "未注入任何存档"
+                        else -> "未注入存档"
                     },
                     form = exportForm,
                     location = exportLocation,
@@ -4092,7 +4292,7 @@ internal fun Ui2WorkshopPanel(
                             )
                             status = (status ?: "") + "；" +
                                 result.note +
-                                "；导出记录已落。"
+                                "。"
                         }
                         is ci.kz.kotiya.midiplayer.workshop
                             .McDirectImport.Result.Installed -> {
@@ -4107,8 +4307,7 @@ internal fun Ui2WorkshopPanel(
                             status = (status ?: "") +
                                 "；已直接导入 MC 世界：" +
                                 result.dir.name +
-                                "，进游戏世界列表；" +
-                                "导出记录已落。"
+                                "，进游戏世界列表"
                         }
                         is ci.kz.kotiya.midiplayer.workshop
                             .McDirectImport.Result.Failed -> {
@@ -4124,7 +4323,7 @@ internal fun Ui2WorkshopPanel(
                             Ui2ExportKind.STRUCTURE ->
                                 "；结构文件不支持直接导入，改走保存文件"
                             Ui2ExportKind.FUNCTION_PACK ->
-                                "；函数包需在游戏内导入启用，改走保存文件"
+                                "；函数行为包需在游戏内导入启用，改走保存文件"
                             Ui2ExportKind.INJECT_FUNCTION ->
                                 "；注入函数存档改走保存文件"
                             else -> ""
@@ -4468,22 +4667,75 @@ internal fun Ui2WorkshopPanel(
         } else {
             null
         }
+        // 曲目+指令清单：前 5 首 + 等 N 首，
+        // 列表限高滚动；警告置顶，删语法/加密长段
+        val dialogLines = when {
+            pendingInjectKind ==
+                Ui2ExportKind.BATCH_INJECT_FUNCTION -> {
+                val all = batchSongs()
+                all.take(5).map {
+                    "《${batchTitle(it)}》" +
+                        "/function ${batchCommand(it)}"
+                } + if (all.size > 5) {
+                    listOf("等 ${all.size} 首")
+                } else {
+                    emptyList()
+                }
+            }
+            pendingInjectKind ==
+                Ui2ExportKind.INJECT_FUNCTION ->
+                listOf(
+                    "《${songExportTitle()}》" +
+                        (previewBase?.let {
+                            "/function $it"
+                        } ?: ""),
+                )
+            batchSongs().size >= 2 -> {
+                val all = batchSongs()
+                all.take(5).map {
+                    "《${batchTitle(it)}》结构名 " +
+                        MusicExporter.effectiveStructureName(
+                            optionsFor(16).copy(
+                                title = batchTitle(it),
+                            ),
+                        )
+                } + if (all.size > 5) {
+                    listOf("等 ${all.size} 首")
+                } else {
+                    emptyList()
+                }
+            }
+            else -> listOf(
+                "《${songExportTitle()}》结构名 " +
+                    MusicExporter.effectiveStructureName(
+                        optionsFor(16),
+                    ),
+            )
+        }
+        val dialogWidth = minOf(
+            560.dp,
+            (LocalConfiguration.current.screenWidthDp - 48)
+                .coerceAtLeast(240).dp,
+        )
         MochiDialog(
             visible = true,
             onDismissRequest = {
                 consumedSavePick = pick.second
                 pendingInject = null
             },
-            title = if (pendingInjectKind ==
-                Ui2ExportKind.BATCH_INJECT_FUNCTION
-            ) {
-                "批量函数注入存档副本？"
-            } else {
-                "注入存档副本？"
+            title = when {
+                pendingInjectKind ==
+                    Ui2ExportKind.BATCH_INJECT_FUNCTION ->
+                    "批量函数注入存档副本？"
+                pendingInjectKind ==
+                    Ui2ExportKind.INJECT_FUNCTION ->
+                    "单首函数注入存档副本？"
+                batchSongs().size >= 2 ->
+                    "塔批量注入存档副本？"
+                else -> "塔注入存档副本？"
             },
             message =
-                // 重名/重复替换置顶：旧版警告埋在长文
-                // 末尾看不见，只见确认灰着点不动
+                // 警告置顶：重名/重复注入/批量警告
                 (dialogDuplicate?.let { "⚠ $it\n" } ?: "") +
                     if (dialogDuplicate == null &&
                         dialogRepeatNames.isNotEmpty()
@@ -4497,68 +4749,16 @@ internal fun Ui2WorkshopPanel(
                     } else {
                         ""
                     } +
-                    "存档：${saveFile.name}\n" +
                     if (pendingInjectKind ==
                         Ui2ExportKind.BATCH_INJECT_FUNCTION
                     ) {
-                        "方式：批量函数注入（06 多选）" +
-                            "\n已选 " +
-                            "${batchSongs().size} 首 · 约 " +
-                            "${batchTotalFiles()} 个文件\n" +
-                            batchSongs().joinToString("\n") {
-                                "《${batchTitle(it)}》" +
-                                    "/function ${batchCommand(it)}"
-                            } + "\n" +
-                            (batchWarning()?.let { "$it\n" }
-                                ?: "")
-                    } else {
-                        "来源：所选歌\n" +
-                            "曲目：${songExportTitle()}\n"
-                    } +
-                    if (pendingInjectKind ==
-                        Ui2ExportKind.INJECT_FUNCTION
-                    ) {
-                        previewBase?.let {
-                            "播放指令：/function $it\n"
-                        } ?: ""
-                    } else {
-                        "方式：注入命令方块音乐塔，" +
-                            "进副本世界按按钮播放\n"
-                    } +
-                    if (pendingInjectKind ==
-                        Ui2ExportKind.INJECT_FUNCTION
-                    ) {
-                        "方式：一步注入函数并导出存档副本" +
-                            "（双写行为包注册、打开命令开关、" +
-                            "加密跟随原存档）\n"
+                        batchWarning()?.let { "⚠ $it\n" }
+                            ?: ""
                     } else {
                         ""
                     } +
-                    "语法：" + if (
-                        effectiveSyntax(Ui2ExportKind.INJECT) ==
-                        CommandSyntax.INTERNATIONAL
-                    ) {
-                        "国际新语法"
-                    } else {
-                        "网易旧语法"
-                    } + if (commandStyle == CommandStyle.FOLLOW) {
-                        "（跟随格式，注入时探测存档平台）"
-                    } else {
-                        "（按你的显式选择，不强制改写）"
-                    } + "\n存档加密：自动识别（加密/解密均可），副本" +
-                    if (!saveEncryptionExplicit) {
-                        "默认跟随原存档（原存档加密则保持加密，" +
-                            "明文则保持明文；想改先在导出设置里" +
-                            "点选明文/加密）"
-                    } else if (
-                        saveEncryption == SaveEncryption.ENCRYPTED
-                    ) {
-                        "按你的显式选择加密" +
-                            "（沿用原存档密钥，明文输入用默认密钥）"
-                    } else {
-                        "按你的显式选择解密（明文 db）"
-                    } +
-                    "\n原存档不动，生成注入副本后另选保存位置。",
+                    "存档：${saveFile.name}\n" +
+                    "原存档不动，生成副本后另选保存位置。",
             dismissOnOutsideTap = true,
             actions = persistentListOf(
                 MochiDialogAction(
@@ -4601,27 +4801,43 @@ internal fun Ui2WorkshopPanel(
                 },
             ),
         ) {
-            parseWarning?.let {
-                Text(
-                    "⚠ $it",
-                    color = WsWarn, fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+            Column(
+                modifier = Modifier
+                    .widthIn(max = dialogWidth)
+                    .heightIn(max = 180.dp)
+                    .scrollEdgeFadeVertical(),
+                verticalArrangement =
+                    Arrangement.spacedBy(4.dp),
+            ) {
+                parseWarning?.let {
+                    Text(
+                        "⚠ $it",
+                        color = WsWarn, fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                dialogLines.forEach { line ->
+                    Text(
+                        line,
+                        color = Win.TextMain,
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
     }
 
-    // 平板化：宽窗（>=760dp）左步骤轨 + 右详情分区，
+    // 平板化：宽窗（>=700dp）左步骤轨 + 右详情分区，
     // 窄窗/竖屏保持单列层叠卡；步骤内容同一份接线。
-    // 步骤轨/内边距/详情列数随窗宽分档：旧版 760dp 就固定
+    // 步骤轨/内边距/详情列数随窗宽分档：旧版 700dp 就固定
     // 304dp 轨+详情双列，详情只剩约 390dp 双列互相挤；
     // 1400dp 又仍双列大片浪费。
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp
+        val wide = maxWidth >= 700.dp
         val railW = when {
             maxWidth >= 1400.dp -> 336.dp
             maxWidth >= 1080.dp -> 304.dp
-            else -> 248.dp
+            else -> 232.dp
         }
         // 左右边距统一 20（窄窗靠顶栏收纳保标题，不靠缩边距）
         val pagePad = ShellTokens.PageMargin
@@ -4737,8 +4953,8 @@ internal fun Ui2WorkshopPanel(
                 index in 2..4
             ) {
                 Text(
-                    "当前来源是存档里已有的歌：声部/布局/" +
-                        "模拟器只对所选歌生效，这一步不参与" +
+                    "当前来源是存档已有音乐：声部/布局/" +
+                        "模拟器只对工坊所选歌生效，这一步不参与" +
                         "生成。换方式后才会显示。",
                     color = WsOrangeText,
                     fontSize = if (wide) 14.sp else 13.sp,
@@ -4749,8 +4965,8 @@ internal fun Ui2WorkshopPanel(
                         // 存档来源：导入→选一个存档→扫描。
                         // 其余存档只作选择项，不各带一套按钮。
                         Text(
-                            "识别存档里已有的 playsound 歌，" +
-                                "不注入所选歌。加密/明文自动" +
+                            "识别存档已有音乐，" +
+                                "不注入工坊所选歌。加密/明文自动" +
                                 "识别，原包不动。",
                             color = wsInk(0.8f),
                             fontSize = 12.sp,
@@ -4916,7 +5132,7 @@ internal fun Ui2WorkshopPanel(
                             fontSize = 12.sp,
                         )
                         // 导入曲名只读对照；自定义名只有
-                        // 06 步一份，默认已填所选歌原名。
+                        // 06 步一份，默认已填工坊所选歌原名。
                         Text(
                             "导入曲名：" + (parsed?.trackNames
                                 ?.firstOrNull()?.takeIf {
@@ -5492,6 +5708,62 @@ internal fun Ui2WorkshopPanel(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(8.dp))
+                    Text(
+                        "结构名（命名空间:名称）",
+                        color = wsInk(0.8f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    MochiTextField(
+                        value = structureNameText,
+                        onValueChange = {
+                            structureNameText = it.take(64)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "mystructure:音乐",
+                        singleLine = true,
+                        clearButton = false,
+                        textStyle = TextStyle(
+                            color = WsInk,
+                            fontSize = 14.sp,
+                        ),
+                        colors = MochiTextFieldDefaults.colors(
+                            container = WsFieldFill,
+                            content = WsInk,
+                            placeholder = wsInk(0.75f),
+                            cursor = WsInk,
+                            icon = wsInk(0.75f),
+                            supporting = wsInk(0.75f),
+                        ),
+                    )
+                    Text(
+                        MusicExporter.structureNameError(
+                            structureNameText,
+                        ) ?: (
+                            "实际结构名：" +
+                                MusicExporter
+                                    .effectiveStructureName(
+                                        optionsFor(16),
+                                    ) +
+                                if (structureNameText.isBlank()) {
+                                    "（空=按曲名智能生成）"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        color = if (
+                            MusicExporter.structureNameError(
+                                structureNameText,
+                            ) != null
+                        ) {
+                            WsDanger
+                        } else {
+                            wsInk(0.75f)
+                        },
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Ui2SwitchRow(
                         "背包预置方块",
                         "结构文件不带预置",
@@ -5619,7 +5891,7 @@ internal fun Ui2WorkshopPanel(
                     // 06 多选批量：只显多选控件，
                     // 单选控件一律不出现。
                     Text(
-                        "多首批量函数注入：已勾选 " +
+                        "已勾选 " +
                             "${batchSongs().size} 首，" +
                             "一次注入同一份存档副本。每首" +
                             "各自曲名、指令名和文件拆分；" +
@@ -5837,35 +6109,66 @@ internal fun Ui2WorkshopPanel(
                                             supporting = wsInk(0.75f),
                                         ),
                                 )
-                                Text(
-                                    batchStoredCommand(item)?.let {
-                                        when {
-                                            it.isBlank() ->
-                                                "已清空，生成时用" +
-                                                    "默认函数名 " +
-                                                    "/function " +
-                                                    batchCommand(item) +
-                                                    "_内容哈希" +
-                                                    "（防同名）"
-                                            McPlaysoundScan
-                                                .customCommandNameError(
-                                                    it,
-                                                ) != null ->
-                                                McPlaysoundScan
-                                                    .customCommandNameError(
-                                                        it,
-                                                    )
-                                            else ->
-                                                commandDuplicateError(
-                                                    it,
-                                                    selfSongId =
-                                                        item.id,
-                                                ) ?: "将原样生成 " +
-                                                    "/function " +
-                                                    batchCommand(item)
+                                val effectiveCommand =
+                                    batchCommand(item)
+                                val helperError = when {
+                                    effectiveCommand == "batch" ||
+                                        Regex(
+                                            "batch_[0-9a-f]{6}",
+                                        ).matches(
+                                            effectiveCommand,
+                                        ) ->
+                                        "指令名 $effectiveCommand " +
+                                            "是批量合并保留名，" +
+                                            "改曲名或指令名。"
+                                    else -> batchSongs()
+                                        .firstOrNull { other ->
+                                            other.id != item.id &&
+                                                batchCommand(other) ==
+                                                effectiveCommand
+                                        }?.let { other ->
+                                            "指令名 /function " +
+                                                "$effectiveCommand " +
+                                                "与《${batchTitle(other)}》" +
+                                                "重复，改其中一首。"
                                         }
-                                    } ?: "已自动填好；不改带内容哈希防同名",
-                                    color = wsInk(0.75f),
+                                }
+                                Text(
+                                    helperError
+                                        ?: batchStoredCommand(item)
+                                            ?.let {
+                                                when {
+                                                    it.isBlank() ->
+                                                        "已清空，生成时用" +
+                                                            "默认函数名 " +
+                                                            "/function " +
+                                                            effectiveCommand +
+                                                            "_内容哈希" +
+                                                            "（防同名）"
+                                                    McPlaysoundScan
+                                                        .customCommandNameError(
+                                                            it,
+                                                        ) != null ->
+                                                        McPlaysoundScan
+                                                            .customCommandNameError(
+                                                                it,
+                                                            )
+                                                    else ->
+                                                        commandDuplicateError(
+                                                            it,
+                                                            selfSongId =
+                                                                item.id,
+                                                        ) ?: "将原样生成 " +
+                                                            "/function " +
+                                                            effectiveCommand
+                                                }
+                                            }
+                                        ?: "已自动填好；不改带内容哈希防同名",
+                                    color = if (helperError != null) {
+                                        WsDanger
+                                    } else {
+                                        wsInk(0.75f)
+                                    },
                                     fontSize = 11.sp,
                                 )
                                 split.warning?.let { warning ->
@@ -5892,6 +6195,7 @@ internal fun Ui2WorkshopPanel(
                             enabled = !exporting &&
                                 batchWarning()?.let {
                                     "重复" !in it &&
+                                        "保留名" !in it &&
                                         !("指令名" in it &&
                                             "文件" !in it)
                                 } != false,
@@ -5995,9 +6299,9 @@ internal fun Ui2WorkshopPanel(
                     }
                     Text(
                         if (isSongSource) {
-                            "来源：所选歌「${displayTitle(song)}」"
+                            "来源：工坊所选歌「${displayTitle(song)}」"
                         } else {
-                            "来源：存档里已有的歌" +
+                            "来源：存档已有音乐" +
                                 (archiveEntry?.let {
                                     " · ${it.name}"
                                 } ?: "（还没导入存档）")
@@ -6009,26 +6313,26 @@ internal fun Ui2WorkshopPanel(
                     Text(
                         when (method) {
                             Ui2PipelineMethod.FUNCTION_PACK ->
-                                "函数行为包：只导出 .mcpack，" +
+                                "只导出 .mcpack，" +
                                     "不注入存档。进游戏启用后" +
                                     "输入 /function 指令名播放。"
                             Ui2PipelineMethod.ARCHIVE_MUSIC ->
-                                "存档已有音乐：识别存档里的" +
+                                "识别存档里的" +
                                     "歌，转换注入存档副本。"
                             Ui2PipelineMethod.TOWER_INJECT ->
-                                "塔注入存档：命令方块塔注入" +
+                                "命令方块塔注入" +
                                     "已有存档副本。"
                             Ui2PipelineMethod.WORLD ->
-                                "世界包导出：新建世界，塔已" +
+                                "新建世界，塔已" +
                                     "预生成按按钮即播。"
                             Ui2PipelineMethod.STRUCTURE ->
-                                "结构导出：.mcstructure，" +
+                                ".mcstructure，" +
                                     "勾多首自动批量打包。"
                             else -> if (batchSongs().size == 1) {
-                                "单首函数注入：已勾选 1 首，" +
+                                "已勾选 1 首，" +
                                     "注入存档副本，/function 播放。"
                             } else {
-                                "单首函数注入：把所选歌注入" +
+                                "把工坊所选歌注入" +
                                     "存档副本，/function 播放，" +
                                     "/function 指令名_stop 停止。"
                             }
@@ -6402,7 +6706,7 @@ internal fun Ui2WorkshopPanel(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            // 主按钮跟当前来源：所选歌=选存档注入副本；
+            // 主按钮跟当前来源：工坊所选歌=选存档注入副本；
             // 存档来源=注入函数并导出该存档副本（未就绪
             // 回 01 导入/扫描）。名字默认填好，06 可改。
             val heroIsSong =
@@ -6446,7 +6750,7 @@ internal fun Ui2WorkshopPanel(
                 heroIsSong -> if (batchSongs().size == 1) {
                     "函数注入这 1 首"
                 } else {
-                    "函数注入所选歌"
+                    "函数注入工坊所选歌"
                 }
                 !heroIsSong &&
                     currentCommandError() != null ->
@@ -6926,7 +7230,7 @@ internal fun Ui2WorkshopPanel(
                             if (batchSongs().size == 1) {
                                 "函数注入这 1 首"
                             } else {
-                                "函数注入所选歌"
+                                "函数注入工坊所选歌"
                             },
                             Modifier.fillMaxWidth(),
                             enabled = sourceReady && !exporting &&
@@ -7557,7 +7861,7 @@ internal fun Ui2WorkshopPanel(
             Modifier.fillMaxSize()
                 .padding(horizontal = pagePad),
         ) {
-            // 顶栏：标题 + 双段胶囊 + 快速导出白圆钮
+            // 顶栏：标题 + 双段胶囊（主按钮唯一生成入口）
             Row(
                 Modifier.fillMaxWidth()
                     .padding(
@@ -7576,105 +7880,28 @@ internal fun Ui2WorkshopPanel(
                 )
                 Spacer(Modifier.width(8.dp))
                 // 双段胶囊换桥接分段（果冻滑块+滑选触感，
-                // 高 48 与圆钮同高；窄窗/大字体标签缩短原样）
-                MochiFilterSegmented(
-                    labels = listOf(
-                        if (compactBar && hugeFont) "步骤" else "流水线",
-                        if (compactBar) "记录" else "导出记录",
+                // 高 48；窄窗/大字体只缩字号）
+                // 页签恒「流水线/导出记录」，窄屏/
+                // 大字体只缩字号不改名
+                CompositionLocalProvider(
+                    LocalDensity provides Density(
+                        LocalDensity.current.density,
+                        LocalDensity.current.fontScale *
+                            when {
+                                compactBar && hugeFont -> 0.72f
+                                compactBar -> 0.85f
+                                hugeFont -> 0.9f
+                                else -> 1f
+                            },
                     ),
-                    selectedIndex = tab.coerceIn(0, 1),
-                    onSelect = { tab = it.coerceIn(0, 1) },
-                )
-                Spacer(Modifier.width(8.dp))
-                // 快速导出圆钮：MochiIconButton 按压形变+
-                // 高光，黑白反色与无障碍描述原样
-                MochiIconButton(
-                    onClick = {
-                        tab = 0
-                        // 方式隔离（夜审第2轮，iOS 顶栏
-                        // 分享同类）：快速钮只导网易版世界
-                        // zip，只在世界包方式真导出；其它
-                        // 方式不冒充当前产物，明说并展开
-                        // 当前方式的主按钮步
-                        if (sourceKind ==
-                            Ui2SourceKind.SONG &&
-                            method ==
-                            Ui2PipelineMethod.WORLD
-                        ) {
-                            expanded = 6
-                            startExport(Ui2ExportKind.FLAT_ZIP)
-                        } else {
-                            expanded = method.steps.last()
-                            if (sourceKind ==
-                                Ui2SourceKind.SONG
-                            ) {
-                                status = "顶栏快速钮只导出" +
-                                    "网易版世界 zip，不是当前" +
-                                    "「${method.title}」的产物。" +
-                                    "已展开当前方式的主按钮步，" +
-                                    "用那里的按钮生成；要世界" +
-                                    " zip 先在方式条切到" +
-                                    "「世界包导出」。"
-                                statusError = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.semantics(
-                        mergeDescendants = true,
-                    ) {
-                        contentDescription = when {
-                            sourceKind !=
-                                Ui2SourceKind.SONG ->
-                                "去当前方式主按钮步（存档来源）"
-                            method ==
-                                Ui2PipelineMethod.WORLD ->
-                                "快速导出网易版世界 zip"
-                            else ->
-                                "去当前方式主按钮步" +
-                                    "（快速导出只适用于" +
-                                    "世界包方式）"
-                        }
-                    },
-                    enabled = !exporting,
-                    style = MochiButtonStyle.ProminentGlass,
-                    colors = MochiButtonColors(
-                        container = if (Win.isDark) {
-                            Color.White
-                        } else {
-                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                        },
-                        // 底深色白/浅色深暖黑，字必须反色
-                        // （旧 Win.OnAccent 恒白，深色白字白底）
-                        content = if (Win.isDark) {
-                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                        } else {
-                            Color.White
-                        },
-                        outline = Color.Transparent,
-                        pressedContainer = Color.Transparent,
-                        glow = Color.White.copy(alpha = 0.12f),
-                        disabledContainer = if (Win.isDark) {
-                            Color.White.copy(alpha = 0.38f)
-                        } else {
-                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E)).copy(alpha = 0.38f)
-                        },
-                        disabledContent = (if (Win.isDark) {
-                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                        } else {
-                            Color.White
-                        }).copy(alpha = 0.38f),
-                    ),
-                    size = ShellTokens.RoundButtonSize,
                 ) {
-                    Text(
-                        "↓",
-                        color = if (Win.isDark) {
-                            Ui2AccentStore.monoOr(Color(0xFF2D2520), Color(0xFF1C1C1E))
-                        } else {
-                            Color.White
-                        },
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold)
+                    MochiFilterSegmented(
+                        labels = listOf(
+                            "流水线", "导出记录",
+                        ),
+                        selectedIndex = tab.coerceIn(0, 1),
+                        onSelect = { tab = it.coerceIn(0, 1) },
+                    )
                 }
             }
 

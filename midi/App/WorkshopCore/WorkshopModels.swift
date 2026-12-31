@@ -277,20 +277,20 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
     case mcworld
     case functionPack
     case injectFunctionSave
-    /// 第 07 种导出方式：多首歌一次批量注入同一存档副本。
+    /// 批量函数注入：多首歌合并单包一次注入同一存档副本。
     case batchInjectFunctionSave
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .flatWorld: return "网易版世界 zip（推荐）"
+        case .flatWorld: return "网易版世界 zip"
         case .structure: return "结构文件 .mcstructure"
-        case .injectSave: return "选存档文件，注入所选歌塔…"
+        case .injectSave: return "塔注入的存档副本（选存档文件）…"
         case .mcworld: return "国际版世界 .mcworld"
         case .functionPack: return "导出函数行为包 .mcpack"
-        case .injectFunctionSave: return "选存档文件，注入所选歌…"
-        case .batchInjectFunctionSave: return "07 批量注入存档（多首歌一次注入）…"
+        case .injectFunctionSave: return "函数注入的存档副本（选存档文件）…"
+        case .batchInjectFunctionSave: return "批量函数注入…"
         }
     }
 
@@ -338,8 +338,8 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
                 + "不用再单独导入行为包；"
         case .batchInjectFunctionSave:
             head = "先在 01 勾选多首歌，再选一个存档文件，"
-                + "把勾选的歌一次批量注入同一份存档副本；"
-                + "每首各自曲名、指令名和文件拆分，"
+                + "把勾选的歌合并成一个行为包共用调度，"
+                + "一次注入同一份存档副本；"
                 + "进世界分别输入 /function 指令名播放；"
         }
         head += "本次按\(actual.label)导出"
@@ -351,13 +351,16 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
         return head
     }
 
-    /// 文件名 = 曲名 + 实际语法/格式（与旧版/安卓一致）。
+    /// 文件名 = 曲名/存档名 + 方式名 + 实际语法：
+    /// 方式后缀统一 -塔注入/-函数注入/
+    /// -批量函数注入/-塔批量注入/-世界，
+    /// 一眼分清产物是哪种方式生成的。
     func fileName(base: String, syntax: WCCommandSyntax) -> String {
         switch self {
-        case .flatWorld: return "\(base)-\(syntax.label)-平坦地图.zip"
+        case .flatWorld: return "\(base)-世界-\(syntax.label).zip"
         case .structure: return "\(base)-\(syntax.label).mcstructure"
-        case .injectSave: return "\(base)-注入音乐-\(syntax.label).zip"
-        case .mcworld: return "\(base)-\(syntax.label).mcworld"
+        case .injectSave: return "\(base)-塔注入-\(syntax.label).zip"
+        case .mcworld: return "\(base)-世界-\(syntax.label).mcworld"
         case .functionPack:
             // 包文件名是净化名（纯中文退
             // playsound_<hash>）；实际函数名再带
@@ -365,10 +368,18 @@ enum WCExportKind: String, CaseIterable, Identifiable, Sendable {
             return WCMcFolder.functionName(outputName: base)
                 + ".mcpack"
         case .injectFunctionSave:
-            return "\(base)-注入函数-\(syntax.label).zip"
+            return "\(base)-函数注入-\(syntax.label).zip"
         case .batchInjectFunctionSave:
-            return "\(base)-批量注入函数-\(syntax.label).zip"
+            return "\(base)-批量函数注入-\(syntax.label).zip"
         }
+    }
+
+    /// 塔批量注入文件名（kind 仍 .injectSave，
+    /// 文件名方式后缀与单首塔注入区分）。
+    static func towerBatchFileName(
+        base: String, syntax: WCCommandSyntax
+    ) -> String {
+        "\(base)-塔批量注入-\(syntax.label).zip"
     }
 }
 
@@ -819,6 +830,12 @@ struct WCProbeResult: Sendable {
     /// 存档已有函数名（behavior_packs/*/functions
     /// *.mcfunction stem）：自定义指令重名校验
     var existingFunctionNames: [String] = []
+    /// 存档已有结构模板名（structuretemplate_ 键）：
+    /// 塔注入同名冲突校验。probe 默认不扫 db
+    /// 表（成本），由
+    /// WCInjector.existingStructureTemplateNames
+    /// 按需填充/单独调用。
+    var existingStructureNames: [String] = []
 }
 
 /// 导出记录（与旧版 UserDefaults JSON 格式兼容，同键同字段）。
@@ -827,4 +844,8 @@ struct WCExportRecord: Codable, Identifiable, Sendable {
     let fileName: String
     let kindLabel: String
     let date: Date
+    /// 产物字节数（旧记录无此字段，解码为 nil）。
+    var byteCount: Int? = nil
+    /// 产物内容短哈希（旧记录无此字段，解码为 nil）。
+    var shortHash: String? = nil
 }

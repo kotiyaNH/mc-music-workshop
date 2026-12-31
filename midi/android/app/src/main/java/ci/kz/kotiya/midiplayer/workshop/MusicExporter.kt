@@ -275,6 +275,96 @@ object MusicExporter {
         return "mystructure:" + segment.ifBlank { "music" }
     }
 
+    /** 名字唯一性规范键：NFKC + lowercase（全角/大小写同名算重名）。 */
+    fun normalizedNameKey(raw: String): String =
+        java.text.Normalizer.normalize(
+            raw, java.text.Normalizer.Form.NFKC,
+        ).lowercase(Locale.ROOT)
+
+    /**
+     * 结构名手填校验（与 iOS 对齐）：空=智能名；
+     * 非空须小写命名空间:名称，名称可中文不含
+     * 空格与 /，且命名空间禁用 minecraft（防冒充
+     * 原版结构/覆盖原版模板）。
+     */
+    fun structureNameError(raw: String): String? {
+        if (raw.isBlank()) return null
+        if (raw != raw.trim()) return "结构名首尾不能有空格"
+        val name = raw.trim()
+        if (name.length > 64) return "结构名最长 64 个字符"
+        val parts = name.split(":")
+        if (parts.size != 2 || parts[0].isEmpty() ||
+            parts[1].isEmpty()
+        ) {
+            return "结构名须为 小写命名空间:名称，" +
+                "如 mystructure:音乐"
+        }
+        if (normalizedNameKey(parts[0]) == "minecraft") {
+            return "结构名不能用 minecraft 命名空间，" +
+                "换成自己的命名空间，如 mystructure:音乐"
+        }
+        if (!parts[0].all {
+                it in 'a'..'z' || it in '0'..'9' ||
+                    it == '.' || it == '_' || it == '-'
+            }
+        ) {
+            return "结构名命名空间只能小写字母、数字、._-"
+        }
+        if (parts[1].any {
+                it.isWhitespace() || it == '/' ||
+                    it == '\\' || it.code < 0x20 ||
+                    it.code == 0x7F
+            }
+        ) {
+            return "结构名名称不能含空格、/ 或控制字符"
+        }
+        return null
+    }
+
+    private fun requireStructureNameValid(opt: ExportOptions) {
+        structureNameError(opt.structureName)?.let {
+            throw IllegalArgumentException(it)
+        }
+        structureNameError(
+            opt.inventoryPreset.structureName,
+        )?.let { throw IllegalArgumentException(it) }
+    }
+
+    /**
+     * 塔批量背包格位：从基格起按序取空位（跳过
+     * 已占用/已分配，36 格内回绕），全批不同格；
+     * 超 36 首或空位不足明确报错，不静默同格覆盖。
+     */
+    fun batchPresetSlots(
+        baseSlot: Int, count: Int,
+        occupied: Set<Int> = emptySet(),
+    ): List<Int> {
+        require(count >= 0) { "批量格位数量不合法" }
+        if (count > 36) {
+            throw IllegalArgumentException(
+                "塔批量预置格位超限：$count 首超过背包 " +
+                    "36 格，每首一个预置方块放不下；" +
+                    "减少勾选或关背包预置再注入。",
+            )
+        }
+        val assigned = mutableListOf<Int>()
+        val used = occupied.filter { it in 0..35 }.toMutableSet()
+        var step = 0
+        while (assigned.size < count && step < 36) {
+            val slot = (baseSlot.coerceIn(0, 35) + step) % 36
+            step++
+            if (used.add(slot)) assigned += slot
+        }
+        if (assigned.size < count) {
+            throw IllegalArgumentException(
+                "塔批量预置格位不足：需要 $count 格，" +
+                    "背包空位只有 ${assigned.size} 格；" +
+                    "清理背包或减少勾选再注入。",
+            )
+        }
+        return assigned
+    }
+
     /** 命令内曲名净化：换行/控制字符会截断 title 命令，换空格；超长截断防命令/NBT 膨胀。 */
     private fun sanitizeCommandTitle(raw: String): String {
         val cleaned = raw.map { ch ->
@@ -1124,6 +1214,7 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
+        requireStructureNameValid(opt)
         onProgress(0.02f, "生成命令链…")
         val blocks = buildBlocks(song, opt)
         checkCancelled()
@@ -1574,31 +1665,60 @@ object MusicExporter {
          * 返回每项 compound 的原始区间与它的 Slot 值（无 Slot 字段为 null）。
          * 结构不对时抛异常，调用方放弃预置。
          */
+        data class InventoryItem(
+            val range: IntRange,
+            val slot: Int?,
+            val name: String,
+            val count: Int,
+        )
+
         fun parseInventoryItems(
             payloadStart: Int,
             expectedEnd: Int,
-        ): List<Pair<IntRange, Int?>> {
+        ): List<Pair<IntRange, Int?>> =
+            parseInventoryDetails(payloadStart, expectedEnd)
+                .map { it.range to it.slot }
+
+        fun parseInventoryDetails(
+            payloadStart: Int,
+            expectedEnd: Int,
+        ): List<InventoryItem> {
             pos = payloadStart
             if (u8() != 10) fail() // 元素必须是 compound
             val count = intLE()
             if (count < 0 || count > 1000) fail()
-            val items = ArrayList<Pair<IntRange, Int?>>(count)
+            val items = ArrayList<InventoryItem>(count)
             repeat(count) {
                 val itemStart = pos
                 var slotValue: Int? = null
+                var itemName = ""
+                var itemCount = 0
                 while (true) {
                     val fieldType = u8()
                     if (fieldType == 0) break
                     val name = readName()
-                    if (name == "Slot" && fieldType == 1) {
-                        need(1)
-                        slotValue = data[pos].toInt() // byte 有符号，格号 0..35
-                        pos += 1
-                    } else {
-                        skipPayload(fieldType, name, 1)
+                    when {
+                        name == "Slot" && fieldType == 1 -> {
+                            need(1)
+                            slotValue = data[pos].toInt()
+                            pos += 1
+                        }
+                        name == "Name" && fieldType == 8 ->
+                            itemName = readName()
+                        name == "Count" && fieldType == 1 -> {
+                            need(1)
+                            itemCount = data[pos].toInt()
+                            pos += 1
+                        }
+                        else -> skipPayload(fieldType, name, 1)
                     }
                 }
-                items.add((itemStart until pos) to slotValue)
+                items.add(
+                    InventoryItem(
+                        itemStart until pos, slotValue,
+                        itemName, itemCount,
+                    ),
+                )
             }
             if (pos != expectedEnd) fail()
             return items
@@ -1691,6 +1811,162 @@ object MusicExporter {
         return null
     }
 
+    /**
+     * 扫存档本地玩家背包已占用格（Name 非空且
+     * Count>0），供塔批量从基格起取空位错格。
+     * 无玩家记录返回空集；读不了返回 null，
+     * 调用方明示按顺序分配不冒充已查空位。
+     */
+    fun saveInventoryOccupiedSlots(saveFile: File): Set<Int>? {
+        return try {
+            java.util.zip.ZipFile(saveFile).use { zip ->
+                val entries = zip.entries().toList()
+                    .filter { !it.isDirectory }
+                val byName = entries.associateBy { it.name }
+                val dbPrefix = when {
+                    byName.containsKey("db/CURRENT") -> "db/"
+                    else -> entries.firstOrNull {
+                        it.name.endsWith("/db/CURRENT")
+                    }?.name?.removeSuffix("CURRENT")
+                        ?: return null
+                }
+                fun entryBytes(
+                    entry: ZipEntry, maxBytes: Long,
+                ): ByteArray {
+                    require(
+                        entry.size < 0 ||
+                            entry.size <= maxBytes,
+                    ) { "存档条目过大" }
+                    return zip.getInputStream(entry)
+                        .use { it.readBytes() }
+                        .also {
+                            require(it.size <= maxBytes) {
+                                "存档条目过大"
+                            }
+                        }
+                }
+                val currentRaw = entryBytes(
+                    byName.getValue(dbPrefix + "CURRENT"),
+                    64L * 1024,
+                )
+                val (inputKey, manifestName) =
+                    if (SaveCrypto.hasMagic(currentRaw)) {
+                        SaveCrypto.detectKey(currentRaw)
+                    } else {
+                        null to String(
+                            currentRaw, Charsets.UTF_8,
+                        ).trim()
+                    }
+                require(
+                    manifestName.isNotEmpty() &&
+                        !manifestName.contains('/') &&
+                        !manifestName.contains('\\'),
+                ) { "MANIFEST 名不合法" }
+                fun plain(name: String, raw: ByteArray) =
+                    if (SaveCrypto.hasMagic(raw)) {
+                        SaveCrypto.decrypt(raw, inputKey!!)
+                    } else {
+                        raw
+                    }
+                val manifestEntry =
+                    byName[dbPrefix + manifestName]
+                        ?: return null
+                val info = LevelDb.parseManifest(
+                    plain(
+                        manifestEntry.name,
+                        entryBytes(
+                            manifestEntry,
+                            16L * 1024 * 1024,
+                        ),
+                    ),
+                )
+                var latestPlayer: ByteArray? = null
+                var latestSeq = -1L
+                for (num in info.liveTables) {
+                    val tableEntry = byName[
+                        dbPrefix + String.format(
+                            Locale.US, "%06d.ldb", num,
+                        )
+                    ] ?: byName[
+                        dbPrefix + String.format(
+                            Locale.US, "%06d.sst", num,
+                        )
+                    ] ?: return null
+                    val tableBytes = plain(
+                        tableEntry.name,
+                        entryBytes(
+                            tableEntry,
+                            256L * 1024 * 1024,
+                        ),
+                    )
+                    for ((ikey, value) in
+                        LevelDb.readTable(tableBytes)) {
+                        if (ikey.size !=
+                            LOCAL_PLAYER_KEY.size + 8
+                        ) {
+                            continue
+                        }
+                        if (!LOCAL_PLAYER_KEY.indices.all {
+                                ikey[it] ==
+                                    LOCAL_PLAYER_KEY[it]
+                            }
+                        ) {
+                            continue
+                        }
+                        var tag = 0L
+                        for (i in 0..7) {
+                            tag = tag or
+                                ((ikey[ikey.size - 8 + i]
+                                    .toLong() and 0xFF)
+                                    shl (8 * i))
+                        }
+                        val seq = tag ushr 8
+                        if (seq > latestSeq &&
+                            (tag and 0xFF) in 0L..1L
+                        ) {
+                            latestSeq = seq
+                            latestPlayer =
+                                if ((tag and 0xFF) == 1L) {
+                                    value
+                                } else {
+                                    null
+                                }
+                        }
+                    }
+                }
+                val player = latestPlayer ?: return emptySet()
+                for (scriptDataInt32 in
+                    booleanArrayOf(true, false)) {
+                    try {
+                        val parser = RawPlayerParser(
+                            player, scriptDataInt32,
+                        )
+                        val fields = parser.parseRootFields()
+                        val inventory = fields.firstOrNull {
+                            it.name == "Inventory"
+                        } ?: return emptySet()
+                        if (inventory.type != 9) return null
+                        val items = parser
+                            .parseInventoryDetails(
+                                inventory.payloadStart,
+                                inventory.end,
+                            )
+                        return items.filter {
+                            it.slot in 0..35 &&
+                                it.name.isNotBlank() &&
+                                it.count > 0
+                        }.map { it.slot!! }.toSet()
+                    } catch (_: Exception) {
+                        // 换 scriptData 长度模式再试
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ---------- 平坦地图 zip（网易版） ----------
     /**
      * 网易版平坦世界：塔直接预生成在区块里（与 .mcworld 同一
@@ -1770,6 +2046,7 @@ object MusicExporter {
         onProgress: ExportProgress,
         checkCancelled: () -> Unit = {},
     ): ByteArray {
+        requireStructureNameValid(opt)
         // 语法尊重用户选择，不按导出格式强制改写；不匹配的
         // 警告确认在 UI 层完成，这里只按 opt.syntax 生成。
         val effectiveOpt = opt
@@ -2200,6 +2477,7 @@ object MusicExporter {
          */
         saveEncryptionAutoFollow: Boolean = true,
     ): InjectResult {
+        requireStructureNameValid(opt)
         require(saveFile.isFile) { "存档文件不存在" }
         val parent = outFile.absoluteFile.parentFile
             ?: throw IllegalArgumentException("注入输出路径不合法")
@@ -2607,6 +2885,16 @@ object MusicExporter {
             var maxSeq = info.lastSequence
             var latestPlayer: ByteArray? = null
             var latestPlayerSeq = -1L
+            // 已有结构模板同名拦截：扫存活表里
+            // structuretemplate_* 键（规范键比对，
+            // 大小写/全角同名也算），最新记录为准。
+            val targetTemplateName =
+                effectiveStructureName(effectiveOpt)
+            val targetTemplateKey =
+                normalizedNameKey(targetTemplateName)
+            var existingTemplateName: String? = null
+            var existingTemplateValue: ByteArray? = null
+            var existingTemplateSeq = -1L
             for (num in info.liveTables) {
                 checkCancelled()
                 val tableEntry = byName[
@@ -2624,42 +2912,87 @@ object MusicExporter {
                         zip, tableEntry, 256L * 1024 * 1024,
                     ),
                 )
-                if (effectiveOpt.inventoryPreset.enabled) {
-                    for ((ikey, value) in LevelDb.readTable(tableBytes)) {
-                        if (ikey.size < 8) continue
-                        var tag = 0L
-                        for (i in 0..7) {
-                            tag = tag or
-                                ((ikey[ikey.size - 8 + i].toLong() and 0xFF)
-                                    shl (8 * i))
-                        }
-                        val recordSeq = tag ushr 8
-                        if (recordSeq > maxSeq) maxSeq = recordSeq
-                        val isPlayer =
-                            ikey.size == LOCAL_PLAYER_KEY.size + 8 &&
-                                LOCAL_PLAYER_KEY.indices.all {
-                                    ikey[it] == LOCAL_PLAYER_KEY[it]
-                                }
-                        if (isPlayer && recordSeq > latestPlayerSeq &&
-                            (tag and 0xFF) in 0L..1L
-                        ) {
-                            latestPlayerSeq = recordSeq
-                            latestPlayer = if ((tag and 0xFF) == 1L) {
-                                value
-                            } else {
-                                null
+                for ((ikey, value) in LevelDb.readTable(tableBytes)) {
+                    if (ikey.size < 8) continue
+                    var tag = 0L
+                    for (i in 0..7) {
+                        tag = tag or
+                            ((ikey[ikey.size - 8 + i].toLong() and 0xFF)
+                                shl (8 * i))
+                    }
+                    val recordSeq = tag ushr 8
+                    if (recordSeq > maxSeq) maxSeq = recordSeq
+                    val recordType = tag and 0xFF
+                    if (recordType !in 0L..1L) continue
+                    val isPlayer =
+                        ikey.size == LOCAL_PLAYER_KEY.size + 8 &&
+                            LOCAL_PLAYER_KEY.indices.all {
+                                ikey[it] == LOCAL_PLAYER_KEY[it]
                             }
+                    if (isPlayer &&
+                        effectiveOpt.inventoryPreset.enabled &&
+                        recordSeq > latestPlayerSeq
+                    ) {
+                        latestPlayerSeq = recordSeq
+                        latestPlayer = if (recordType == 1L) {
+                            value
+                        } else {
+                            null
                         }
                     }
-                } else {
-                    maxSeq = maxOf(
-                        maxSeq, LevelDb.maxSequenceInTable(tableBytes),
+                    val keyText = String(
+                        ikey, 0, ikey.size - 8,
+                        Charsets.UTF_8,
                     )
+                    if (keyText.startsWith(
+                            "structuretemplate_",
+                        )
+                    ) {
+                        val templateName = keyText
+                            .removePrefix("structuretemplate_")
+                        if (normalizedNameKey(templateName) ==
+                            targetTemplateKey &&
+                            recordSeq > existingTemplateSeq
+                        ) {
+                            existingTemplateSeq = recordSeq
+                            existingTemplateName =
+                                if (recordType == 1L) {
+                                    templateName
+                                } else {
+                                    null
+                                }
+                            existingTemplateValue =
+                                if (recordType == 1L) {
+                                    value
+                                } else {
+                                    null
+                                }
+                        }
+                    }
                 }
             }
             onProgress(0.62f, "扫描原存档数据库…")
             checkCancelled()
-            val key = "structuretemplate_${effectiveStructureName(effectiveOpt)}"
+            if (existingTemplateName != null) {
+                val sameContent = existingTemplateName ==
+                    targetTemplateName &&
+                    existingTemplateValue
+                        ?.contentEquals(template) == true
+                if (!sameContent) {
+                    throw IllegalArgumentException(
+                        "存档里已有同名结构模板" +
+                            "「$existingTemplateName」" +
+                            "（内容不同，可能是外来模板" +
+                            "或旧版），已拒绝覆盖；" +
+                            "改曲名或结构名再注入。",
+                    )
+                }
+                addWarning(
+                    "存档里已有同内容同名结构模板" +
+                        "「$targetTemplateName」，已覆盖更新",
+                )
+            }
+            val key = "structuretemplate_$targetTemplateName"
                 .toByteArray(Charsets.UTF_8)
             val records = ArrayList<Pair<ByteArray, ByteArray>>()
             records.add(key to template)

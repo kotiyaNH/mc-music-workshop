@@ -136,6 +136,37 @@ class Win2Manager(context: Context) {
     var focused by mutableStateOf<Win2Kind?>(null)
         private set
 
+    /** 正在拖动/缩放的窗：其它窗据此冻结 blur（不重录），
+     *  拖动窗自身降采样录制（windowGlassBlur 既有口径）。 */
+    var draggingKind by mutableStateOf<Win2Kind?>(null)
+        private set
+
+    fun setDragging(kind: Win2Kind, active: Boolean) {
+        draggingKind = when {
+            active -> kind
+            draggingKind == kind -> null
+            else -> draggingKind
+        }
+    }
+
+    /** 设置窗锚点：中控「回收站与同步」与「设置」同开
+     *  SETTINGS 时靠锚点区分落点分类（files=文件分类，
+     *  内含回收站与同步包）；设置面板消费后清锚点，
+     *  普通开设置不带锚点、停在上次分类。 */
+    var settingsAnchor by mutableStateOf<String?>(null)
+        private set
+
+    fun openSettings(anchor: String?) {
+        settingsAnchor = anchor
+        open(Win2Kind.SETTINGS)
+    }
+
+    fun consumeSettingsAnchor(): String? {
+        val anchor = settingsAnchor
+        settingsAnchor = null
+        return anchor
+    }
+
     /**
      * 任务栏成员制（真任务栏）：固定四窗恒在 + 打开过的窗
      * 加入后持久化；关窗/最小化不丢图标（已关闭最淡无条，
@@ -539,6 +570,68 @@ class Win2Manager(context: Context) {
             }
 
         /**
+         * 显示矩形单源：最大化或手机形态铺满（边距
+         * PageMargin、底贴 Dock 安全线），否则存档 rect
+         * 做 keep-visible 钳制。WindowFrame 绘制与
+         * ShellRoot 遮挡判定共用，形态只认调用方传入的
+         * 同一形态值（LocalPhoneForm），不再各按桌面宽
+         * 猜（旧 Frame 用 desktopWidthDp in 1f..599f，
+         * 与壳层短边判定在分屏/折叠时互相打架）。
+         */
+        fun effectiveRect(
+            kind: Win2Kind,
+            state: Win2State,
+            phoneForm: Boolean,
+            desktopWidthDp: Float,
+            desktopHeightDp: Float,
+        ): Win2Rect {
+            val bottomLimit = bottomLimit(desktopHeightDp)
+            if (state.maximized || phoneForm) {
+                if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
+                    val marginDp = ShellTokens.PageMargin.value
+                    return Win2Rect(
+                        marginDp / desktopWidthDp,
+                        marginDp / desktopHeightDp,
+                        (desktopWidthDp - marginDp * 2f) /
+                            desktopWidthDp,
+                        bottomLimit - marginDp / desktopHeightDp,
+                    )
+                }
+                return Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
+            }
+            val minW = if (desktopWidthDp > 0f) {
+                (kind.minWidthDp / desktopWidthDp).coerceAtMost(1f)
+            } else {
+                0.3f
+            }
+            val minH = if (desktopHeightDp > 0f) {
+                (kind.minHeightDp / desktopHeightDp)
+                    .coerceAtMost(bottomLimit)
+            } else {
+                0.3f
+            }
+            val keepX = if (desktopWidthDp > 0f) {
+                Win2KeepVisibleDp / desktopWidthDp
+            } else {
+                0f
+            }
+            val keepY = if (desktopHeightDp > 0f) {
+                Win2KeepVisibleDp / desktopHeightDp
+            } else {
+                0f
+            }
+            val minY = if (desktopHeightDp > 0f) {
+                -(ShellTokens.TitleBarHeight.value -
+                    Win2TitleKeepDp) / desktopHeightDp
+            } else {
+                0f
+            }
+            return state.rect.clamped(
+                minW, minH, bottomLimit, keepX, keepY, minY,
+            )
+        }
+
+        /**
          * 默认布局按屏宽分档、dp 定宽（不按比例硬拉）：
          * - 横屏 >=840 / 竖屏 >=780：曲库·音轨左栏 + 工坊·混音右栏
          *   真平铺（两栏加间隙恰好铺满，互不重叠），大屏两栏封顶
@@ -559,8 +652,19 @@ class Win2Manager(context: Context) {
         ): Win2Rect {
             val wDp = if (desktopWidthDp > 0f) desktopWidthDp else 1280f
             val hDp = if (desktopHeightDp > 0f) desktopHeightDp else 800f
-            val margin = if (wDp < ShellTokens.TabletMinWidthDp) 12f else 18f
-            val top = 16f
+            // 边距与吸附同源：平板 PageMargin 24（旧 18 与
+            // snap 的 24 不一致，默认位松手会被吸走 6dp）；
+            // 顶距同 margin，吸附贴顶目标同值不跳。
+            val margin = if (wDp < ShellTokens.TabletMinWidthDp) {
+                12f
+            } else {
+                ShellTokens.PageMargin.value
+            }
+            val top = if (wDp < ShellTokens.TabletMinWidthDp) {
+                16f
+            } else {
+                margin
+            }
             val bottomY = hDp - ShellTokens.WindowBottomInset.value
             val availH = (bottomY - top).coerceAtLeast(200f)
             val availW = (wDp - margin * 2f).coerceAtLeast(200f)
@@ -578,7 +682,9 @@ class Win2Manager(context: Context) {
             if (kind == Win2Kind.TRANSPORT) {
                 // 默认高 520：旧 196 扣标题栏只剩 147，封面卡
                 // 190 就占满，播放/进度全在首屏外
-                val w = minOf(640f, availW)
+                // 默认宽对齐双列阈值 700：旧 640 低于
+                // PanelMetrics 双列线，走带恒单列
+                val w = minOf(700f, availW)
                 val h = minOf(520f, availH)
                 return rect((wDp - w) / 2f, bottomY - h, w, h)
             }
@@ -590,13 +696,14 @@ class Win2Manager(context: Context) {
                     Win2Kind.WORKSHOP, Win2Kind.MIXER,
                 )
             ) {
-                val gap = 18f
-                val leftW = if (landscape) {
-                    (wDp * 0.40f).coerceIn(360f, 470f)
-                } else {
-                    (wDp * 0.46f).coerceIn(340f, 470f)
-                }
-                val rightW = (availW - gap - leftW).coerceAtMost(760f)
+                // 间隙与卡间档同源 16（旧 18 非 4 倍数）；
+                // 左列可用宽 34% clamp 320-400，右列 cap
+                // 880：桌面 1180 时左约 385、右约 731，
+                // 过工坊双列阈值 700（旧左 470+右 cap 760
+                // 时右列被左列挤到阈值下、平板分支死）。
+                val gap = ShellTokens.Gap.value
+                val leftW = (availW * 0.34f).coerceIn(320f, 400f)
+                val rightW = (availW - gap - leftW).coerceAtMost(880f)
                 val startX = (wDp - leftW - gap - rightW) / 2f
                 return if (kind == Win2Kind.LIBRARY || kind == Win2Kind.PROJECT) {
                     rect(startX, top, leftW, availH)
@@ -608,18 +715,20 @@ class Win2Manager(context: Context) {
             return when (kind) {
                 Win2Kind.LIBRARY, Win2Kind.WORKSHOP,
                 Win2Kind.PROJECT, Win2Kind.MIXER ->
-                    centered(minOf(availW, 760f), availH, stagger = wDp < 840f)
+                    centered(minOf(availW, 880f), availH, stagger = wDp < 840f)
                 Win2Kind.ROLL, Win2Kind.SCORE, Win2Kind.EDITOR ->
                     centered(minOf(availW, if (landscape) 1240f else 920f), availH)
-                Win2Kind.SEARCH -> centered(640f, minOf(availH, 820f))
+                Win2Kind.SEARCH -> centered(700f, minOf(availH, 820f))
                 // 歌词行多吃高度：宽封顶 620、高尽量吃满可用区
                 Win2Kind.LYRICS -> centered(620f, minOf(availH, 860f))
+                // 中控/音色/设置默认宽对齐双列阈值 700
+                // （旧 560/620 低于阈值，平板双栏分支死）
                 Win2Kind.CONTROL, Win2Kind.SOUND ->
-                    centered(560f, minOf(availH, 820f))
-                Win2Kind.SETTINGS -> centered(620f, minOf(availH, 840f))
+                    centered(700f, minOf(availH, 820f))
+                Win2Kind.SETTINGS -> centered(700f, minOf(availH, 840f))
                 Win2Kind.ABOUT, Win2Kind.LICENSE, Win2Kind.HELP ->
                     centered(480f, minOf(availH, 640f))
-                Win2Kind.TRANSPORT -> centered(640f, 520f) // 上已处理，保 when 穷尽
+                Win2Kind.TRANSPORT -> centered(700f, 520f) // 上已处理，保 when 穷尽
             }
         }
     }

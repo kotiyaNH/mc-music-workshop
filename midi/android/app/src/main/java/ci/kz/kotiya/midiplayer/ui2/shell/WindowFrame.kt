@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.launch
@@ -64,6 +66,7 @@ import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import ci.kz.kotiya.midiplayer.LocalWinVisible
 import ci.kz.kotiya.midiplayer.ui2.scrollEdgeFadeVertical
 
 /**
@@ -92,13 +95,17 @@ fun Win2Frame(
     /** 任务栏对应图标中心（桌面 dp）：Genie 飞向此处；
      *  null 时退左下任务栏区，不飞底部中央空气。 */
     genieTargetDp: Pair<Float, Float>? = null,
+    /** 壳层按 z 序矩形覆盖算出的可见性：全遮挡为
+     *  false，内容帧钟停跑（LocalWinVisible 下发）。 */
+    winVisible: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    // 缩放抓取环在玻璃外 14dp：八向手柄是外层 Box 的子级、
-    // 主要落在窗口外，不压内容。最大化视觉边距 14dp、底边贴
-    // Dock 安全线，矮屏/竖屏不再按固定 0.86 高浪费或被 Dock 遮。
-    val ringDp = 14f
+    // 缩放抓取环 48dp：玻璃外 24 + 玻璃内 24，八向手柄
+    // 是外层 Box 的子级；上边/上角只占玻璃外 24 不压
+    // 标题栏拖动。底边贴 Dock 安全线，矮屏/竖屏不再按
+    // 固定 0.86 高浪费或被 Dock 遮。
+    val ringDp = 24f
     val bottomLimit = Win2Manager.bottomLimit(desktopHeightDp)
     val minWFrac = if (desktopWidthDp > 0f) {
         (kind.minWidthDp / desktopWidthDp).coerceAtMost(1f)
@@ -127,30 +134,19 @@ fun Win2Frame(
     } else {
         0f
     }
-    val rect = if (state.maximized || desktopWidthDp in 1f..599f) { // 手机单窗铺满
-        if (desktopWidthDp > 0f && desktopHeightDp > 0f) {
-            // 最大化边距与页面边距同口径 20（抓取环仍 14，
-            // 在玻璃外不占内容）；底边贴 Dock 安全线。
-            val marginDp = ShellTokens.PageMargin.value
-            Win2Rect(
-                marginDp / desktopWidthDp,
-                marginDp / desktopHeightDp,
-                (desktopWidthDp - marginDp * 2f) / desktopWidthDp,
-                bottomLimit - marginDp / desktopHeightDp,
-            )
-        } else {
-            Win2Rect(0.01f, 0.01f, 0.98f, 0.86f)
-        }
-    } else {
-        // 显示层 keep-visible 归一：出屏停放不拉回，只保
-        // 屏内至少露 64dp、标题可达与最小尺寸（不改存档，
-        // 用户一拖动 move() 才把归一结果写回）。
-        state.rect.clamped(
-            minWFrac, minHFrac, bottomLimit,
-            keepXFrac, keepYFrac, minYFrac,
-        )
-    }
+    // 形态读壳层同一下发值（LocalPhoneForm，滞回
+    // 620/580），最大化判定不再按桌面宽 599 猜；
+    // 显示矩形与 ShellRoot 遮挡判定共用 effectiveRect。
+    val phoneForm = LocalPhoneForm.current
+    val rect = Win2Manager.effectiveRect(
+        kind, state, phoneForm, desktopWidthDp, desktopHeightDp,
+    )
     var dragging by remember(kind) { mutableStateOf(false) }
+    // 拖动中窗被关/形态切换卸载：清拖动态，免其它窗
+    // blur 永久冻结在实色
+    DisposableEffect(kind) {
+        onDispose { manager.setDragging(kind, false) }
+    }
     // 松手初速（分数/秒）：拖动直跟手不挂弹簧，松手
     // 吸附动画带手指速度（kotiya 拖动弹簧规格）
     var releaseVel by remember(kind) { mutableStateOf(Offset.Zero) }
@@ -343,19 +339,34 @@ fun Win2Frame(
                 },
             ),
     ) {
+        // blur 只给聚焦窗录：非聚焦窗改实色 tint 不录
+        // blur；拖动/缩放其它窗时本窗冻结（同样实色，
+        // 松手恢复），多窗叠加只剩一层真模糊在跑。
+        // 无壁纸时 windowGlassBlur 本就零模糊层、tint
+        // 实底，此门控不改变无壁纸口径。
+        val otherDragging = manager.draggingKind != null &&
+            manager.draggingKind != kind
+        val useBlur = focused && !otherDragging
+        val blurModifier = if (useBlur) {
+            Modifier.windowGlassBlur(
+                ambient, ShellTokens.WindowCorner.value,
+            ) { dragging }
+        } else {
+            Modifier
+        }
         Box(
             Modifier
                 .padding(ringDp.dp)
                 .fillMaxSize()
                 .shadow(elevation.dp, MochiRoundedRectangle(ShellTokens.WindowCorner))
                 .clip(MochiRoundedRectangle(ShellTokens.WindowCorner))
-                .windowGlassBlur(ambient, ShellTokens.WindowCorner.value) { dragging }
+                .then(blurModifier)
                 .background(
                     ShellTokens.GlassTint.copy(
-                        alpha = if (focused) {
+                        alpha = if (useBlur) {
                             ShellTokens.GlassTintAlphaFocused
                         } else {
-                            ShellTokens.GlassTintAlphaUnfocused
+                            1f
                         },
                     ),
                 )
@@ -417,6 +428,7 @@ fun Win2Frame(
                                         keepYFrac, minYFrac,
                                     )
                                 dragging = true
+                                manager.setDragging(kind, true)
                                 manager.focus(kind)
                                 manager.move(kind, gestureRect)
                             },
@@ -455,6 +467,7 @@ fun Win2Frame(
                                     if (desktopHeightDp > 0f) velPx.y / density.density / desktopHeightDp else 0f,
                                 )
                                 dragging = false
+                                manager.setDragging(kind, false)
                                 if (released) {
                                     manager.snapWindow(kind)
                                 }
@@ -479,7 +492,7 @@ fun Win2Frame(
                             manager.toggleMaximize(kind)
                         },
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         kind.title,
                         color = if (focused) ShellTokens.TextPrimary else ShellTokens.TextSecondary,
@@ -517,10 +530,20 @@ fun Win2Frame(
                             Modifier.fillMaxWidth().height(
                                 maxOf(contentHeightDp, designHeightDp).dp,
                             ),
-                        ) { content() }
+                        ) {
+                            CompositionLocalProvider(
+                                LocalWinVisible provides
+                                    (visible && winVisible),
+                            ) { content() }
+                        }
                     }
                 } else {
-                    Box(Modifier.fillMaxSize()) { content() }
+                    Box(Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(
+                            LocalWinVisible provides
+                                (visible && winVisible),
+                        ) { content() }
+                    }
                 }
             }
         }
@@ -545,7 +568,7 @@ fun Win2Frame(
                                 ResizeEdge.BOTTOM_RIGHT,
                             )
                         ) {
-                            14f
+                            24f
                         } else {
                             0f
                         },
@@ -556,6 +579,7 @@ fun Win2Frame(
                             )
                             resizing = true
                             dragging = true
+                            manager.setDragging(kind, true)
                             manager.focus(kind)
                             manager.move(kind, gestureRect)
                         },
@@ -625,6 +649,7 @@ fun Win2Frame(
                             }
                             resizing = false
                             dragging = false
+                            manager.setDragging(kind, false)
                             manager.commitLayout()
                         },
                     )
@@ -651,8 +676,8 @@ private fun lerp(start: Float, end: Float, fraction: Float): Float =
 /**
  * 红绿灯：红关/黄最小化/绿最大化，纯色圆无符号
  * （叉/−/+ 符号已按 kotiya 要求去掉，圆本身保留）。
- * 布局宽 20、可见圆 13dp、中心距 22dp 成簇不散；
- * 热区 22x48 相邻中点相接不重叠。子级 clickable
+ * 可见圆 13dp 纯色不变，命中宽 44dp（旧 22 手指
+ * 抓不准）、高 48，相邻不重叠。子级 clickable
  * 消费 down，标题栏拖动见 isConsumed 不接管。
  */
 @Composable
@@ -665,7 +690,7 @@ private fun TrafficLights(
     Row(
         horizontalArrangement =
             androidx.compose.foundation.layout.Arrangement
-                .spacedBy(2.dp),
+                .spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TrafficLight(
@@ -709,13 +734,12 @@ private fun TrafficLight(
         label = "trafficScale",
     )
     Box(
-        Modifier.size(width = 20.dp, height = 48.dp),
+        Modifier.size(width = 44.dp, height = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
-                .offset(x = (-1).dp)
-                .size(width = 22.dp, height = 48.dp)
+                .size(width = 44.dp, height = 48.dp)
                 .hoverable(interaction)
                 .semantics(mergeDescendants = true) {
                     contentDescription = description
@@ -877,41 +901,37 @@ private fun androidx.compose.foundation.layout.BoxScope.ResizeHandle(
     onStep: (Int) -> Unit = {},
 ) {
     val baseModifier = when (edge) {
-        // 手柄边 32dp / 角 36dp（抓取环 14dp 在玻璃外，
-        // 其余压窗边）：旧 22dp 太窄手指抓不准、缩放靠猜；
-        // 边手柄两端各让 36dp 给角手柄不重叠抢命中。
-        // 手柄不压标题栏内部：旧 TOP 高 32 盖标题上
-        // 18dp、四角 36 盖标题两端、左右手柄盖标题
-        // 两侧，框选整条大半是缩放区拖不动。现 TOP/
-        // 上角只占玻璃外抓取环 14dp，左右手柄从标题
-        // 栏下沿（环 14+标题 48）起，标题整条归拖动
-        // 与红绿灯。
+        // 抓取环 48dp：边手柄宽/高 48（玻璃外 24 +
+        // 内 24）、角手柄 48x48，上角高只占玻璃外
+        // 24 不压标题栏；边手柄两端各让 48 给角手柄
+        // 不重叠抢命中。左右手柄从标题栏下沿（环 24
+        // +标题 48）起，标题整条归拖动与红绿灯。
         ResizeEdge.LEFT -> Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
-            .width(32.dp)
-            .padding(top = 62.dp, bottom = 36.dp)
+            .width(48.dp)
+            .padding(top = 72.dp, bottom = 48.dp)
         ResizeEdge.RIGHT -> Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
-            .width(32.dp)
-            .padding(top = 62.dp, bottom = 36.dp)
+            .width(48.dp)
+            .padding(top = 72.dp, bottom = 48.dp)
         ResizeEdge.TOP -> Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(14.dp)
-            .padding(horizontal = 36.dp)
+            .height(24.dp)
+            .padding(horizontal = 48.dp)
         ResizeEdge.BOTTOM -> Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(32.dp)
-            .padding(horizontal = 36.dp)
+            .height(48.dp)
+            .padding(horizontal = 48.dp)
         ResizeEdge.TOP_LEFT -> Modifier.align(Alignment.TopStart)
-            .size(width = 36.dp, height = 14.dp)
+            .size(width = 48.dp, height = 24.dp)
         ResizeEdge.TOP_RIGHT -> Modifier.align(Alignment.TopEnd)
-            .size(width = 36.dp, height = 14.dp)
-        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(36.dp)
-        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(36.dp)
+            .size(width = 48.dp, height = 24.dp)
+        ResizeEdge.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(48.dp)
+        ResizeEdge.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(48.dp)
     }
     // 底边贴 Dock 时手柄整体内移（offset 不改命中尺寸），
     // 抓取区落在 Dock 胶囊上方仍可达

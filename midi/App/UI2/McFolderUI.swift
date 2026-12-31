@@ -449,7 +449,7 @@ final class WCMcFolderStore: ObservableObject {
                     self.doneCardRecordLabel =
                         "打包存档副本（未注入新内容）"
                     self.doneCard = WCExportDoneCard(
-                        headline: "导出完成（打包存档副本）",
+                        headline: "存档副本打包完成（未注入存档）",
                         sourceLabel: "存档「\(save.name)」",
                         methodLabel: "打包存档副本（未注入"
                             + "新内容）",
@@ -475,7 +475,7 @@ final class WCMcFolderStore: ObservableObject {
                             : "存档副本 .zip",
                         locationText: "无塔坐标：整份存档"
                             + "副本打包",
-                        cryptoText: pair.1)
+                        cryptoText: "")
                     self.setStatus(pair.1
                         + "已打包存档，分享出去即可导入游戏。")
                     self.refreshSaves(keepStatus: true)
@@ -825,7 +825,7 @@ final class WCMcFolderStore: ObservableObject {
                     self.doneCardRecordLabel =
                         "注入存档里的歌回存档副本"
                     self.doneCard = WCExportDoneCard(
-                        headline: "注入完成，已导出存档副本",
+                        headline: "单首函数注入完成，已导出存档副本",
                         sourceLabel: "存档「\(save.name)」扫描的歌",
                         methodLabel: "注入存档里的歌回存档副本",
                         inGameText: "把副本导入游戏，进世界"
@@ -854,7 +854,7 @@ final class WCMcFolderStore: ObservableObject {
                             ? "注入存档副本 .mcworld（函数）"
                             : "注入存档副本 .zip（函数）",
                         locationText: "无塔坐标：函数注入存档副本「\(save.name)」，进世界用指令播放",
-                        cryptoText: "进来\(save.encryptionState.label) → 出去\(save.encryptionState.label)；未操作，跟随原状态")
+                        cryptoText: "")
                     self.setStatus("注入成功并已导出存档，"
                         + "文件增长约 \(kb) KB。\(receipt)"
                         + "进世界输入 /function \(fn) "
@@ -1182,7 +1182,7 @@ final class WCMcFolderStore: ObservableObject {
                             $0.pathExtension == "mcpack"
                         }
                         self.doneCard = WCExportDoneCard(
-                            headline: "导出完成（未注入存档）",
+                            headline: "函数行为包导出完成（未注入存档）",
                             sourceLabel: "存档「\(scanResult.saveName)」扫描的歌",
                             methodLabel: "导出函数行为包（未注入存档）",
                             inGameText: "把 .mcpack 导入游戏"
@@ -1210,7 +1210,7 @@ final class WCMcFolderStore: ObservableObject {
                             noteCount: triple.5,
                             formLabel: "函数行为包 .mcpack",
                             locationText: "无塔坐标：行为包文件，进世界启用后用指令播放",
-                            cryptoText: "不涉及存档加解密，未操作")
+                            cryptoText: "")
                         self.presentShare(triple.0)
                     }
                 case .failure(let error):
@@ -1616,18 +1616,20 @@ struct WCMcFolderSection: View {
     /// 同一视图挂多个呈现修饰符会互相吞，
     /// 只留一个呈现入口。
     private enum Confirm: Identifiable {
-        case encrypt, decrypt
+        case encrypt, decrypt, inject
         var id: Self { self }
         var title: String {
             switch self {
             case .encrypt: return "加密回存档？"
             case .decrypt: return "解密存档？"
+            case .inject: return "确认注入？"
             }
         }
         var actionTitle: String {
             switch self {
             case .encrypt: return "备份后加密回去"
             case .decrypt: return "备份后解密"
+            case .inject: return "确认注入"
             }
         }
     }
@@ -1762,6 +1764,8 @@ struct WCMcFolderSection: View {
                     store.transformEncryption(to: .encrypted)
                 case .decrypt:
                     store.transformEncryption(to: .decrypted)
+                case .inject:
+                    store.injectAndExport()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -1774,6 +1778,26 @@ struct WCMcFolderSection: View {
         let state = store.scanResult?.encryptionState.label
             ?? "未知"
         switch confirm {
+        case .inject:
+            var parts: [String] = []
+            if let existing = store.scanResult?
+                .existingFunctionNames,
+               !existing.isEmpty {
+                parts.append(
+                    "重复注入：存档里已有工坊旧包，"
+                    + "注入将替换旧包。")
+            }
+            let saveName = store.scanResult?.saveName
+                ?? store.archiveName ?? "存档"
+            let title = store.activityBarTitle(
+                outputName: store.outputName)
+            let cmd = store.customCommandName
+                ?? mcWorkshopFunctionName(
+                    outputName: store.outputName)
+            parts.append("存档「\(saveName)」")
+            parts.append("《\(title)》 /function \(cmd)")
+            parts.append("生成存档副本，原存档不动。")
+            return parts.joined(separator: "\n")
         case .encrypt:
             return "存档现在是\(state)。"
                 + "将把解压副本的 db 数据库文件统一加密为"
@@ -2002,7 +2026,7 @@ struct WCMcFolderSection: View {
             }
             HStack(spacing: 10) {
                 Button {
-                    store.injectAndExport()
+                    confirm = .inject
                 } label: {
                     Text(store.scanResult == nil
                          ? "先选存档识别" : "注入回存档副本")

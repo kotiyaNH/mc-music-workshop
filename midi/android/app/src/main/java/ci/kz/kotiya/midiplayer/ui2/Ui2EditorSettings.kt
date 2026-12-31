@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ci.kz.kotiya.midiplayer.AppLog
 import ci.kz.kotiya.midiplayer.DesktopStore
-import ci.kz.kotiya.midiplayer.ExportHistoryStore
 import ci.kz.kotiya.midiplayer.LibrarySyncStore
 import ci.kz.kotiya.midiplayer.MidiEditorScreen
 import ci.kz.kotiya.midiplayer.ParsedMidi
@@ -88,6 +87,9 @@ import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlayerState
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.ui2.shell.LocalPhoneForm
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalWin2Manager
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowScrollState
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowStaggeredGridState
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
@@ -119,7 +121,7 @@ import ui.feice.mochi.shape.MochiRoundedRectangle
  * 编辑器挂现有 MidiEditorState 逻辑：dirty 黄标、草稿
  * 自动保存/恢复、导出真回执（onResult true 才清草稿）。
  * 设置分组卡：外观/播放/音色/窗口模块/文件存储/工坊/
- * 关于诊断；一屏一层玻璃，卡片实色。外围控件（分类卡/
+ * 关于；一屏一层玻璃，卡片实色。外围控件（分类卡/
  * 选择卡/迷你按钮/状态胶囊/返回钮/确认对话框）走 Mochi
  * 组件，开关/滑杆/按钮/chip 调用不变（Ui2Glass 内已换芯）；
  * 编辑器画布与卷帘保留 MidiEditorScreen 原实现。
@@ -200,7 +202,10 @@ internal fun Ui2EditorPanel(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp
+        // 双栏阈值与 PanelMetrics 同源：宽 >=700 且
+        // 高 >=480 且非手机形态，手机横屏不进平板档
+        val wide = maxWidth >= 700.dp && maxHeight >= 480.dp &&
+            !LocalPhoneForm.current
         Column(Modifier.fillMaxSize().padding(if (wide) 24.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!wide) {
@@ -247,11 +252,11 @@ internal fun Ui2EditorPanel(
 private enum class Ui2SettingsCat(val title: String) {
     APPEARANCE("外观"),
     PLAYBACK("播放"),
-    SOUND("音色"),
-    MODULES("窗口与模块"),
-    FILES("文件与存储"),
+    SOUND("音色库"),
+    MODULES("模块"),
+    FILES("文件"),
     WORKSHOP("工坊"),
-    ABOUT("关于与诊断"),
+    ABOUT("关于"),
 }
 
 /**
@@ -307,13 +312,32 @@ internal fun Ui2SettingsPanel(
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { AppLog.install(context) }
-    var selectedName by rememberSaveable {
+    var selectedName by rememberSaveable(
+        key = "win-settings-category",
+    ) {
         mutableStateOf<String?>(Ui2SettingsCat.APPEARANCE.name)
+    }
+    // 锚点落点：中控「回收站与同步」/曲库回收站带
+    // files 锚点开窗，直达文件分类；消费后清锚点，
+    // 普通开设置停在上次分类不被锚点劫持。
+    val winManager = LocalWin2Manager.current
+    val settingsAnchor = winManager?.settingsAnchor
+    LaunchedEffect(settingsAnchor) {
+        if (settingsAnchor != null) {
+            winManager?.consumeSettingsAnchor()
+            selectedName = when (settingsAnchor) {
+                "files" -> Ui2SettingsCat.FILES.name
+                "about" -> Ui2SettingsCat.ABOUT.name
+                else -> selectedName
+            }
+        }
     }
     val selected = Ui2SettingsCat.entries
         .firstOrNull { it.name == selectedName }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 560.dp
+        // 手机形态恒分类列表→详情两级，横屏宽过线
+        // 也不进平板分类轨（形态认 LocalPhoneForm）
+        val wide = maxWidth >= 560.dp && !LocalPhoneForm.current
         // 平板三栏：>=1024 分类轨 + 详情双列卡；560-1023 双栏
         val detailCols = if (maxWidth >= 1024.dp) 2 else 1
         val large = maxWidth >= 900.dp
@@ -400,7 +424,9 @@ private fun Ui2SettingsCats(
 ) {
     Column(
         modifier.fillMaxHeight()
-            .scrollEdgeFadeVertical()
+            .scrollEdgeFadeVertical(
+                rememberWindowScrollState("win-settings-cats"),
+            )
             // 手机分类模块组：页边 24 / 卡间 16；
             // 平板分类轨保持 16/8
             .padding(
@@ -535,10 +561,6 @@ private fun Ui2SettingsDetail(
             it.name == WorkshopPrefs.styleName(context)
         } ?: CommandStyle.NETEASE
     }
-    var recordTick by remember { mutableIntStateOf(0) }
-    val records = remember(recordTick) {
-        ExportHistoryStore.load(context)
-    }
     var logTick by remember { mutableIntStateOf(0) }
     val entries = remember(logTick) {
         AppLog.entries().takeLast(60)
@@ -617,8 +639,6 @@ private fun Ui2SettingsDetail(
                         val freed = withContext(Dispatchers.IO) {
                             StorageManager.clear(context, selected)
                         }
-                        if (StorageCategory.EXPORT_RECORDS
-                            in selected) recordTick++
                         if (StorageCategory.LOGS in selected) {
                             logTick++
                         }
@@ -724,6 +744,9 @@ private fun Ui2SettingsDetail(
     ) { cat ->
     val phoneForm = LocalPhoneForm.current
     LazyVerticalStaggeredGrid(
+        state = rememberWindowStaggeredGridState(
+            "win-settings-detail-" + cat.name,
+        ),
         columns = StaggeredGridCells.Adaptive(320.dp),
         modifier = Modifier.fillMaxSize()
             // 手机模块组页边 24；平板窄窗单列保持 16
@@ -1286,38 +1309,9 @@ private fun Ui2SettingsDetail(
                         WorkshopPrefs.setSyntax(context, next.name)
                         syntaxTick++
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Ui2PrimaryButton("打开 MC 工坊") {
-                        onOpenWindow(Win2Kind.WORKSHOP)
-                    }
-                } }
-                item { Ui2Card(Modifier.fillMaxWidth()) {
-                    Ui2SectionHeader(
-                        "02", "导出记录", "${records.size} 条",
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    for (record in records.take(8)) {
-                        Text(
-                            "${record.fileName} · ${record.kind}",
-                            color = Win.TextMain, fontSize = 13.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-                    if (records.size > 8) {
-                        Text(
-                            "只显示最近 8 条，另有 ${records.size - 8} 条",
-                            color = Win.TextDim, fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-                    if (records.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Ui2GhostButton("清空记录", danger = true) {
-                            ExportHistoryStore.clear(context)
-                            recordTick++
-                        }
-                    }
+                    // 导出记录只留工坊页签一份，设置不再
+                    // 重复整表；进工坊走任务栏/开始菜单，
+                    // 设置内不再叠「打开 MC 工坊」入口
                 } }
             }
             Ui2SettingsCat.ABOUT -> {

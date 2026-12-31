@@ -18,7 +18,7 @@ private enum UI2ExploreFilter: String, CaseIterable {
         switch self {
         case .all: return "全部"
         case .favorites: return "收藏"
-        case .recent: return "最近"
+        case .recent: return "最近播放"
         }
     }
 }
@@ -84,6 +84,8 @@ struct UI2ExploreView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var exploreScheme
     @Environment(\.ui2PhoneForm) private var phoneForm
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
 
@@ -112,9 +114,15 @@ struct UI2ExploreView: View {
     /// 旧版 overlay 手算筛选高（竖写 80 实 88、
     /// 横写 44 实 48）再叠 Dock 避让，卡底与
     /// 筛选栏重叠且高估占位，大卡白白缩一截。
-    private var chromeBottomInset: CGFloat { 16 }
+    private var chromeBottomInset: CGFloat {
+        inTabletWindow ? 16 : 16
+    }
     private var gridTopInset: CGFloat { topBarClearance }
-    private var gridBottomInset: CGFloat { 16 }
+    private var gridBottomInset: CGFloat {
+        // 平板窗内无 Dock 只留 16；手机 Dock
+        // 由根 safeAreaInset 避让，同留 16
+        inTabletWindow ? 16 : 16
+    }
     private var chromeButtonSize: CGFloat {
         DesignTokens.scaled(
             DesignTokens.barHeight,
@@ -528,9 +536,9 @@ extension UI2ExploreView {
             chromeHidden ? "显示转盘" : "隐藏转盘")
     }
 
-    /// 左圆钮（2ONE 歌单页）：排序/视图/歌单工具，
+    /// 左圆钮（2ONE 歌单页）：排序/视图/工具，
     /// 原生玻璃 UIButton + UIMenu（系统菜单呈现，
-    /// 功能一项不少：排序三档带勾选/歌单工具/
+    /// 功能一项不少：排序三档带勾选/工具/
     /// 音色/视图）。
     private var menuCircle: some View {
         Menu {
@@ -554,7 +562,7 @@ extension UI2ExploreView {
                 topBarHaptic()
                 showFeatures = true
             } label: {
-                Label("歌单 · 工具",
+                Label("工具",
                       systemImage: "music.note.list")
             }
             Button {
@@ -670,7 +678,7 @@ extension UI2ExploreView {
             collectionMode == .tracks {
             // 首扫未完不误报空库（isLoading 由 CoreLibrary 发布）
             emptyCard(icon: "music.note.list",
-                      title: library.isLoading ? "正在加载曲库" : "曲库为空",
+                      title: library.isLoading ? "正在加载曲库" : "曲库是空的，先导入 MIDI",
                       message: library.isLoading
                           ? "正在扫描已导入的曲目"
                           : "导入 MIDI 后，封面画廊会出现在这里",
@@ -1642,7 +1650,7 @@ extension UI2ExploreView {
 extension UI2ExploreView {
     /// 底部筛选：竖屏两行胶囊（分类 / 导出状态），
     /// 横屏一行。集合名与顶栏分段同义、工具钮与
-    /// 顶栏左菜单「歌单 · 工具」同动作，旧版两处
+    /// 顶栏左菜单「工具」同动作，旧版两处
     /// 双份占宽挤芯片，现只留筛选本体，功能不丢。
     private var compactFilterBar: some View {
         Group {
@@ -1845,7 +1853,7 @@ extension UI2ExploreView {
                           ? "正在加载曲库" : "专辑是空的",
                       message: library.isLoading
                           ? "正在扫描已导入的曲目"
-                          : "导入 MIDI 后，专辑会出现在这里",
+                          : "曲库是空的，先导入 MIDI",
                       actionTitle: library.isLoading
                           || onImport == nil
                           ? nil : "导入 MIDI",
@@ -2338,9 +2346,9 @@ extension UI2ExploreView {
             emptyTitle: resolved.1 > 0
                 ? "歌单里的曲目已不在曲库" : "歌单是空的",
             emptyMessage: resolved.1 > 0
-                ? "\(resolved.1) 首已缺失，去歌单工具里重新添加"
-                : "去歌单工具里添加曲目",
-            emptyActionTitle: "打开歌单工具") {
+                ? "\(resolved.1) 首已缺失，去工具里重新添加"
+                : "去工具里添加曲目",
+            emptyActionTitle: "打开工具") {
             showFeatures = true
         }
     }
@@ -2373,7 +2381,7 @@ extension UI2ExploreView {
         case .favorites: return "收藏曲目后会出现在这里"
         case .neverPlayed: return "曲库里的曲都播过了"
         case .longest, .mostNotes:
-            return "导入 MIDI 后会出现在这里"
+            return "曲库是空的，先导入 MIDI"
         }
     }
 

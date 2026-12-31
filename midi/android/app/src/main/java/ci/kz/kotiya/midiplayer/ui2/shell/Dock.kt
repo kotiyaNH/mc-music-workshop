@@ -301,7 +301,7 @@ fun ShellDock(
     desktopWidthDp: Float = 1280f,
     ambient: AmbientLayer = AmbientLayer(),
     phoneMode: Boolean = false,
-    /** 平板真任务栏：左下「全部」+ 窗口图标条（成员制，
+    /** 平板真任务栏：左下「开始」+ 窗口图标条（成员制，
      *  关窗/最小化图标保留）；手机 Dock 同成员同标识。 */
     tabletMode: Boolean = false,
 ) {
@@ -377,7 +377,7 @@ fun ShellDock(
             } else {
                 ShellTokens.TextPrimary.copy(alpha = 0.32f)
             },
-            contentDescription = "开始菜单",
+            contentDescription = "开始",
             stateDescription = if (startMenuOpen) "已打开" else "已关闭",
         ) {
             Row(
@@ -394,7 +394,7 @@ fun ShellDock(
                 )
                 if (tabletMode) {
                     Text(
-                        "全部",
+                        "开始",
                         color = if (startMenuOpen) {
                             selectedFg
                         } else {
@@ -1124,17 +1124,18 @@ fun StartMenu(
                             horizontalArrangement = Arrangement.spacedBy(ShellTokens.Gap),
                         ) {
                             Column(Modifier.weight(1f)) {
-                                RecommendGroupTitle("最近曲目")
+                                RecommendGroupTitle("最近播放")
                                 if (recentTracks.isEmpty()) {
-                                    RecommendRow(
-                                        "upload",
-                                        "导入 MIDI",
-                                        "暂无最近曲目",
-                                        Color(0xFF2E7D5B),
-                                    ) {
-                                        importActions.onImportMidi()
-                                        onDismiss()
-                                    }
+                                    // 导入只留下方 chip 一处，
+                                    // 推荐空态不再重复导入入口
+                                    Text(
+                                        "暂无最近播放",
+                                        color = ShellTokens.TextSecondary,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(
+                                            vertical = ShellTokens.TitleGap,
+                                        ),
+                                    )
                                 } else {
                                     for (track in recentTracks) {
                                         RecommendRow(
@@ -1176,17 +1177,16 @@ fun StartMenu(
                             }
                         }
                     } else {
-                        RecommendGroupTitle("最近曲目")
+                        RecommendGroupTitle("最近播放")
                         if (recentTracks.isEmpty()) {
-                            RecommendRow(
-                                "upload",
-                                "导入 MIDI",
-                                "暂无最近曲目",
-                                Color(0xFF2E7D5B),
-                            ) {
-                                importActions.onImportMidi()
-                                onDismiss()
-                            }
+                            Text(
+                                "暂无最近播放",
+                                color = ShellTokens.TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(
+                                    vertical = ShellTokens.TitleGap,
+                                ),
+                            )
                         } else {
                             for (track in recentTracks) {
                                 RecommendRow(

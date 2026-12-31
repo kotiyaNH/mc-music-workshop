@@ -17,11 +17,13 @@ private struct SearchRowMenuModifier<MenuContent: View>:
 
 // MARK: - 搜索 / 音色库
 
-/// UI2 搜索页：双段玻璃胶囊切换曲库搜索 / 音色库。
+/// UI2 搜索页：双段玻璃胶囊切换曲目 / 音色库。
 /// 搜索为玻璃搜索框 + 干净列表，点播即 load autoplay；
 /// 音色段复用现成 SoundFontView 只换挂载。
 struct UI2SearchSoundView: View {
     @Environment(\.ui2PhoneForm) private var phoneForm
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
     @Environment(\.accessibilityReduceMotion)
     private var searchReduceMotion
     @Environment(\.verticalSizeClass)
@@ -36,7 +38,11 @@ struct UI2SearchSoundView: View {
     /// safeAreaInset、批量栏走本页底部
     /// safeAreaInset，末行自动避让两栏，
     /// 不再手算栏高叠进 contentMargins。
-    private var listBottomMargin: CGFloat { 16 }
+    private var listBottomMargin: CGFloat {
+        // 平板窗内无 Dock 只留 16；手机 Dock
+        // 由根 safeAreaInset 避让，同留 16
+        inTabletWindow ? 16 : 16
+    }
     @EnvironmentObject private var engine: CorePlayer
     @EnvironmentObject private var library: CoreLibrary
 
@@ -150,7 +156,7 @@ struct UI2SearchSoundView: View {
                 HStack(spacing: DesignTokens.titleGap) {
                     FloatingTopSegmented(
                         options: [
-                            (Segment.search, "曲库搜索"),
+                            (Segment.search, "曲目"),
                             (Segment.soundFonts, "音色库")],
                         selection: $segment,
                         // 窄宽反算：内宽减双圆钮
@@ -955,7 +961,7 @@ struct UI2SearchSoundView: View {
                               filtering: Bool,
                               trimmedQuery: String) -> String {
         if library.tracks.isEmpty {
-            return "曲库还是空的，先导入 MIDI"
+            return "曲库是空的，先导入 MIDI"
         }
         switch (searching, filtering) {
         case (true, true):
@@ -992,7 +998,6 @@ struct UI2SearchSoundView: View {
 /// 通栏主胶囊进 MC 工坊 + 2x2 Bento。
 /// 四个 Bento 与工坊入口全走父级注入回调，禁死按钮。
 struct UI2ControlView: View {
-    let onOpenWorkshop: () -> Void
     let onOpenEditor: () -> Void
     let onOpenTrashSync: () -> Void
     let onOpenSettings: () -> Void
@@ -1005,8 +1010,10 @@ struct UI2ControlView: View {
     @Environment(\.verticalSizeClass)
     private var verticalSizeClass
     @Environment(\.ui2PhoneForm) private var phoneForm
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
 
-    /// iPhone 横屏紧凑：统计与近期横向并排、
+    /// iPhone 横屏紧凑：统计与最近播放横向并排、
     /// Bento 一行四格；竖屏零变化。
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
@@ -1063,9 +1070,6 @@ struct UI2ControlView: View {
                         recentEmptyStrip
                     }
                 }
-                WhiteCapsuleButton(title: "进入 MC 工坊") {
-                    onOpenWorkshop()
-                }
                 if phoneForm {
                     VStack(alignment: .leading,
                            spacing: DesignTokens.titleGap) {
@@ -1078,9 +1082,9 @@ struct UI2ControlView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.topBarInset)
-            // Dock 避让只走根 safeAreaInset，只留
-            // 16 呼吸，不叠 dockClearance。
-            .padding(.bottom, 16)
+            // 平板窗内无 Dock 只留 16；手机 Dock
+            // 走根 safeAreaInset，同留 16。
+            .padding(.bottom, inTabletWindow ? 16 : 16)
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
@@ -1310,10 +1314,10 @@ struct UI2ControlView: View {
         LazyVGrid(
             columns: [GridItem(
                 .adaptive(minimum: 160, maximum: 220),
-                spacing: phoneForm ? DesignTokens.gap : 12)],
-            spacing: phoneForm ? DesignTokens.gap : 12) {
+                spacing: phoneForm ? DesignTokens.gap : 16)],
+            spacing: phoneForm ? DesignTokens.gap : 16) {
             BentoGlassTile(icon: "pencil.and.list.clipboard",
-                           title: "MIDI 编辑") {
+                           title: "MIDI 编辑器") {
                 onOpenEditor()
             }
             .frame(height: isLandscape ? 94 : 116)

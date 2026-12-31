@@ -685,7 +685,7 @@ final class WCWorkshopSession: ObservableObject {
     }
 
 
-    /// 07 批量注入存档：items 已解析好，每首各自
+    /// 批量函数注入：items 已解析好，每首各自
     /// title/commandName/bucketLineCap 在 opt 内。
     func injectBatch(
         saveURL: URL, destination: URL,
@@ -694,7 +694,7 @@ final class WCWorkshopSession: ObservableObject {
     ) {
         if isExporting { return }
         guard items.count >= 2 else {
-            setStatus("07 批量注入至少勾选 2 首歌", .warning)
+            setStatus("批量函数注入至少勾选 2 首歌", .warning)
             return
         }
         for item in items where !item.opt.commandName.isEmpty {
@@ -781,7 +781,7 @@ final class WCWorkshopSession: ObservableObject {
                 fileName: "", onProgress: progress,
                 cancel: token)
             var named = receipt
-            let zipName = WCExportKind.injectSave.fileName(
+            let zipName = WCExportKind.towerBatchFileName(
                 base: base, syntax: receipt.syntax)
             named.fileName = ext == "zip" ? zipName
                 : String(zipName.dropLast(4)) + ".mcworld"
@@ -939,9 +939,7 @@ final class WCWorkshopSession: ObservableObject {
         guard recordedReceiptIDs.insert(receipt.id).inserted
         else { return }
         exportRecords = WCExportRecordStore.record(
-            fileName: receipt.fileName,
-            kindLabel: "\(receipt.kind.label) · "
-                + receipt.syntax.label)
+            receipt: receipt)
     }
 
     /// 存档三条路/功能页批量共用：同一生成件

@@ -90,7 +90,9 @@ import ci.kz.kotiya.midiplayer.core2.CoreParsed
 import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CorePlayerState
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalPhoneForm
 import ci.kz.kotiya.midiplayer.ui2.shell.LocalWin2Manager
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowScrollState
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.io.File
 import kotlin.math.roundToInt
@@ -2435,7 +2437,10 @@ internal fun Ui2ScorePanel(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 760.dp
+        // 侧栏双栏与 PanelMetrics 同源门控：宽 >=700
+        // 且高 >=480 且非手机形态
+        val wide = maxWidth >= 700.dp && maxHeight >= 480.dp &&
+            !LocalPhoneForm.current
         val sidebarW = when {
             maxWidth >= 1400.dp -> 260.dp
             maxWidth >= 1080.dp -> 232.dp
@@ -2451,7 +2456,11 @@ internal fun Ui2ScorePanel(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
                         Modifier.width(sidebarW).fillMaxHeight()
-                            .scrollEdgeFadeVertical(),
+                            .scrollEdgeFadeVertical(
+                                rememberWindowScrollState(
+                                    "win-score-sidebar",
+                                ),
+                            ),
                     ) { channelPicker(true) }
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f).fillMaxHeight()) {

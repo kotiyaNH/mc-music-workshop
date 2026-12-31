@@ -57,7 +57,6 @@ private enum SettingsPresentation: Identifiable {
     case rename(CoreTrack)
     case delete(CoreTrack)
     case emptyTrash
-    case clearRecords
     case clearLogs
     case clearStorage
     case help
@@ -70,7 +69,6 @@ private enum SettingsPresentation: Identifiable {
         case .rename(let t): return "rename-\(t.id)"
         case .delete(let t): return "delete-\(t.id)"
         case .emptyTrash: return "emptyTrash"
-        case .clearRecords: return "clearRecords"
         case .clearLogs: return "clearLogs"
         case .clearStorage: return "clearStorage"
         case .help: return "help"
@@ -88,7 +86,7 @@ private enum SettingsPresentation: Identifiable {
     }
     var isDialog: Bool {
         switch self {
-        case .delete, .emptyTrash, .clearRecords,
+        case .delete, .emptyTrash,
              .clearLogs, .clearStorage: return true
         default: return false
         }
@@ -152,7 +150,6 @@ struct UI2SettingsSheet: View {
 
     /// 父级导航回调（打开工坊/音色页/说明）；未传时用内建
     /// 说明 Sheet 与音色分组兜底，按钮永不落空。
-    var onOpenWorkshop: (() -> Void)? = nil
     var onOpenSoundFont: (() -> Void)? = nil
     var onOpenHelp: (() -> Void)? = nil
     /// 入口锚点（回收站/诊断直达对应分组）。
@@ -168,7 +165,9 @@ struct UI2SettingsSheet: View {
     @State private var syncStatus = ""
     @State private var storageItems: [StorageItem] = []
     @State private var storageSelected: Set<StorageCategory> =
-        Set(StorageCategory.allCases.filter(\.defaultSelected))
+        Set(StorageCategory.allCases
+            .filter { $0.defaultSelected
+                && $0 != .exportRecords })
     @State private var storageBusy = false
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -180,6 +179,12 @@ struct UI2SettingsSheet: View {
     /// 竖屏单列原样零变化。
     private var isLandscape: Bool {
         UI2Landscape.isCompact(verticalSizeClass)
+    }
+    @State private var settingsWidth: CGFloat = 0
+    /// 宽窗（≥840）双列 cap 980：按窗宽判，
+    /// iPad regular sizeClass 也触发。
+    private var isWideSettings: Bool {
+        settingsWidth >= 840
     }
 
     private var trashFiles: [URL] {
@@ -212,7 +217,7 @@ struct UI2SettingsSheet: View {
                                 ? DesignTokens.danger
                                 : DesignTokens.success)
                     }
-                    if isLandscape, !phoneForm {
+                    if isWideSettings {
                         // 横屏双列分组（平板）：手动分列（网格按行
                         // 等高会留大片空洞），宽换高少滚动
                         HStack(alignment: .top, spacing: 16) {
@@ -245,13 +250,13 @@ struct UI2SettingsSheet: View {
                 .padding(.top, 8)
                 // Sheet 容器已避让安全区，使用正边距防止内容压 Home 指示条
                 .padding(.bottom, 24)
-                .frame(maxWidth: isLandscape ? 980 : 680,
+                .frame(maxWidth: isWideSettings ? 980 : 680,
                        alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .animation(UI2Motion.resolve(
                     reduceMotion: reduceMotion,
                     .easeInOut(duration: 0.3)),
-                    value: isLandscape)
+                    value: isWideSettings)
             }
             .scrollEdgeEffectStyle(.soft,
                                    for: [.top, .bottom])
@@ -337,7 +342,7 @@ struct UI2SettingsSheet: View {
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, DesignTokens.topBarInset)
             .padding(.bottom, 8)
-            .frame(maxWidth: isLandscape ? 980 : 680)
+            .frame(maxWidth: isWideSettings ? 980 : 680)
             .frame(maxWidth: .infinity)
         }
         .background(DesignTokens.canvas)
@@ -439,7 +444,14 @@ struct UI2SettingsSheet: View {
                 self.previewMasterVolume = nil
             }
         }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: { width in
+            settingsWidth = width
+        }
     }
+
+    // 窗宽实测在 body 末尾 onGeometryChange
 
     // MARK: B2 单枚举确认框（标题/动作/说明按 case 分发）
 
@@ -447,7 +459,6 @@ struct UI2SettingsSheet: View {
         switch presentation {
         case .delete: return "移入回收站？"
         case .emptyTrash: return "清空回收站？"
-        case .clearRecords: return "清空导出记录？"
         case .clearLogs: return "清空诊断日志？"
         case .clearStorage: return "清理所选缓存？"
         default: return ""
@@ -462,8 +473,6 @@ struct UI2SettingsSheet: View {
         case .emptyTrash:
             return "回收站里 \(trashFiles.count) 首曲目将被真删，"
                 + "不可恢复。"
-        case .clearRecords:
-            return "只清记录列表，已导出的文件不受影响。"
         case .clearLogs:
             return "内存与落盘日志都会删除，不可恢复。"
         case .clearStorage:
@@ -517,15 +526,6 @@ struct UI2SettingsSheet: View {
             Button("取消", role: .cancel) {
                 presentation = nil
             }
-        case .clearRecords:
-            Button("清空", role: .destructive) {
-                workshop.clearExportRecords()
-                statusText = "导出记录已清空"
-                presentation = nil
-            }
-            Button("取消", role: .cancel) {
-                presentation = nil
-            }
         case .clearStorage:
             Button("清理", role: .destructive) {
                 let selected = storageSelected
@@ -536,9 +536,6 @@ struct UI2SettingsSheet: View {
                         priority: .utility) {
                         StorageManager.clear(selected)
                     }.value
-                    if selected.contains(.exportRecords) {
-                        workshop.clearExportRecords()
-                    }
                     if selected.contains(.downloadedSoundFonts) {
                         catalog.reload()
                     }
@@ -1206,15 +1203,6 @@ struct UI2SettingsSheet: View {
             Text(workshop.commandStyle.detail)
                 .scaledFont(size: 12, weight: .regular, relativeTo: .footnote)
                 .foregroundStyle(DesignTokens.inkSecondary)
-            actionRow("打开 MC 工坊", icon: "cube.box") {
-                if let onOpenWorkshop {
-                    dismiss()
-                    onOpenWorkshop()
-                } else {
-                    statusText = "工坊入口未接线，"
-                        + "请从底栏进入 MC 工坊"
-                }
-            }
         }
     }
 
@@ -1345,7 +1333,7 @@ struct UI2SettingsSheet: View {
             if library.tracks.isEmpty {
                 Text(library.isLoading
                      ? "正在加载曲库…"
-                     : "曲库是空的，导入 MIDI 后在这里管理。")
+                     : "曲库是空的，先导入 MIDI")
                     .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
@@ -1567,6 +1555,7 @@ struct UI2SettingsSheet: View {
     private var storageSelectedBytes: Int64 {
         storageItems.filter {
             storageSelected.contains($0.category)
+                && $0.category != .exportRecords
         }.reduce(0) { $0 + $1.bytes }
     }
 
@@ -1582,7 +1571,9 @@ struct UI2SettingsSheet: View {
                     .scaledFont(size: 13, weight: .regular, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
-            ForEach(storageItems) { item in
+            ForEach(storageItems.filter {
+                $0.category != .exportRecords
+            }) { item in
                 HStack(spacing: 12) {
                     Button {
                         if storageSelected.contains(item.category) {
@@ -1844,7 +1835,7 @@ struct UI2SettingsSheet: View {
                              + ".sf2 音色或同步包。")
                     helpLine("播放", "点大卡白色播放键；右下圆形封面"
                              + "打开全屏播放与工作室。")
-                    helpLine("工坊", "选曲→语法→声部→布局→模拟器→"
+                    helpLine("工坊", "选曲→语法→声部→布局→模拟器预览→"
                              + "导出/注入，层叠卡点开每一步。")
                     helpLine("语法", "明确选网易/国际永远优先，"
                              + "不匹配只警告、由你决定继续。")

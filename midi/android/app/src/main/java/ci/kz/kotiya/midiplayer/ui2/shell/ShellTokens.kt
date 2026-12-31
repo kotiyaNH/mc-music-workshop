@@ -6,7 +6,13 @@ import ci.kz.kotiya.midiplayer.DesktopStore
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.saveable.rememberSaveable
 
 /**
  * ui2 壳设计 token（与 iOS 27 同口径）：OLED 黑底、封面环境光、
@@ -18,6 +24,54 @@ import androidx.compose.runtime.compositionLocalOf
  *  模块化排布，平板多窗口恒 false 不受影响。
  *  窄平板窗口不误判手机（看设备短边不看窗宽）。 */
 val LocalPhoneForm = compositionLocalOf { false }
+
+/**
+ * 形态滞回：短边进平板 >=620、退回手机 <580，580..619
+ * 保持上一形态。分屏拖动/折叠展开时短边在 600 附近
+ * 抖动不再反复切换整棵窗口树（状态清零、滚动丢失）。
+ * 判定源唯一：ShellRoot 算一次经 LocalPhoneForm 下发，
+ * WindowFrame 最大化与各面板列数都读同一值。
+ */
+const val TabletEnterShortSideDp = 620
+const val TabletExitShortSideDp = 580
+
+fun resolvePhoneForm(shortSideDp: Int, previousPhone: Boolean): Boolean =
+    if (previousPhone) {
+        shortSideDp < TabletEnterShortSideDp
+    } else {
+        shortSideDp < TabletExitShortSideDp
+    }
+
+/**
+ * 按窗 key 保存的滚动状态：显式 key 的 rememberSaveable，
+ * 形态切换（手机单页与平板窗口树位置不同、自动 key
+ * 对不上）与窗口开关后滚动位置不丢。各面板传本窗
+ * 唯一 key（如 "win-library-grid"）。
+ */
+@Composable
+fun rememberWindowScrollState(key: String): ScrollState =
+    rememberSaveable(key = key, saver = ScrollState.Saver) {
+        ScrollState(0)
+    }
+
+@Composable
+fun rememberWindowLazyListState(key: String): LazyListState =
+    rememberSaveable(key = key, saver = LazyListState.Saver) {
+        LazyListState()
+    }
+
+@Composable
+fun rememberWindowLazyGridState(key: String): LazyGridState =
+    rememberSaveable(key = key, saver = LazyGridState.Saver) {
+        LazyGridState()
+    }
+
+@Composable
+fun rememberWindowStaggeredGridState(
+    key: String,
+): LazyStaggeredGridState = rememberSaveable(
+    key = key, saver = LazyStaggeredGridState.Saver,
+) { LazyStaggeredGridState() }
 
 object ShellTokens {
     // 深浅双态（Win.palette 为唯一主题源，设置页 themeModeV2 驱动）：
@@ -80,8 +134,10 @@ object ShellTokens {
     val TitleBarHeight = 48.dp
     val DockHeight = CapsulePrimaryHeight
     val DockBottomMargin = 16.dp
-    /** 内容区底部安全间距：Dock 高 + 下边距 + 16 呼吸。 */
-    val BottomSafeInset = DockHeight + DockBottomMargin + 16.dp
+    /** 内容区底部安全间距：Dock 高 56 + 下边距 16 +
+     *  8 呼吸 = 80（旧 88 多留 8，末行与 Dock 间隙
+     *  仍有 8 不遮任务栏，收紧一档还给内容）。 */
+    val BottomSafeInset = DockHeight + DockBottomMargin + 8.dp
     /** 窗口底边可贴线：Dock 顶边上方只留 4dp，拖动可贴底栏不进 Dock 后。 */
     val WindowBottomInset = DockHeight + DockBottomMargin + 4.dp
 

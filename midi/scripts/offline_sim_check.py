@@ -40,9 +40,9 @@ else:
 repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 checks = [
     ("midi/App/WorkshopCore/WorkshopMcFolder.swift", ["execute as @a[scores=", "positioned ~ ~\\(height) ~ run", "sanitizedPitch", "sourceHeight", "packIdentity",
-     "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "mergedNoteCount"]),
+     "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "mergedNoteCount", "mergedFunctionPackProblems", "mcw-song:", "isBatchReservedName"]),
     ("midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt", ["execute as @a[scores=", "positioned ~ ~$height ~ run", "sanitizedPitch", "sourceHeight",
-     "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "previewBase"]),
+     "_sched", "contentBase", "displayTitle", "isFunctionFamilyStem", "facingDelta", "spreadWarning", "previewBase", "verifyMergedFunctionPack", "mcw-song:", "batchBaseError"]),
 ]
 for rel, needles in checks:
     src = open(os.path.join(repo, rel), encoding="utf-8", errors="ignore").read()

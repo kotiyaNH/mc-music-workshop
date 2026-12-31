@@ -75,6 +75,78 @@ enum WCInjector {
         }
     }
 
+    /// 扫目标存档已有结构模板名（只读）：遍历
+    /// 存活 LevelDB 表的 structuretemplate_ 键
+    /// 前缀，按 sequence 取每键最新状态（删除
+    /// 墓碑不算已有）。塔注入前同名冲突校验用；
+    /// 表文件逐个读（与注入扫描同成本），UI
+    /// 按需调用，不进 probe 默认路径。
+    static func existingStructureTemplateNames(
+        saveURL: URL
+    ) throws -> [String] {
+        let reader = try WCZipReader(url: saveURL)
+        defer { reader.close() }
+        let dbPrefix = try locateDbPrefix(reader)
+        let detection = try WCSaveCrypto.detect(
+            reader: reader, dbPrefix: dbPrefix)
+        let (_, info, _) = try readManifest(
+            reader, dbPrefix: dbPrefix, detection: detection)
+        var latest: [String: (seq: Int64, alive: Bool)] = [:]
+        for num in info.liveTables.sorted() {
+            let padded = String(
+                format: "%06lld",
+                locale: Locale(identifier: "en_US_POSIX"), num)
+            guard let tableMeta = reader.meta(
+                    named: dbPrefix + padded + ".ldb")
+                    ?? reader.meta(named: dbPrefix + padded + ".sst")
+            else {
+                throw WCError(
+                    "存档残缺：MANIFEST 引用的表文件 "
+                        + "\(padded).ldb 缺失。")
+            }
+            let tableBytes = try WCSaveCrypto.plainData(
+                try reader.entryData(
+                    tableMeta, maxBytes: 256 * 1024 * 1024),
+                entryLabel: "db/\(padded) 表文件",
+                key: detection.key,
+                validate: WCSaveCrypto.isLevelDbTablePlain)
+            for (ikey, _) in try WCLevelDb.readTable(
+                tableBytes) where ikey.count >= 8 {
+                let userKey = ikey.dropLast(8)
+                let prefix = Data("structuretemplate_".utf8)
+                guard userKey.count > prefix.count,
+                      userKey.prefix(prefix.count) == prefix
+                else { continue }
+                var tag: UInt64 = 0
+                for i in 0..<8 {
+                    tag |= UInt64(ikey[ikey.endIndex - 8 + i])
+                        << UInt64(8 * i)
+                }
+                let seq = Int64(bitPattern: tag >> 8)
+                let name = String(
+                    decoding: userKey.dropFirst(prefix.count),
+                    as: UTF8.self)
+                if seq >= (latest[name]?.seq ?? -1) {
+                    latest[name] = (seq, tag & 0xFF == 1)
+                }
+            }
+        }
+        return latest.filter { $0.value.alive }
+            .map(\.key).sorted()
+    }
+
+    /// 结构名是否自有智能名（mystructure:<曲名>
+    /// 及批量唯一后缀 -N）：同曲重复注入替换
+    /// 明示；手填名与存档已有模板同名按外来
+    /// 拦截改名，防覆盖别人的结构。
+    static func isOwnSmartStructureName(
+        _ name: String, opt: WCOptions
+    ) -> Bool {
+        let smart = WCEngine.smartStructureName(
+            title: opt.title)
+        return name == smart || name.hasPrefix(smart + "-")
+    }
+
     struct LevelProbe {
         var syntax: WCCommandSyntax?
         var commandsEnabled: Bool?
@@ -453,6 +525,12 @@ enum WCInjector {
         effectiveOpt.syntax = effectiveSyntax
         // 预置结构名强制跟随模板名，防背包结构方块指向不存在模板。
         effectiveOpt.inventoryPreset.structureName = ""
+        let structureName = WCEngine.effectiveStructureName(
+            effectiveOpt)
+        if let error = WCMcFolder.structureNameError(
+            structureName) {
+            throw WCError(error)
+        }
 
         let estimate = WCEngine.estimate(song, effectiveOpt)
         if let limitError = estimate.limitError {
@@ -485,11 +563,6 @@ enum WCInjector {
                : "默认出生点附近。")
             + "用结构方块在该坐标加载前，先确认"
             + "占地范围内没有建筑，避免覆盖。")
-        let template = try WCExporter.buildStructure(
-            song: song, opt: effectiveOpt,
-            onProgress: { p, stage in onProgress(p * 0.45, stage) },
-            cancel: cancel)
-
         let (manifestName, info, manifestBytes) = try readManifest(
             reader, dbPrefix: dbPrefix, detection: detection)
         let maxExisting = reader.entries
@@ -509,6 +582,12 @@ enum WCInjector {
         var maxSeq = info.lastSequence
         var existingPlayer: Data?
         var existingPlayerSeq: Int64 = -1
+        // 已有结构模板键（structuretemplate_ 前缀，
+        // 按 sequence 取最新存活状态）：同名冲突
+        // 在生成模板前拦截，不覆盖外来结构。
+        var structureTemplates:
+            [String: (seq: Int64, alive: Bool)] = [:]
+        let templatePrefix = Data("structuretemplate_".utf8)
         for num in info.liveTables.sorted() {
             try cancel?.check()
             let padded = String(
@@ -538,6 +617,21 @@ enum WCInjector {
                 }
                 let recordSeq = Int64(bitPattern: tag >> 8)
                 if recordSeq > maxSeq { maxSeq = recordSeq }
+                let userKey = ikey.dropLast(8)
+                if userKey.count > templatePrefix.count,
+                   userKey.prefix(templatePrefix.count)
+                       == templatePrefix {
+                    let name = String(
+                        decoding: userKey.dropFirst(
+                            templatePrefix.count),
+                        as: UTF8.self)
+                    if recordSeq
+                        >= (structureTemplates[name]?.seq
+                            ?? -1) {
+                        structureTemplates[name] =
+                            (recordSeq, tag & 0xFF == 1)
+                    }
+                }
                 if effectiveOpt.inventoryPreset.enabled,
                    ikey.count == WCExporter.localPlayerKey.count + 8,
                    ikey.prefix(WCExporter.localPlayerKey.count)
@@ -551,10 +645,30 @@ enum WCInjector {
         }
         onProgress(0.62, "扫描原存档数据库…")
         try cancel?.check()
+        if structureTemplates[structureName]?.alive == true {
+            if isOwnSmartStructureName(
+                structureName, opt: effectiveOpt) {
+                warnings.append(
+                    "存档已有同名结构模板 \(structureName)"
+                    + "（自有智能结构名，同曲重复注入），"
+                    + "本次替换旧模板；若那是别人的结构，"
+                    + "改结构名再注入")
+            } else {
+                throw WCError(
+                    "存档已有同名结构模板 \(structureName)，"
+                    + "为防覆盖外来结构已拦截注入；"
+                    + "请改结构名再注入")
+            }
+        }
+        let template = try WCExporter.buildStructure(
+            song: song, opt: effectiveOpt,
+            onProgress: { p, stage in
+                onProgress(0.62 + p * 0.04, stage)
+            },
+            cancel: cancel)
 
         let templateKey = Data(
-            ("structuretemplate_"
-                + WCEngine.effectiveStructureName(effectiveOpt)).utf8)
+            ("structuretemplate_" + structureName).utf8)
         var records: [(Data, Data)] = [(templateKey, template)]
         if effectiveOpt.inventoryPreset.enabled {
             let size = (estimate.sizeX, estimate.sizeY,
@@ -815,18 +929,132 @@ enum WCInjector {
     /// 写后只读回校验：MANIFEST 引用新表、新表含模板键；
     /// 加密输出先验魔数头再解密读，明文输出不得带魔数头。
 
-    /// 选存档注入函数：把当前曲目的函数行为包直接
-    /// 写进存档副本的 behavior_packs/，并无条件双写
-    /// 注册 world_behavior_packs.json 与
-    /// netease_world_behavior_packs.json（不存在则
-    /// 创建；任一已有文件损坏/解析失败抛错拒绝注入，
-    /// 绝不静默清空原有行为包），原存档只读。进世界
-    /// 输入 /function <函数名> 播放，不用再单独导入包。
-    /// 核心 API 可复用：存档区一步注入与选曲注入同口径。
-    static func injectFunction(
-        saveURL: URL, outputURL: URL, song: WCSong,
-        opt: WCOptions, commandStyle: WCCommandStyle,
-        fileName: String,
+    /// 函数包注入计划：单包与合并包共用注入核
+    /// 的参数面（包目录/base 列表+batchBase/
+    /// 净化名列表/语法定后 builder 产物/校验/
+    /// 回执文案）。builder 在语法解析后调用，
+    /// 把 .mcpack 写进 core 的临时目录。
+    private struct FunctionPackPlan {
+        var packDirName: String
+        var bases: [String]
+        var sanitizeds: [String]
+        var batchBase: String?
+        var packUUID: String
+        var packVersion: [Int]
+        var totalNotes: Int
+        var packURL: URL
+        var kind: WCExportKind
+        var completionStage: String
+        var initialNotes: [String]
+        var saveEncryption: WCSaveEncryption
+        var validate: ([(name: String, data: Data)],
+                       WCCommandSyntax) throws -> Void
+        var receiptWarning: ([String],
+                             WCCommandSyntax) -> String
+    }
+
+    /// 共享 sched 标记段解析：返回标记 base 顺序。
+    private static func mergedMarkerBases(
+        schedText: String
+    ) -> [String] {
+        schedText.split(separator: "\n").compactMap { line in
+            line.hasPrefix(WCMcFolder.mergedSongMarkerPrefix)
+                ? String(line.dropFirst(
+                    WCMcFolder.mergedSongMarkerPrefix.count))
+                : nil
+        }
+    }
+
+    /// 从共享 sched 剪掉指定歌的标记段，其余
+    /// 公共头/标记段原样保留。
+    private static func prunedMergedSched(
+        _ text: String, removing: Set<String>
+    ) -> String {
+        var kept: [String] = []
+        var skipping = false
+        for line in text.split(
+            separator: "\n", omittingEmptySubsequences: false
+        ).map(String.init) {
+            if line.hasPrefix(
+                WCMcFolder.mergedSongMarkerPrefix) {
+                let base = String(line.dropFirst(
+                    WCMcFolder.mergedSongMarkerPrefix.count))
+                skipping = removing.contains(base)
+            }
+            if !skipping { kept.append(line) }
+        }
+        while kept.last?.isEmpty == true { kept.removeLast() }
+        return kept.joined(separator: "\n") + "\n"
+    }
+
+    /// 剪段后同步合并包 manifest 描述（去掉被剪
+    /// 歌的 /function 列表项、重算总音数），
+    /// 解析不了返回 nil 保留原 manifest。
+    private static func prunedMergedManifest(
+        _ data: Data, removing: Set<String>
+    ) -> Data? {
+        guard var object = try? JSONSerialization
+                .jsonObject(with: data) as? [String: Any],
+              var header = object["header"]
+                as? [String: Any],
+              let description = header["description"]
+                as? String,
+              let regex = try? NSRegularExpression(
+                  pattern: "/function (\\S+)（(\\d+) 音）")
+        else { return nil }
+        let matches = regex.matches(
+            in: description,
+            range: NSRange(description.startIndex...,
+                           in: description))
+        var listing: [String] = []
+        var total = 0
+        for match in matches {
+            guard let baseRange = Range(
+                    match.range(at: 1), in: description),
+                  let countRange = Range(
+                    match.range(at: 2), in: description)
+            else { continue }
+            let base = String(description[baseRange])
+            if removing.contains(base) { continue }
+            let count = Int(description[countRange]) ?? 0
+            listing.append("/function \(base)（\(count) 音）")
+            total += count
+        }
+        guard !listing.isEmpty else { return nil }
+        let syntaxLabel = description.contains("国际新语法")
+            ? "国际新语法" : "网易旧语法"
+        header["description"] =
+            "批量函数播放（合并单包共用调度）："
+            + listing.joined(separator: "、")
+            + "（\(syntaxLabel)，共 \(listing.count) 首，"
+            + "生成 \(total) 音）"
+        object["header"] = header
+        return try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// 函数包注入核（单首/批量合并共用）：
+    /// 探测语法 -> builder 生成包 -> 旧包聚合
+    /// 处理 -> 拷贝存档条目注入包 -> 双注册 ->
+    /// 回校验 -> 原子发布。旧包规则：
+    /// - 旧合并包与新批任一 family 重叠：整包
+    ///   移除+注销，回执点名因此消失的歌；
+    ///   不重叠旧合并包共存不动。
+    /// - 每首旧单包 mcw_<family> 整包移除。
+    /// - 外来包剪全部 family 文件 + tick.json
+    ///   链式剪全部 family 注册。
+    /// - 单首撞合并包：只剪该首 family 文件 +
+    ///   共享 sched 标记段，保留其余歌；剪完
+    ///   无歌则整包移除+注销。
+    /// - 同 packDir（重复同批/同歌）直接替换。
+    private static func injectFunctionPackCore(
+        saveURL: URL, outputURL: URL,
+        commandStyle: WCCommandStyle,
+        fileName: String, customNames: [String],
+        builder: (WCCommandSyntax, URL,
+                  @escaping WCProgress) throws
+            -> FunctionPackPlan,
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
     ) throws -> WCReceipt {
@@ -838,25 +1066,21 @@ enum WCInjector {
         guard let size, size <= maxSaveBytes else {
             throw WCError("存档太大了（超过 1GB），无法注入")
         }
-        // 先探测再生成：语法三档贯通——自动档按
-        // 存档探测，明确选择优先只警告；level.dat
-        // 命令开关缺失/为 0 在副本打开，整个缺失
-        // 补写模板，解析失败明示拒绝不假成功。
         let reader = try WCZipReader(url: saveURL)
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         let root = String(dbPrefix.dropLast("db/".count))
-        // 自定义指令与存档已有外来函数重名：
-        // 拒绝注入（UI 已禁用按钮，此处核心兜底，
-        // 不静默移除外来同名包冒充更新）；自有
-        // 旧包已在 existingFunctionNames 滤掉，
-        // 重复注入自己照常替换。
-        if !opt.commandName.isEmpty,
-           let error = WCMcFolder.duplicateCommandError(
-               opt.commandName,
-               existing: existingFunctionNames(
-                   reader: reader, root: root)) {
-            throw WCError(error)
+        // 自定义指令与存档已有外来函数重名拒绝；
+        // 自有旧包（含合并包全部 stem）已在
+        // existingFunctionNames 滤掉，重复注入
+        // 自己照常替换/剪段。
+        let existing = existingFunctionNames(
+            reader: reader, root: root)
+        for customName in customNames {
+            if let error = WCMcFolder.duplicateCommandError(
+                customName, existing: existing) {
+                throw WCError(error)
+            }
         }
         let detection = try WCSaveCrypto.detect(
             reader: reader, dbPrefix: dbPrefix)
@@ -881,11 +1105,6 @@ enum WCInjector {
                     + "生成（未强制改写），无声请换语法重试")
             }
         }
-        var effectiveOpt = opt
-        effectiveOpt.syntax = effectiveSyntax
-        // 临时目录提前建：函数包直写临时文件流式打包，
-        // 不建整包 Data 驻留到注入回校验；defer 统一
-        // 清理（中途抛错同样清）。
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory
             .appendingPathComponent(
@@ -894,21 +1113,10 @@ enum WCInjector {
         try fm.createDirectory(
             at: tempDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempDir) }
-        let packURL = tempDir.appendingPathComponent(
-            "pack.mcpack")
         onProgress(0.05, "生成函数行为包…")
-        let built = try WCExporter.buildFunctionPackToFile(
-            song: song, opt: effectiveOpt,
-            destination: packURL, cancel: cancel)
-        let report = built.report
-        let base = report.functionName
-        // 包身份以报告为准（内容哈希派生），
-        // manifest 与双注册三处同 UUID/版本。
-        let packUUID = report.packUUID
-        let packVersion = report.packVersion
-        notes.insert(contentsOf: report.warnings, at: 0)
-        // level 说明下面按实况单写一条，不与
-        // probe warning 重复两遍。
+        let plan = try builder(
+            effectiveSyntax, tempDir, onProgress)
+        notes.insert(contentsOf: plan.initialNotes, at: 0)
         if level.entryName != nil,
            level.commandsEnabled != false,
            let w = level.warning { notes.append(w) }
@@ -919,24 +1127,25 @@ enum WCInjector {
             notes.append("存档命令开关原为关/未声明，"
                 + "已在副本打开（含嵌套 gamerule）")
         }
-        let packDir = "\(root)behavior_packs/mcw_\(base)/"
+        let packDir = "\(root)behavior_packs/"
+            + "\(plan.packDirName)/"
         let registerNames = [
             root + "world_behavior_packs.json",
             root + "netease_world_behavior_packs.json",
         ]
-        // 同名函数跨包扫描：存档里已有同净化名
-        // 函数族的包（旧版注入/手动导入的 mcpack）
-        // 与新包同名并存时，两份 tick.json 会同名
-        // 双跑、时钟跳格漏音。工坊自己的旧包
-        // （mcw_ 前缀）整包移除并注销；外来包只
-        // 删同名函数文件 + 剪 tick.json 注册，
-        // 其余内容不动，回执明示。
-        let sanitized = WCMcFolder.sanitizedStem(
-            ofBase: base)
+        // 扫存档已有行为包：stem/UUID/tick.json/
+        // 合并包标记段（读共享 sched）。
         let packsPrefix = root + "behavior_packs/"
-        var packStems: [String: [String]] = [:]
-        var packUUIDs: [String: String] = [:]
-        var packTickJSON: [String: String] = [:]
+        struct ExistingPack {
+            var stems: [String] = []
+            var uuid: String?
+            var tickJSONName: String?
+            var manifestName: String?
+            var schedName: String?
+            var schedText: String?
+            var markerBases: [String] = []
+        }
+        var packs: [String: ExistingPack] = [:]
         for meta in reader.entries {
             guard meta.name.hasPrefix(packsPrefix),
                   !meta.name.hasSuffix("/") else { continue }
@@ -945,48 +1154,196 @@ enum WCInjector {
             let parts = relative.split(separator: "/")
             guard parts.count >= 2 else { continue }
             let pack = String(parts[0])
-            if parts.count == 2, parts[1] == "manifest.json",
-               let data = try? reader.entryData(
-                   meta, maxBytes: 4 * 1024 * 1024),
-               let object = try? JSONSerialization
-                   .jsonObject(with: data)
-                   as? [String: Any],
-               let header = object["header"]
-                   as? [String: Any],
-               let uuid = header["uuid"] as? String {
-                packUUIDs[pack] = uuid
+            if parts.count == 2, parts[1] == "manifest.json" {
+                packs[pack, default: ExistingPack()]
+                    .manifestName = meta.name
+                if let data = try? reader.entryData(
+                        meta, maxBytes: 4 * 1024 * 1024),
+                   let object = try? JSONSerialization
+                       .jsonObject(with: data)
+                       as? [String: Any],
+                   let header = object["header"]
+                       as? [String: Any],
+                   let uuid = header["uuid"] as? String {
+                    packs[pack, default: ExistingPack()]
+                        .uuid = uuid
+                }
             }
             if parts.count == 3, parts[1] == "functions" {
                 let file = String(parts[2])
                 if file.hasSuffix(".mcfunction") {
-                    packStems[pack, default: []].append(
-                        String(file.dropLast(
-                            ".mcfunction".count)))
+                    let stem = String(file.dropLast(
+                        ".mcfunction".count))
+                    packs[pack, default: ExistingPack()]
+                        .stems.append(stem)
+                    let packBase = pack.hasPrefix("mcw_")
+                        ? String(pack.dropFirst(4)) : ""
+                    if stem == packBase + "_sched",
+                       WCMcFolder.isBatchReservedName(
+                           packBase),
+                       let data = try? reader.entryData(
+                           meta, maxBytes: 64 * 1024 * 1024) {
+                        let text = String(
+                            decoding: data, as: UTF8.self)
+                        packs[pack, default: ExistingPack()]
+                            .schedName = meta.name
+                        packs[pack, default: ExistingPack()]
+                            .schedText = text
+                        packs[pack, default: ExistingPack()]
+                            .markerBases =
+                            mergedMarkerBases(schedText: text)
+                    }
                 } else if file == "tick.json" {
-                    packTickJSON[pack] = meta.name
+                    packs[pack, default: ExistingPack()]
+                        .tickJSONName = meta.name
                 }
             }
         }
         var removedPackDirs: [String] = []
         var prunedFunctionFiles: Set<String> = []
-        var prunedTickJSON: [String: Data] = [:]
-        var staleUUIDs: Set<String> = [packUUID,
-            WCMcFolder.stableUUID(seed: "header:\(base)"),
-            WCMcFolder.stableUUID(
-                seed: "header:\(sanitized)"),
-            WCMcFolder.stableUUID(
-                seed: "header:v2:\(base)")]
-        for (pack, stems) in packStems {
-            let dir = packsPrefix + pack + "/"
-            if dir == packDir { continue }
-            let family = stems.filter {
-                WCMcFolder.isFunctionFamilyStem(
-                    $0, sanitized: sanitized)
+        var modifiedEntries: [String: Data] = [:]
+        var staleUUIDs: Set<String> = [plan.packUUID]
+        for (base, sanitized) in zip(
+            plan.bases, plan.sanitizeds) {
+            staleUUIDs.insert(WCMcFolder.stableUUID(
+                seed: "header:\(base)"))
+            staleUUIDs.insert(WCMcFolder.stableUUID(
+                seed: "header:\(sanitized)"))
+            staleUUIDs.insert(WCMcFolder.stableUUID(
+                seed: "header:v2:\(base)"))
+        }
+        if let batchBase = plan.batchBase {
+            staleUUIDs.insert(WCMcFolder.stableUUID(
+                seed: "header:\(batchBase)"))
+            staleUUIDs.insert(WCMcFolder.stableUUID(
+                seed: "header:v2:\(batchBase)"))
+        }
+        func familyStems(_ stems: [String]) -> [String] {
+            stems.filter { stem in
+                plan.sanitizeds.contains {
+                    WCMcFolder.isFunctionFamilyStem(
+                        stem, sanitized: $0)
+                }
             }
+        }
+        func markerOverlaps(_ marker: String) -> Bool {
+            plan.bases.contains(marker)
+                || plan.sanitizeds.contains {
+                    WCMcFolder.isFunctionFamilyStem(
+                        marker, sanitized: $0)
+                }
+        }
+        for pack in packs.keys.sorted() {
+            guard let existingPack = packs[pack] else {
+                continue
+            }
+            let dir = packsPrefix + pack + "/"
+            let isMerged = !existingPack.markerBases.isEmpty
+            if dir == packDir {
+                // 重复同批/同歌替换：旧包条目整体
+                // 跳过（下方拷贝逻辑），UUID 注销；
+                // 哈希碰撞等异常下点名消失的歌。
+                if isMerged {
+                    let disappearing = existingPack
+                        .markerBases.filter {
+                            !markerOverlaps($0)
+                        }
+                    if !disappearing.isEmpty {
+                        notes.append(
+                            "已替换同目录旧合并包 \(pack)，"
+                            + "其中未再包含的歌将消失："
+                            + disappearing.map {
+                                "/function \($0)"
+                            }.joined(separator: "、"))
+                    }
+                }
+                continue
+            }
+            if isMerged {
+                let overlapping = existingPack.markerBases
+                    .filter(markerOverlaps)
+                guard !overlapping.isEmpty else {
+                    continue
+                }
+                if plan.batchBase != nil {
+                    removedPackDirs.append(dir)
+                    if let uuid = existingPack.uuid {
+                        staleUUIDs.insert(uuid)
+                    }
+                    let disappearing = existingPack
+                        .markerBases.filter {
+                            !markerOverlaps($0)
+                        }
+                    notes.append(
+                        "已移除与新批重叠的旧合并包 \(pack)"
+                        + (disappearing.isEmpty
+                            ? "（其中歌已全部包含在新批）"
+                            : "，其中未再包含的歌将消失："
+                                + disappearing.map {
+                                    "/function \($0)"
+                                }.joined(separator: "、")))
+                } else {
+                    let remaining = existingPack.markerBases
+                        .filter {
+                            !overlapping.contains($0)
+                        }
+                    if remaining.isEmpty {
+                        removedPackDirs.append(dir)
+                        if let uuid = existingPack.uuid {
+                            staleUUIDs.insert(uuid)
+                        }
+                        notes.append(
+                            "已移除合并包 \(pack)"
+                            + "（其中歌已被本次单首注入替换，"
+                            + "无剩余歌）")
+                    } else {
+                        for stem in familyStems(
+                            existingPack.stems) {
+                            prunedFunctionFiles.insert(
+                                dir + "functions/" + stem
+                                    + ".mcfunction")
+                        }
+                        if let schedName =
+                                existingPack.schedName,
+                           let schedText =
+                                existingPack.schedText {
+                            modifiedEntries[schedName] = Data(
+                                prunedMergedSched(
+                                    schedText,
+                                    removing: Set(overlapping))
+                                    .utf8)
+                        }
+                        if let manifestName =
+                                existingPack.manifestName,
+                           let meta = reader.meta(
+                               named: manifestName),
+                           let data = try? reader.entryData(
+                               meta,
+                               maxBytes: 4 * 1024 * 1024),
+                           let pruned = prunedMergedManifest(
+                               data,
+                               removing: Set(overlapping)) {
+                            modifiedEntries[manifestName] =
+                                pruned
+                        }
+                        notes.append(
+                            "已从合并包 \(pack) 剪掉同名歌 "
+                            + overlapping.map {
+                                "/function \($0)"
+                            }.joined(separator: "、")
+                            + "，保留其余歌："
+                            + remaining.map {
+                                "/function \($0)"
+                            }.joined(separator: "、"))
+                    }
+                }
+                continue
+            }
+            let family = familyStems(existingPack.stems)
             guard !family.isEmpty else { continue }
             if pack.hasPrefix("mcw_") {
                 removedPackDirs.append(dir)
-                if let uuid = packUUIDs[pack] {
+                if let uuid = existingPack.uuid {
                     staleUUIDs.insert(uuid)
                 }
                 notes.append("已移除存档里同名旧函数包 "
@@ -997,13 +1354,19 @@ enum WCInjector {
                         dir + "functions/" + stem
                             + ".mcfunction")
                 }
-                if let tickName = packTickJSON[pack],
+                if let tickName = existingPack.tickJSONName,
                    let meta = reader.meta(named: tickName),
                    let data = try? reader.entryData(
                        meta, maxBytes: 4 * 1024 * 1024) {
-                    if let pruned = WCMcFolder.prunedTickJSON(
-                        data, sanitized: sanitized) {
-                        prunedTickJSON[tickName] = pruned
+                    var pruned: Data? = data
+                    for sanitized in plan.sanitizeds {
+                        pruned = pruned.flatMap {
+                            WCMcFolder.prunedTickJSON(
+                                $0, sanitized: sanitized)
+                        }
+                    }
+                    if let pruned {
+                        modifiedEntries[tickName] = pruned
                     } else {
                         notes.append("存档行为包 \(pack) 的 "
                             + "tick.json 解析不了，未剪"
@@ -1016,10 +1379,10 @@ enum WCInjector {
                     + "（其余内容保留，防同名双跑）")
             }
         }
-        // 逐条目落临时文件再流式打包，峰值内存只与
-        // 单条目相关；旧同名包条目与注册文件跳过，
-        // 注册文件改写后单独加入。tempDir 已在生成
-        // 函数包前建好（见上）。
+        if let oldUUID = packs[plan.packDirName]?.uuid {
+            staleUUIDs.insert(oldUUID)
+        }
+        // 逐条目落临时文件再流式打包。
         var fileEntries: [WCZip.FileEntry] = []
         var counter = 0
         func stage(_ name: String, _ data: Data) throws {
@@ -1041,8 +1404,8 @@ enum WCInjector {
                 || prunedFunctionFiles.contains(meta.name) {
                 continue
             }
-            if let pruned = prunedTickJSON[meta.name] {
-                try stage(meta.name, pruned)
+            if let modified = modifiedEntries[meta.name] {
+                try stage(meta.name, modified)
                 continue
             }
             if meta.name.hasSuffix("/") { continue }
@@ -1059,47 +1422,26 @@ enum WCInjector {
                 data = try WCSaveCrypto.transform(
                     data, entryName: meta.name,
                     dbPrefix: dbPrefix,
-                    to: opt.saveEncryption,
+                    to: outputEncryption(for: plan),
                     key: detection.key
                         ?? WCSaveCrypto.defaultKey)
             }
             try stage(meta.name, data)
         }
-        // 行为包条目：从直写落盘的 .mcpack 逐条读出
-        // 写入（entryData 逐条 CRC 校验），无整包 Data。
-        let packReader = try WCZipReader(url: packURL)
+        let packReader = try WCZipReader(url: plan.packURL)
         for meta in packReader.entries {
             let data = try packReader.entryData(
                 meta, maxBytes: max(meta.rawSize, 1))
             try stage(packDir + meta.name, data)
         }
         packReader.close()
-        // 旧同名包 UUID（内容哈希变了 UUID 也变）：
-        // 注册里一并清掉，免得新旧两份都注册、
-        // 旧包 tick 还在跑叠播。staleUUIDs 已含
-        // 上面扫描移除的旧包 UUID。
-        if let oldMeta = reader.meta(
-                named: packDir + "manifest.json"),
-           let oldData = try? reader.entryData(
-                oldMeta, maxBytes: 4 * 1024 * 1024),
-           let oldObject = try? JSONSerialization
-                .jsonObject(with: oldData) as? [String: Any],
-           let oldHeader = oldObject["header"]
-                as? [String: Any],
-           let oldUUID = oldHeader["uuid"] as? String {
-            staleUUIDs.insert(oldUUID)
-        }
-        // level.dat 缺失：补写模板并开命令开关。
         if level.entryName == nil {
             let created = try patchedLevelDatData(
                 existing: nil)
             try stage(root + "level.dat", created.data)
         }
-        // 注册：无条件双写两份注册文件（不存在则
-        // 创建），已有列表保留并去重追加本包；任一
-        // 已有文件损坏/解析失败抛错拒绝注入，绝不
-        // 静默清空原有行为包。UUID/版本与 manifest
-        // 同一份报告值，三处同步。
+        // 注册双写：已有列表保留、清 stale UUID、
+        // 追加本包；解析失败拒绝不静默清空。
         for name in registerNames {
             var list: [[String: Any]] = []
             if let meta = reader.meta(named: name) {
@@ -1119,8 +1461,8 @@ enum WCInjector {
                 }
             }
             list.append([
-                "pack_id": packUUID,
-                "version": packVersion,
+                "pack_id": plan.packUUID,
+                "version": plan.packVersion,
             ])
             let data = try JSONSerialization.data(
                 withJSONObject: list,
@@ -1128,17 +1470,11 @@ enum WCInjector {
             try stage(name, data)
         }
         onProgress(0.85, "打包注入副本…")
-        // 先落输出同目录自建临时文件回校验，
-        // 通过且复核别名后才原子改名发布：
-        // 旧版直写 outputURL、校验失败无条件
-        // 删 outputURL，输出与既有文件同名时
-        // 先覆盖再删除毁既有文件；失败只删
-        // 自己新建的临时文件，输出原样不动。
         let parent = outputURL.deletingLastPathComponent()
+        try fm.createDirectory(
+            at: parent, withIntermediateDirectories: true)
         let tempURL = parent.appendingPathComponent(
             ".wc-inject-fn-\(UUID().uuidString).tmp")
-        // 回校验：双注册齐全且含本包、行为包条目
-        // 完整自检通过才发布，失败删临时件抛错。
         do {
             try WCZip.writeFiles(fileEntries, to: tempURL)
             let verify = try WCZipReader(url: tempURL)
@@ -1155,22 +1491,23 @@ enum WCInjector {
                       let array = parsed
                         as? [[String: Any]],
                       array.filter({
-                          ($0["pack_id"] as? String) == packUUID
+                          ($0["pack_id"] as? String)
+                              == plan.packUUID
                       }).count == 1,
                       array.first(where: {
-                          ($0["pack_id"] as? String) == packUUID
+                          ($0["pack_id"] as? String)
+                              == plan.packUUID
                       }).map({ entry in
                           (entry["version"] as? [Any])?
                               .compactMap {
                                   ($0 as? NSNumber)?.intValue
-                              } == packVersion
+                              } == plan.packVersion
                       }) == true else {
                     throw WCError("注入回校验失败：注册文件 "
                         + "\(name) 本包 UUID/版本与 manifest "
                         + "不一致")
                 }
             }
-            // level.dat 必须在且命令开关全开
             let levelName = level.entryName
                 ?? (root + "level.dat")
             guard let levelMeta = verify.meta(
@@ -1182,16 +1519,7 @@ enum WCInjector {
                 throw WCError("注入回校验失败：level.dat "
                     + "缺失或命令开关未打开")
             }
-            // 包条目全量数组保留：validateFunctionPack
-            // （WorkshopMcFolder）按名随机访问 manifest/
-            // tick/start/stop/桶做跨条目核对，接口只收
-            // 全量条目；逐条目流式读验需改该校验器接口，
-            // 在本文件复制一份校验逻辑会与原校验器分叉，
-            // 风险高于收益。此处逐条 entryData 已逐条
-            // CRC 校验，且整包 Data 已消除（直写临时
-            // 文件），峰值只剩这一份解压条目集。
             var packEntries: [(name: String, data: Data)] = []
-            packEntries.reserveCapacity(verify.entries.count)
             for meta in verify.entries
             where meta.name.hasPrefix(packDir)
                 && !meta.name.hasSuffix("/") {
@@ -1201,12 +1529,7 @@ enum WCInjector {
                     data: try verify.entryData(
                         meta, maxBytes: 128 * 1024 * 1024)))
             }
-            try WCMcFolder.validateFunctionPack(
-                entries: packEntries, expectedFunction: base,
-                expectedNotes: report.generatedNoteCount,
-                expectedSyntax: effectiveSyntax,
-                expectedUUID: packUUID,
-                expectedVersion: packVersion)
+            try plan.validate(packEntries, effectiveSyntax)
             guard let manifestMeta = verify.meta(
                     named: packDir + "manifest.json"),
                   let manifestData = try? verify.entryData(
@@ -1216,15 +1539,13 @@ enum WCInjector {
                       as? [String: Any],
                   let header = manifestObject["header"]
                       as? [String: Any],
-                  (header["uuid"] as? String) == packUUID,
+                  (header["uuid"] as? String) == plan.packUUID,
                   (header["version"] as? [Any])?.compactMap({
                       ($0 as? NSNumber)?.intValue
-                  }) == packVersion else {
+                  }) == plan.packVersion else {
                 throw WCError("注入回校验失败：manifest "
                     + "UUID/版本与注册不一致")
             }
-            // 改名前复核别名：防校验期间输出被
-            // 换成指向原存档的链接再改名覆盖。
             try WCAtomicFile.guardNotAlias(
                 input: saveURL, output: outputURL,
                 message: "注入输出不能覆盖原存档")
@@ -1234,32 +1555,104 @@ enum WCInjector {
             try? fm.removeItem(at: tempURL)
             throw error
         }
-        onProgress(1, "注入完成")
+        onProgress(1, plan.completionStage)
         let attrs = try fm.attributesOfItem(
             atPath: outputURL.path)
         let byteCount = (attrs[.size] as? NSNumber)?
             .intValue ?? 0
         return WCReceipt(
-            kind: .injectFunctionSave, fileName: fileName,
+            kind: plan.kind, fileName: fileName,
             url: outputURL, byteCount: byteCount,
             syntax: effectiveSyntax, blocks: 0,
-            events: report.generatedNoteCount,
+            events: plan.totalNotes,
             sizeX: 0, sizeY: 0, sizeZ: 0,
-            warning: (["实际语法：\(effectiveSyntax.label)；"
-                + "生成 \(report.generatedNoteCount) 音；"
-                + "进世界输入 /function \(base) 播放"
-                + "（停止加 _stop）"] + notes)
-                .joined(separator: "；"),
+            warning: plan.receiptWarning(
+                notes, effectiveSyntax),
             verified: true)
     }
 
+    /// 输出加密状态由调用方 opt 决定，core 通过
+    /// plan 携带（见 FunctionPackPlan 扩展字段
+    /// saveEncryption）。
+    private static func outputEncryption(
+        for plan: FunctionPackPlan
+    ) -> WCSaveEncryption {
+        plan.saveEncryption
+    }
 
-    /// 07 批量注入：多首歌依次注入同一存档副本链，
-    /// 每首独立行为包/曲名/指令名/文件拆分；任一首
-    /// 失败整批不发布（只删自建临时文件，输出与
-    /// 原存档原样不动），不交半成品。
-    /// 重复自定义指令名/实际函数名直接拒绝，防后一首
-    /// 静默覆盖前一首。
+    /// 选存档注入函数：把当前曲目的函数行为包直接
+    /// 写进存档副本的 behavior_packs/，并无条件双写
+    /// 注册 world_behavior_packs.json 与
+    /// netease_world_behavior_packs.json（不存在则
+    /// 创建；任一已有文件损坏/解析失败抛错拒绝注入，
+    /// 绝不静默清空原有行为包），原存档只读。进世界
+    /// 输入 /function <函数名> 播放，不用再单独导入包。
+    /// 核心 API 可复用：存档区一步注入与选曲注入同口径。
+    static func injectFunction(
+        saveURL: URL, outputURL: URL, song: WCSong,
+        opt: WCOptions, commandStyle: WCCommandStyle,
+        fileName: String,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        try injectFunctionPackCore(
+            saveURL: saveURL, outputURL: outputURL,
+            commandStyle: commandStyle, fileName: fileName,
+            customNames: opt.commandName.isEmpty
+                ? [] : [opt.commandName],
+            builder: { syntax, tempDir, _ in
+                var effectiveOpt = opt
+                effectiveOpt.syntax = syntax
+                let packURL = tempDir.appendingPathComponent(
+                    "pack.mcpack")
+                let built = try WCExporter
+                    .buildFunctionPackToFile(
+                        song: song, opt: effectiveOpt,
+                        destination: packURL, cancel: cancel)
+                let report = built.report
+                let base = report.functionName
+                return FunctionPackPlan(
+                    packDirName: "mcw_\(base)",
+                    bases: [base],
+                    sanitizeds: [WCMcFolder.sanitizedStem(
+                        ofBase: base)],
+                    batchBase: nil,
+                    packUUID: report.packUUID,
+                    packVersion: report.packVersion,
+                    totalNotes: report.generatedNoteCount,
+                    packURL: packURL,
+                    kind: .injectFunctionSave,
+                    completionStage: "注入完成",
+                    initialNotes: report.warnings,
+                    saveEncryption: opt.saveEncryption,
+                    validate: { entries, syntax in
+                        try WCMcFolder.validateFunctionPack(
+                            entries: entries,
+                            expectedFunction: base,
+                            expectedNotes:
+                                report.generatedNoteCount,
+                            expectedSyntax: syntax,
+                            expectedUUID: report.packUUID,
+                            expectedVersion:
+                                report.packVersion)
+                    },
+                    receiptWarning: { notes, syntax in
+                        (["实际语法：\(syntax.label)；"
+                            + "生成 \(report.generatedNoteCount) 音；"
+                            + "进世界输入 /function \(base) 播放"
+                            + "（停止加 _stop）"] + notes)
+                            .joined(separator: "；")
+                    })
+            },
+            onProgress: onProgress, cancel: cancel)
+    }
+
+    /// 批量函数注入：多首歌合并成一个行为包
+    /// 共用调度，一次注入同一存档副本；任一首
+    /// 失败整批不发布（只删自建临时文件，输出
+    /// 与原存档原样不动），不交半成品。批内
+    /// 自定义名重复/非法/保留名、实际函数名/
+    /// ownerId 撞号直接拒绝点名改名。
     static func injectFunctionBatch(
         saveURL: URL, outputURL: URL,
         items: [(song: WCSong, opt: WCOptions)],
@@ -1269,14 +1662,8 @@ enum WCInjector {
         cancel: WCCancelToken? = nil
     ) throws -> WCReceipt {
         guard items.count >= 2 else {
-            throw WCError("批量注入至少勾选 2 首歌")
+            throw WCError("批量函数注入至少勾选 2 首歌")
         }
-        // 原始输入与最终输出别名校验（canonical
-        // 路径解析 + inode 双查）：批量末步的
-        // 输入是临时链文件，单首校验查不到原档
-        // 与最终输出同档，旧版末步直写 outputURL
-        // 覆盖原档、失败再无条件删 outputURL，
-        // 原存档直接被毁。入口先拦，发布前复核。
         try WCAtomicFile.guardNotAlias(
             input: saveURL, output: outputURL,
             message: "注入输出不能覆盖原存档")
@@ -1289,128 +1676,93 @@ enum WCInjector {
             opt.bucketLineCap = max(opt.bucketLineCap, 4000)
             return (song: item.song, opt: opt)
         }
-        var customNames = Set<String>()
-        for item in items where !item.opt.commandName.isEmpty {
-            if let error = WCMcFolder
-                .customCommandNameError(item.opt.commandName) {
-                throw WCError("《\(item.opt.title)》\(error)")
-            }
-            guard customNames.insert(item.opt.commandName)
-                .inserted else {
-                throw WCError("批量注入指令名重复：/function "
-                    + item.opt.commandName
-                    + "，请给每首歌改不同的指令名")
-            }
-        }
-        let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory
-            .appendingPathComponent(
-                "wc-batch-inject-\(UUID().uuidString)",
-                isDirectory: true)
-        try fm.createDirectory(
-            at: tempDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tempDir) }
-        // 末步产物先落输出同目录自建临时文件，
-        // 整批（含函数名去重）通过才原子改名
-        // 发布到 outputURL；失败只删该临时文件
-        // 与 tempDir，绝不无条件删 outputURL。
-        var finalTempURL: URL?
-        var current = saveURL
-        var receipts: [WCReceipt] = []
-        var functionNames: [String] = []
-        do {
-            for (index, item) in items.enumerated() {
-                try cancel?.check()
-                let isLast = index == items.count - 1
-                let target: URL
-                if isLast {
-                    let parent = outputURL
-                        .deletingLastPathComponent()
-                    try fm.createDirectory(
-                        at: parent,
-                        withIntermediateDirectories: true)
-                    let temp = parent.appendingPathComponent(
-                        ".wc-batch-inject-"
-                            + "\(UUID().uuidString).tmp")
-                    finalTempURL = temp
-                    target = temp
-                } else {
-                    target = tempDir.appendingPathComponent(
-                        "step-\(index).zip")
-                }
-                let receipt = try injectFunction(
-                    saveURL: current, outputURL: target,
-                    song: item.song, opt: item.opt,
-                    commandStyle: commandStyle,
-                    fileName: "",
-                    onProgress: { fraction, stage in
-                        onProgress(
-                            (Double(index) + fraction)
-                                / Double(items.count),
-                            "07 批量注入 \(index + 1)/"
-                                + "\(items.count)《"
-                                + "\(item.opt.title)》\(stage)")
-                    }, cancel: cancel)
-                var name: String?
-                if let warning = receipt.warning,
-                   let range = warning.range(of: "/function ") {
-                    name = warning[range.upperBound...]
-                        .split(whereSeparator: {
-                            $0.isWhitespace || $0 == "（"
-                                || $0 == "；"
-                        }).first.map(String.init)
-                }
-                guard let name else {
-                    throw WCError("批量注入回执缺函数名："
-                        + item.opt.title)
-                }
-                guard !functionNames.contains(name),
-                      !functionNames.contains(where: {
-                          WCMcFolder.sanitizedStem(ofBase: $0)
-                              == WCMcFolder.sanitizedStem(
-                                  ofBase: name)
-                      }) else {
-                    throw WCError("批量注入函数名重复：/function "
-                        + name + "，请改曲名或指令名")
-                }
-                functionNames.append(name)
-                receipts.append(receipt)
-                current = target
-            }
-            // 发布前复核原始输入与最终输出别名，
-            // 再把末步临时产物原子改名到输出。
-            try WCAtomicFile.guardNotAlias(
-                input: saveURL, output: outputURL,
-                message: "注入输出不能覆盖原存档")
-            if let finalTempURL {
-                try WCAtomicFile.renameReplacing(
-                    temp: finalTempURL,
-                    destination: outputURL)
-            }
-        } catch {
-            if let finalTempURL {
-                try? fm.removeItem(at: finalTempURL)
-            }
-            throw error
-        }
-        guard let last = receipts.last else {
-            throw WCError("批量注入未完成")
-        }
-        let lines = zip(items, functionNames).map {
-            "《\($0.0.opt.title)》/function \($0.1)"
-        }
-        onProgress(1, "07 批量注入完成")
-        return WCReceipt(
-            kind: .batchInjectFunctionSave,
-            fileName: fileName, url: outputURL,
-            byteCount: last.byteCount, syntax: last.syntax,
-            blocks: 0,
-            events: receipts.reduce(0) { $0 + $1.events },
-            sizeX: 0, sizeY: 0, sizeZ: 0,
-            warning: "07 批量注入 \(items.count) 首："
-                + lines.joined(separator: "；")
-                + "；实际语法：\(last.syntax.label)",
-            verified: true)
+        try WCExporter.validateBatchCommandNames(items: items)
+        return try injectFunctionPackCore(
+            saveURL: saveURL, outputURL: outputURL,
+            commandStyle: commandStyle, fileName: fileName,
+            customNames: items.compactMap {
+                $0.opt.commandName.isEmpty
+                    ? nil : $0.opt.commandName
+            },
+            builder: { syntax, tempDir, progress in
+                let packURL = tempDir.appendingPathComponent(
+                    "pack.mcpack")
+                let built = try WCExporter
+                    .buildMergedFunctionPackToFile(
+                        items: items.map { item in
+                            var opt = item.opt
+                            opt.syntax = syntax
+                            return (song: item.song, opt: opt)
+                        },
+                        destination: packURL,
+                        onProgress: { fraction, stage in
+                            progress(
+                                0.05 + 0.13 * fraction, stage)
+                        },
+                        cancel: cancel)
+                let report = built.report
+                return FunctionPackPlan(
+                    packDirName: "mcw_\(report.batchBase)",
+                    bases: report.songs.map(\.base),
+                    sanitizeds: report.songs.map(\.sanitized),
+                    batchBase: report.batchBase,
+                    packUUID: report.packUUID,
+                    packVersion: report.packVersion,
+                    totalNotes: report.totalNoteCount,
+                    packURL: packURL,
+                    kind: .batchInjectFunctionSave,
+                    completionStage: "批量函数注入完成",
+                    initialNotes: report.songs.flatMap { song in
+                        song.warnings.map {
+                            "《\(song.title)》\($0)"
+                        }
+                    },
+                    saveEncryption: items[0].opt.saveEncryption,
+                    validate: { entries, syntax in
+                        try WCMcFolder
+                            .validateMergedFunctionPack(
+                                entries: entries,
+                                batchBase: report.batchBase,
+                                songs: report.songs.map {
+                                    (base: $0.base,
+                                     expectedNotes: $0.noteCount)
+                                },
+                                expectedSyntax: syntax,
+                                expectedUUID: report.packUUID,
+                                expectedVersion:
+                                    report.packVersion)
+                    },
+                    receiptWarning: { notes, syntax in
+                        // 第一个 /function 必须是第一首：
+                        // 逐首行排在所有说明/警告之前。
+                        let lines = report.songs.map {
+                            "《\($0.title)》/function \($0.base)"
+                                + "（\($0.noteCount) 音，"
+                                + "\($0.bucketCount) 桶）"
+                        }
+                        var parts = [
+                            "批量函数注入 \(report.songs.count) 首"
+                                + "（合并单包共用调度）："
+                                + lines.joined(separator: "；"),
+                            "实际语法：\(syntax.label)",
+                            "共 \(report.totalNoteCount) 音、"
+                                + "\(report.totalBucketCount) 桶",
+                            "多首歌在一个行为包里共用一份"
+                                + " tick/sched 调度，逐首"
+                                + " /function 播放、加 _stop 停止",
+                        ]
+                        if report
+                            .totalDroppedZeroVolumeCount > 0 {
+                            parts.append(
+                                "丢弃音量归零 "
+                                + "\(report.totalDroppedZeroVolumeCount)"
+                                + " 音（不发声）")
+                        }
+                        parts.append(contentsOf: notes)
+                        return parts.joined(separator: "；")
+                    })
+            },
+            onProgress: onProgress, cancel: cancel)
     }
 
     /// 塔批量注入：勾多首一次注入同一存档副本。
@@ -1437,20 +1789,55 @@ enum WCInjector {
         let spawn: (Int, Int, Int)? =
             if let x = probe.spawnX, let y = probe.spawnY,
                let z = probe.spawnZ { (x, y, z) } else { nil }
+        // 背包格预算：预置开启时每首每个预置项
+        // 全批不同格（最终背包里逐首结构方块
+        // 并存），总数超 36 格明确冲突报错，
+        // 不静默同格覆盖。
+        let totalPresetItems = items.reduce(0) {
+            $0 + ($1.opt.inventoryPreset.enabled
+                ? $1.opt.inventoryPreset.items.count : 0)
+        }
+        if totalPresetItems > 36 {
+            throw WCError(
+                "塔批量背包格冲突：\(items.count) 首共 "
+                + "\(totalPresetItems) 个背包预置项，"
+                + "超过背包 36 格，无法全批不同格；"
+                + "请减少勾选歌数或预置项，"
+                + "或关闭背包预置再注入")
+        }
         var usedNames = Set<String>()
+        var usedSlots = Set<Int>()
+        func nextFreeSlot(desired: Int) -> Int? {
+            for offset in 0..<36 {
+                let candidate = (desired + offset) % 36
+                if !usedSlots.contains(candidate) {
+                    return candidate
+                }
+            }
+            return nil
+        }
         var prepared: [(song: WCSong, opt: WCOptions,
-                        name: String, origin: (Int, Int, Int))] = []
+                        name: String,
+                        origin: (Int, Int, Int),
+                        slots: [(blockId: String, slot: Int)],
+                        blocks: Int, events: Int)] = []
         var cursorX: Int?
         for (index, item) in items.enumerated() {
             var opt = item.opt
             var name = WCEngine.effectiveStructureName(opt)
+            if let error = WCMcFolder.structureNameError(
+                name) {
+                throw WCError("《\(opt.title)》\(error)")
+            }
             var suffix = 2
-            while usedNames.contains(name) {
+            while usedNames.contains(
+                WCMcFolder.normalizedNameKey(name)) {
                 name = WCEngine.effectiveStructureName(opt)
                     + "-\(suffix)"
                 suffix += 1
             }
-            usedNames.insert(name)
+            usedNames.insert(
+                WCMcFolder.normalizedNameKey(name))
             opt.structureName = name
             opt.inventoryPreset.structureName = ""
             let estimate = WCEngine.estimate(item.song, opt)
@@ -1470,16 +1857,64 @@ enum WCInjector {
             opt.towerX = origin.0
             opt.towerY = origin.1
             opt.towerZ = origin.2
-            if opt.inventoryPreset.enabled {
+            // 背包格逐首自动错格：以用户基格
+            // （结构方块格，无则首个预置项格）为
+            // 起点，本首主格按序取下一个空位；
+            // 其余预置项同位移移位，撞格顺延到
+            // 下一个空位，全批不重复。
+            var assignedSlots:
+                [(blockId: String, slot: Int)] = []
+            if opt.inventoryPreset.enabled,
+               !opt.inventoryPreset.items.isEmpty {
+                let presetItems = opt.inventoryPreset.items
+                let primaryIndex = presetItems.firstIndex {
+                    $0.blockId == "minecraft:structure_block"
+                } ?? 0
+                let baseSlot = presetItems[primaryIndex].slot
+                guard let primarySlot = nextFreeSlot(
+                    desired: (baseSlot + index) % 36)
+                else {
+                    throw WCError(
+                        "塔批量背包格冲突：《\(opt.title)》"
+                        + "无空背包格（36 格已满），"
+                        + "请减少勾选或关闭背包预置")
+                }
+                usedSlots.insert(primarySlot)
+                let shift = primarySlot - baseSlot
+                var assignedByIndex: [Int: Int] = [
+                    primaryIndex: primarySlot,
+                ]
+                for (itemIndex, presetItem)
+                in presetItems.enumerated()
+                where itemIndex != primaryIndex {
+                    let desired = ((presetItem.slot + shift)
+                        % 36 + 36) % 36
+                    guard let slot = nextFreeSlot(
+                        desired: desired) else {
+                        throw WCError(
+                            "塔批量背包格冲突："
+                            + "《\(opt.title)》无空背包格"
+                            + "（36 格已满），请减少勾选"
+                            + "或预置项")
+                    }
+                    usedSlots.insert(slot)
+                    assignedByIndex[itemIndex] = slot
+                }
                 opt.inventoryPreset.items =
-                    opt.inventoryPreset.items.map { presetItem in
-                        var shifted = presetItem
+                    presetItems.enumerated().map {
+                        var shifted = $0.element
                         shifted.slot =
-                            (presetItem.slot + index) % 36
+                            assignedByIndex[$0.offset]
+                            ?? shifted.slot
                         return shifted
                     }
+                assignedSlots = opt.inventoryPreset.items.map {
+                    (blockId: $0.blockId, slot: $0.slot)
+                }
             }
-            prepared.append((item.song, opt, name, origin))
+            prepared.append((
+                item.song, opt, name, origin, assignedSlots,
+                estimate.blocks, estimate.events))
         }
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory
@@ -1512,18 +1947,23 @@ enum WCInjector {
                     target = tempDir.appendingPathComponent(
                         "step-\(index).zip")
                 }
-                last = try inject(
-                    saveURL: current, outputURL: target,
-                    song: item.song, opt: item.opt,
-                    commandStyle: commandStyle, fileName: "",
-                    onProgress: { fraction, stage in
-                        onProgress(
-                            (Double(index) + fraction)
-                                / Double(prepared.count),
-                            "塔批量注入 \(index + 1)/"
-                                + "\(prepared.count)"
-                                + "《\(item.opt.title)》\(stage)")
-                    }, cancel: cancel)
+                do {
+                    last = try inject(
+                        saveURL: current, outputURL: target,
+                        song: item.song, opt: item.opt,
+                        commandStyle: commandStyle, fileName: "",
+                        onProgress: { fraction, stage in
+                            onProgress(
+                                (Double(index) + fraction)
+                                    / Double(prepared.count),
+                                "塔批量注入 \(index + 1)/"
+                                    + "\(prepared.count)"
+                                    + "《\(item.opt.title)》\(stage)")
+                        }, cancel: cancel)
+                } catch let error as WCError {
+                    throw WCError(
+                        "《\(item.opt.title)》\(error.message)")
+                }
                 current = target
             }
             try WCAtomicFile.guardNotAlias(
@@ -1543,17 +1983,25 @@ enum WCInjector {
         guard let last else {
             throw WCError("塔批量注入未完成")
         }
-        let lines = prepared.map {
-            "《\($0.opt.title)》结构名 \($0.name)，"
-                + "坐标 X \($0.origin.0) Y \($0.origin.1)"
-                + " Z \($0.origin.2)"
+        let lines = prepared.map { item in
+            let slotText = item.slots.isEmpty
+                ? "未启用背包预置"
+                : "背包格 " + item.slots.map {
+                    "\(WCInventoryPreset.label(for: $0.blockId))"
+                        + "\($0.slot)"
+                }.joined(separator: "、")
+            return "《\(item.opt.title)》结构名 \(item.name)，"
+                + "坐标 X \(item.origin.0) Y \(item.origin.1)"
+                + " Z \(item.origin.2)，\(slotText)"
         }
         onProgress(1, "塔批量注入完成")
         return WCReceipt(
             kind: .injectSave, fileName: fileName,
             url: outputURL, byteCount: last.byteCount,
-            syntax: last.syntax, blocks: last.blocks,
-            events: last.events, sizeX: last.sizeX,
+            syntax: last.syntax,
+            blocks: prepared.reduce(0) { $0 + $1.blocks },
+            events: prepared.reduce(0) { $0 + $1.events },
+            sizeX: last.sizeX,
             sizeY: last.sizeY, sizeZ: last.sizeZ,
             warning: "塔批量注入 \(prepared.count) 首："
                 + lines.joined(separator: "；")

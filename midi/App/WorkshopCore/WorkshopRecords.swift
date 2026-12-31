@@ -23,17 +23,54 @@ enum WCExportRecordStore {
     @discardableResult
     static func record(
         fileName: String, kindLabel: String,
+        byteCount: Int? = nil, shortHash: String? = nil,
         defaults: UserDefaults = .standard
     ) -> [WCExportRecord] {
         var records = load(defaults: defaults)
         records.insert(WCExportRecord(
-            fileName: fileName, kindLabel: kindLabel, date: Date()),
+            fileName: fileName, kindLabel: kindLabel,
+            date: Date(), byteCount: byteCount,
+            shortHash: shortHash),
             at: 0)
         records = Array(records.prefix(maxRecords))
         if let data = try? JSONEncoder().encode(records) {
             defaults.set(data, forKey: key)
         }
         return records
+    }
+
+    /// 按回执落记录：大小取回执字节数，短哈希
+    /// 流式读产物文件算（读不到为 nil，不拦记录）。
+    @discardableResult
+    static func record(
+        receipt: WCReceipt,
+        defaults: UserDefaults = .standard
+    ) -> [WCExportRecord] {
+        record(
+            fileName: receipt.fileName,
+            kindLabel: "\(receipt.kind.label) · "
+                + receipt.syntax.label,
+            byteCount: receipt.byteCount,
+            shortHash: shortContentHash(fileURL: receipt.url),
+            defaults: defaults)
+    }
+
+    /// 文件内容短哈希（FNV-1a 64 流式读，
+    /// 12 位十六进制）：同名产物区分版本用，
+    /// 不是安全哈希。
+    static func shortContentHash(fileURL: URL) -> String? {
+        guard let handle = try? FileHandle(
+            forReadingFrom: fileURL) else { return nil }
+        defer { try? handle.close() }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        while let chunk = try? handle.read(
+            upToCount: 256 * 1024), !chunk.isEmpty {
+            for byte in chunk {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01b3
+            }
+        }
+        return String(format: "%012llx", hash & 0xFFFF_FFFF_FFFF)
     }
 
     static func clear(defaults: UserDefaults = .standard) {

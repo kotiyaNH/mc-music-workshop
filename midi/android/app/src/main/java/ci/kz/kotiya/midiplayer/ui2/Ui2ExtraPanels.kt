@@ -89,6 +89,9 @@ import ci.kz.kotiya.midiplayer.core2.CorePlayer
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
 import ci.kz.kotiya.midiplayer.core2.coreFormatTime
 import ci.kz.kotiya.midiplayer.ui2.shell.LocalPhoneForm
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalWin2Manager
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowLazyGridState
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowScrollState
 import ci.kz.kotiya.midiplayer.ui2.shell.ShellTokens
 import ci.kz.kotiya.midiplayer.ui2.shell.Win2Kind
 import java.util.Locale
@@ -133,7 +136,9 @@ import ui.feice.mochi.basic.MochiWavyProgressBar
 
 // ---------------------------------------------------------------------
 // 平板断点：以窗口（面板）实际宽度为准，不看设备型号。
-// <720dp 单列（竖屏/窄窗不挤）；720–1039dp 双栏；>=1040dp 三栏。
+// <700dp 单列；700–1039dp 双栏；>=1040dp 三栏。双列
+// 还需窗高 >=480 且非手机形态：手机横屏宽过线但高矮，
+// 不进平板档（形态认壳层 LocalPhoneForm 同一判定源）。
 // 密度随档放大：内边距/间距/封面/标题与正文字号同步上调。
 // ---------------------------------------------------------------------
 
@@ -156,15 +161,23 @@ private data class PanelMetrics(
 }
 
 /**
- * 手机自适应：宽高双档。横屏手机宽≥720 但高很矮，
+ * 手机自适应：宽高双档。横屏手机宽≥700 但高很矮，
  * 只看宽会吃平板档把内容挤没；矮高时按容器实高
  * 反推降封面/大卡/条带高，字号不降（字体缩放另算）。
  */
 private fun panelMetrics(
     width: Dp,
     height: Dp = Dp.Infinity,
+    phoneForm: Boolean = false,
 ): PanelMetrics {
-    val base = panelMetricsByWidth(width)
+    val byWidth = panelMetricsByWidth(width)
+    val base = if (
+        byWidth.columns >= 2 && (phoneForm || height < 480.dp)
+    ) {
+        byWidth.copy(columns = 1)
+    } else {
+        byWidth
+    }
     if (height >= 560.dp) return base
     val ratio = when {
         height >= 460.dp -> 0.78f
@@ -188,7 +201,7 @@ private fun panelMetricsByWidth(width: Dp): PanelMetrics = when {
         headerSp = 20.sp, statSp = 38.sp,
         featuredW = 168.dp, featuredH = 148.dp, strip = 148.dp,
     )
-    width >= 720.dp -> PanelMetrics(
+    width >= 700.dp -> PanelMetrics(
         columns = 2, pad = 24.dp, gap = 16.dp, cover = 64.dp,
         titleSp = 16.sp, bodySp = 14.sp, subSp = 13.sp,
         headerSp = 18.sp, statSp = 34.sp,
@@ -206,8 +219,8 @@ private val NarrowMetrics: PanelMetrics get() = panelMetrics(0.dp)
 
 /**
  * 曲库/搜索列表避让口径（单份，不双叠）：手机单页由
- * ShellRoot 给 BottomSafeInset（Dock 56+底距 16+呼吸 16
- * =88），平板窗口底边贴 Dock 安全线（WindowBottomInset），
+ * ShellRoot 给 BottomSafeInset（Dock 56+底距 16+呼吸 8
+ * =80），平板窗口底边贴 Dock 安全线（WindowBottomInset），
  * 面板内再加一整份 Dock 高就是双重避让、白占一截屏。
  * 故面板骨架只留左右页边+顶部 8（TopBarGap 档）、底部不垫，滚动内容
  * 靠 contentPadding 补顶部 4（与骨架 8 合成 12，筛选栏
@@ -503,7 +516,9 @@ private fun TrackRow(
 ) {
     var coverPickerOpen by remember { mutableStateOf(false) }
     // 每首歌折叠管理（27.8.25）
-    var manageExpanded by remember(track.id) {
+    var manageExpanded by rememberSaveable(
+        key = "win-library-manage-" + track.id,
+    ) {
         mutableStateOf(false)
     }
     val manageContext = LocalContext.current
@@ -530,7 +545,9 @@ private fun TrackRow(
     var commandStored by remember(track.id) {
         mutableStateOf(initialStoredCommand != null)
     }
-    var commandDraft by remember(track.id) {
+    var commandDraft by rememberSaveable(
+        key = "win-library-command-" + track.id,
+    ) {
         mutableStateOf(
             initialStoredCommand
                 ?: McPlaysoundScan.sanitizeOutputName(
@@ -875,11 +892,17 @@ internal fun Ui2LibraryPanel(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var renameTarget by remember { mutableStateOf<CoreTrack?>(null) }
-    var renameText by remember { mutableStateOf("") }
+    var renameText by rememberSaveable(key = "win-library-rename") {
+        mutableStateOf("")
+    }
 
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(key = "win-library-query") {
+        mutableStateOf("")
+    }
     // 全部 / 收藏 / 最近
-    var filter by rememberSaveable { mutableStateOf("all") }
+    var filter by rememberSaveable(key = "win-library-filter") {
+        mutableStateOf("all")
+    }
     var status by remember { mutableStateOf("") }
 
     val filtered = remember(tracks, displayTitles, favorites, lastPlayed, query, filter) {
@@ -926,7 +949,7 @@ internal fun Ui2LibraryPanel(
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val panelWidth = maxWidth
     val panelHeight = maxHeight
-    val m = panelMetrics(panelWidth, maxHeight)
+    val m = panelMetrics(panelWidth, maxHeight, phoneForm)
     Column(
         Modifier.fillMaxSize().panelScaffoldPadding(m),
         // 手机模块化：顶栏模块与内容模块间卡间档 16；
@@ -968,8 +991,15 @@ internal fun Ui2LibraryPanel(
                     },
                 )
                 if (trash.isNotEmpty()) {
+                    val winManager = LocalWin2Manager.current
                     MochiActionChip("回收站 ${trash.size}") {
-                        onOpenWindow(Win2Kind.SETTINGS)
+                        // 锚点落文件分类（回收站所在），
+                        // 与普通开设置区分
+                        if (winManager != null) {
+                            winManager.openSettings("files")
+                        } else {
+                            onOpenWindow(Win2Kind.SETTINGS)
+                        }
                     }
                 }
                 headerActions()
@@ -1036,15 +1066,8 @@ internal fun Ui2LibraryPanel(
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ExtraEmptyState(
-                        "曲库还是空的",
-                        "导入 .mid / .midi 后，点一首就能播放。",
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    // 导入入口只留顶栏一份，空态不再重复一颗
-                    Ui2GhostButton("搜索与音色") {
-                        onOpenWindow(Win2Kind.SEARCH)
-                    }
+                    ExtraEmptyState("曲库是空的，先导入 MIDI")
+                    // 导入入口只留顶栏一份，空态不再重复
                 }
             }
             filtered.isEmpty() -> {
@@ -1088,6 +1111,9 @@ internal fun Ui2LibraryPanel(
             }
             else -> {
                 ScrollFadeLazyVerticalGrid(
+                    state = rememberWindowLazyGridState(
+                        "win-library-grid",
+                    ),
                     // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
                     columns = GridCells.Adaptive(300.dp),
@@ -1376,7 +1402,7 @@ private fun SoundFontList(
     val m = panelMetrics(
         when {
             columns >= 3 -> 1040.dp
-            columns == 2 -> 720.dp
+            columns == 2 -> 700.dp
             else -> 0.dp
         },
     )
@@ -1386,7 +1412,7 @@ private fun SoundFontList(
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
 
     if (!CorePlayer.isInitialized) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Ui2StatusLine("音色库还没准备好，稍后再看。", isError = true)
             if (showHeader) {
                 Ui2PrimaryButton("导入 .sf2 音色库") {
@@ -1709,8 +1735,12 @@ internal fun Ui2SearchPanel(
     val playerState by CorePlayer.state.collectAsState()
 
     // 0 = 搜索曲目，1 = 音色库
-    var segment by rememberSaveable { mutableStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var segment by rememberSaveable(key = "win-search-segment") {
+        mutableStateOf(0)
+    }
+    var query by rememberSaveable(key = "win-search-query") {
+        mutableStateOf("")
+    }
 
     val results = remember(tracks, displayTitles, query) {
         val q = query.trim()
@@ -1729,7 +1759,7 @@ internal fun Ui2SearchPanel(
     BoxWithConstraints(Modifier.fillMaxSize()) {
     // 先捕获：进 Row 后 maxWidth 隐式接收者被遮蔽
     val panelMaxWidth = maxWidth
-    val m = panelMetrics(panelMaxWidth, maxHeight)
+    val m = panelMetrics(panelMaxWidth, maxHeight, phoneForm)
     Column(
         Modifier.fillMaxSize().panelScaffoldPadding(m),
         // 手机模块化：顶栏两行与内容模块间统一
@@ -1740,7 +1770,7 @@ internal fun Ui2SearchPanel(
     ) {
         // 顶栏拆掉重做（无卡、无胶囊套层）：窄窗恒两行——
         // 第一行搜索框+必要动作，第二行分段+计数/入口；
-        // >=760 宽窗并一行。音色段的「当前音色库+导入 .sf2」
+        // >=700 宽窗并一行（手机形态恒两行）。音色段的「当前音色库+导入 .sf2」
         // 并进这两行，列表不再自带第三层头。计数只出现
         // 一次，分段标签与搜索占位不再同义重复。
         val segmentControl: @Composable () -> Unit = {
@@ -1783,7 +1813,7 @@ internal fun Ui2SearchPanel(
                     modifier = textModifier,
                 )
             }
-        if (panelMaxWidth >= 760.dp) {
+        if (panelMaxWidth >= 700.dp && !phoneForm) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1864,7 +1894,11 @@ internal fun Ui2SearchPanel(
         if (seg == 1) {
             Column(
                 Modifier.weight(1f).fillMaxWidth()
-                    .scrollEdgeFadeVertical()
+                    .scrollEdgeFadeVertical(
+                        rememberWindowScrollState(
+                            "win-search-sound-scroll",
+                        ),
+                    )
                     // 与列表同口径：顶 4 不压筛选栏、底 16
                     // 呼吸（Dock 避让由壳层单份给，见
                     // PanelListContentPadding 注释）
@@ -1886,15 +1920,8 @@ internal fun Ui2SearchPanel(
                         Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        ExtraEmptyState(
-                            "还没有可搜索的曲目",
-                            "先导入 .mid / .midi 文件。",
-                        )
-                        Spacer(Modifier.height(16.dp))
+                        ExtraEmptyState("曲库是空的，先导入 MIDI")
                         // 导入入口只留顶栏一份，空态不再重复
-                        Ui2GhostButton("去曲库") {
-                            onOpenWindow(Win2Kind.LIBRARY)
-                        }
                     }
                 }
                 results.isEmpty() -> {
@@ -1912,6 +1939,9 @@ internal fun Ui2SearchPanel(
                 }
                 else -> {
                     ScrollFadeLazyVerticalGrid(
+                        state = rememberWindowLazyGridState(
+                            "win-search-grid",
+                        ),
                         // 列数按最小格宽自适应：格太窄自动减列，
                     // 不再固定三列把标题挤没
                     columns = GridCells.Adaptive(300.dp),
@@ -1968,7 +1998,9 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
     val playerState by CorePlayer.state.collectAsState()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val m = panelMetrics(maxWidth, maxHeight)
+        val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
         // 发声模式卡：窄窗整列、平板左栏，共用同一份真接线。
         val modeCard: @Composable (Modifier) -> Unit = { cardModifier ->
             Ui2Card(cardModifier) {
@@ -2027,7 +2059,9 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
         if (!m.isTablet) {
             Column(
                 Modifier.fillMaxSize()
-                    .scrollEdgeFadeVertical()
+                    .scrollEdgeFadeVertical(
+                        rememberWindowScrollState("win-sound-scroll"),
+                    )
                     .padding(m.pad),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
@@ -2044,7 +2078,9 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
             ) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight()
-                        .scrollEdgeFadeVertical(),
+                        .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-sound-left"),
+                        ),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
                     modeCard(Modifier.fillMaxWidth())
@@ -2053,7 +2089,9 @@ internal fun Ui2SoundPanel(onImportSoundFont: () -> Unit) {
                 Column(
                     Modifier.weight(if (m.isWide) 2f else 1.15f)
                         .fillMaxHeight()
-                        .scrollEdgeFadeVertical(),
+                        .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-sound-right"),
+                        ),
                     verticalArrangement = Arrangement.spacedBy(m.gap),
                 ) {
                     PanelHeader("02", "音色库", metrics = m)
@@ -2167,7 +2205,9 @@ internal fun Ui2ControlPanel(
 
     val phoneForm = LocalPhoneForm.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
     // 正在播放卡：窄/双栏整行，>=1040 与工坊卡并排。
     val nowPlayingCard: @Composable (Modifier) -> Unit = { cardModifier ->
         Ui2Card(cardModifier) {
@@ -2218,7 +2258,7 @@ internal fun Ui2ControlPanel(
                     if (tracks.isEmpty()) {
                         "先去曲库导入一首 MIDI。"
                     } else {
-                        "点下方近期曲目开始播放。"
+                        "点下方最近播放开始播放。"
                     },
                     color = Win.TextDim, fontSize = m.bodySp,
                 )
@@ -2254,17 +2294,16 @@ internal fun Ui2ControlPanel(
                         color = Win.TextDim, fontSize = m.bodySp,
                     )
                 }
-                Spacer(Modifier.width(16.dp))
-                Ui2PrimaryButton("进入工坊") {
-                    onOpenWindow(Win2Kind.WORKSHOP)
-                }
+                // 整卡可点进工坊，卡内不再叠一颗同义按钮
             }
             }
         }
     }
     Column(
         Modifier.fillMaxSize()
-            .scrollEdgeFadeVertical()
+            .scrollEdgeFadeVertical(
+                rememberWindowScrollState("win-control-scroll"),
+            )
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -2272,13 +2311,13 @@ internal fun Ui2ControlPanel(
             ExtraLoadingState("正在扫描曲库…")
         }
 
-        // 手机模块序：正在播放 → 曲库概览 → 近期
+        // 手机模块序：正在播放 → 曲库概览 → 最近播放
         // → 工坊 → 快捷入口（平板序不变，统计在前）
         if (phoneForm) {
             nowPlayingCard(Modifier.fillMaxWidth())
         }
 
-        // 统计区：窄窗 2x2，平板四项一行吃满宽度。
+        // 统计区：收藏与回收站分开计，窄窗两列、平板五项一行。
         if (phoneForm) {
             PhoneModuleHeader("曲库概览")
         }
@@ -2290,13 +2329,18 @@ internal fun Ui2ControlPanel(
             } else {
                 coreFormatTime(totalDuration)
             }) to "总时长",
-            formatCount(favorites.size.toLong()) to
-                "收藏（回收站 ${trash.size} 首）",
+            formatCount(favorites.size.toLong()) to "收藏",
+            formatCount(trash.size.toLong()) to "回收站",
         )
-        for (chunk in stats.chunked(if (m.isTablet) 4 else 2)) {
+        val statsCols = if (m.isTablet) 5 else 2
+        for (chunk in stats.chunked(statsCols)) {
             Row(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
                 for ((value, label) in chunk) {
                     BigStat(value, label, Modifier.weight(1f), metrics = m)
+                }
+                // 末行不满列时占位，卡宽与上行一致不拉满
+                repeat(statsCols - chunk.size) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -2313,11 +2357,11 @@ internal fun Ui2ControlPanel(
             nowPlayingCard(Modifier.fillMaxWidth())
         }
 
-        // 近期曲目横滑封面条（封面随宽档放大）
+        // 最近播放横滑封面条（封面随宽档放大）
         if (strip.isNotEmpty()) {
             PanelHeader(
                 "02",
-                if (recent.isNotEmpty()) "近期曲目" else "曲库精选",
+                "最近播放",
                 metrics = m,
             )
             // 近期横滑全出血到窗边：首尾留页边距、
@@ -2398,34 +2442,42 @@ internal fun Ui2ControlPanel(
 
         // 快捷入口：窄窗 2x2，平板四项一行；全部真跳转。
         PanelHeader("03", "快捷入口", metrics = m)
+        // 回收站与同步带锚点开设置文件分类，与「设置」
+        // 普通开窗区分落点，不再同开一窗无区别；
+        // 诊断入口直达诊断日志所在的关于分类语义，
+        // 入口名与设置内「诊断日志」一致。
+        val winManager = LocalWin2Manager.current
         val tiles = listOf(
             Triple("MIDI 编辑器", "", Win2Kind.EDITOR),
             Triple("回收站与同步", "", Win2Kind.SETTINGS),
             Triple("设置", "", Win2Kind.SETTINGS),
-            Triple("诊断与关于", "", Win2Kind.ABOUT),
+            Triple("诊断日志", "", Win2Kind.ABOUT),
         )
         for (chunk in tiles.chunked(if (m.isTablet) 4 else 2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
                 for ((title, subtitle, kind) in chunk) {
                     BentoTile(
                         title, subtitle, Modifier.weight(1f), metrics = m,
-                    ) { onOpenWindow(kind) }
+                    ) {
+                        if (winManager != null &&
+                            title == "回收站与同步"
+                        ) {
+                            winManager.openSettings("files")
+                        } else if (winManager != null &&
+                            title == "诊断日志"
+                        ) {
+                            // 诊断日志在设置「关于」分类，
+                            // 锚点直达，不开无日志的关于窗
+                            winManager.openSettings("about")
+                        } else {
+                            onOpenWindow(kind)
+                        }
+                    }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val ghostModifier =
-                if (m.isTablet) Modifier.weight(1f) else Modifier
-            Ui2GhostButton("搜索与音色", modifier = ghostModifier) {
-                onOpenWindow(Win2Kind.SEARCH)
-            }
-            Ui2GhostButton("音色", modifier = ghostModifier) {
-                onOpenWindow(Win2Kind.SOUND)
-            }
-            Ui2GhostButton("使用说明", modifier = ghostModifier) {
-                onOpenWindow(Win2Kind.HELP)
-            }
-        }
+        // 三幽灵钮（搜索与音色/音色/使用说明）已删：
+        // 任务栏固定窗与开始菜单已有同入口，不重复
     }
     }
 }
@@ -2472,7 +2524,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
     val nextLyric = lyrics.getOrNull(currentLyricIndex + 1)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
     // 大封面 + 压字（黑罩保白字对比），高度随宽档放大。
     val coverCard: @Composable () -> Unit = {
         Box(
@@ -2806,7 +2860,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         ) {
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .scrollEdgeFadeVertical(),
+                    .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-transport-wide-1"),
+                        ),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 coverCard()
@@ -2814,7 +2870,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1.1f).fillMaxHeight()
-                    .scrollEdgeFadeVertical(),
+                    .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-transport-wide-2"),
+                        ),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 progressCard()
@@ -2822,21 +2880,25 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .scrollEdgeFadeVertical(),
+                    .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-transport-wide-3"),
+                        ),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 tweakCard()
                 footer()
             }
         }
-        // 720–1039 双栏：左封面歌词，右进度/控制/练习
+        // 700–1039 双栏：左封面歌词，右进度/控制/练习
         m.isTablet -> Row(
             Modifier.fillMaxSize().padding(m.pad),
             horizontalArrangement = Arrangement.spacedBy(m.gap),
         ) {
             Column(
                 Modifier.weight(1f).fillMaxHeight()
-                    .scrollEdgeFadeVertical(),
+                    .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-transport-wide-1"),
+                        ),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 coverCard()
@@ -2844,7 +2906,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
             }
             Column(
                 Modifier.weight(1.15f).fillMaxHeight()
-                    .scrollEdgeFadeVertical(),
+                    .scrollEdgeFadeVertical(
+                            rememberWindowScrollState("win-transport-wide-2"),
+                        ),
                 verticalArrangement = Arrangement.spacedBy(m.gap),
             ) {
                 progressCard()
@@ -2856,7 +2920,9 @@ internal fun Ui2TransportPanel(onGoLibrary: () -> Unit) {
         // 窄窗单列：原顺序不挤
         else -> Column(
             Modifier.fillMaxSize()
-                .scrollEdgeFadeVertical()
+                .scrollEdgeFadeVertical(
+                    rememberWindowScrollState("win-transport-scroll"),
+                )
                 .padding(m.pad),
             verticalArrangement = Arrangement.spacedBy(m.gap),
         ) {
@@ -2893,7 +2959,7 @@ private fun DocSection(
     }
 }
 
-/** 文档卡片按宽档分栏：窄窗单列、720 双栏、1040 三栏。 */
+/** 文档卡片按宽档分栏：窄窗单列、700 双栏、1040 三栏。 */
 @Composable
 private fun DocCardGrid(
     metrics: PanelMetrics,
@@ -2929,10 +2995,14 @@ internal fun Ui2AboutPanel() {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
     Column(
         Modifier.fillMaxSize()
-            .scrollEdgeFadeVertical()
+            .scrollEdgeFadeVertical(
+                rememberWindowScrollState("win-about-scroll"),
+            )
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -2991,10 +3061,14 @@ internal fun Ui2AboutPanel() {
 @Composable
 internal fun Ui2LicensePanel() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
     Column(
         Modifier.fillMaxSize()
-            .scrollEdgeFadeVertical()
+            .scrollEdgeFadeVertical(
+                rememberWindowScrollState("win-license-scroll"),
+            )
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -3113,10 +3187,14 @@ internal fun Ui2LicensePanel() {
 @Composable
 internal fun Ui2HelpPanel() {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val m = panelMetrics(maxWidth, maxHeight)
+    val m = panelMetrics(
+            maxWidth, maxHeight, LocalPhoneForm.current,
+        )
     Column(
         Modifier.fillMaxSize()
-            .scrollEdgeFadeVertical()
+            .scrollEdgeFadeVertical(
+                rememberWindowScrollState("win-help-scroll"),
+            )
             .padding(m.pad),
         verticalArrangement = Arrangement.spacedBy(m.gap),
     ) {
@@ -3154,9 +3232,9 @@ internal fun Ui2HelpPanel() {
             { mod -> DocSection(
             "05", "搜索、中控台与窗口",
             "搜索窗按曲名过滤曲库，音色段可直接选用/下载音色库。" +
-                "中控台汇总曲数、音符总数与近期曲目，点封面播放并" +
+                "中控台汇总曲数、音符总数与最近播放，点封面播放并" +
                 "打开走带，通栏与 2×2 入口直达工坊、编辑器、" +
-                "回收站与同步、设置与诊断。每个功能都是独立窗口，" +
+                "回收站与同步、设置与诊断日志。每个功能都是独立窗口，" +
                 "可拖动、缩放、最小化，从 Dock 再次打开。",
             modifier = mod, metrics = m,
         ) },

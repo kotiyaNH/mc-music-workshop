@@ -642,12 +642,24 @@ struct UI2RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
-    // 平板多窗口状态（手机不启用）：开窗顺序即 z 序
-    @State private var openWindows: [UI2Tab] = [.explore, .workshop]
-    @State private var minimizedWindows: Set<UI2Tab> = []
-    @State private var maximizedWindows: Set<UI2Tab> = []
-    @State private var focusedWindow: UI2Tab = .workshop
-    @State private var windowOffsets: [UI2Tab: CGSize] = [:]
+    // 平板多窗口状态（手机不启用）：开窗顺序即 z 序；
+    // 打开/最小化/最大化/焦点/offset 持久化，
+    // 重启与形态切换不丢窗位（UserDefaults 直读初值）。
+    @State private var openWindows: [UI2Tab] =
+        UI2RootView.loadTabs("ui2TabletOpenWindows")
+        ?? [.explore, .workshop]
+    @State private var minimizedWindows: Set<UI2Tab> =
+        Set(UI2RootView.loadTabs(
+            "ui2TabletMinimizedWindows") ?? [])
+    @State private var maximizedWindows: Set<UI2Tab> =
+        Set(UI2RootView.loadTabs(
+            "ui2TabletMaximizedWindows") ?? [])
+    @State private var focusedWindow: UI2Tab =
+        UI2Tab(rawValue: UserDefaults.standard
+            .string(forKey: "ui2TabletFocusedWindow")
+            ?? "") ?? .workshop
+    @State private var windowOffsets: [UI2Tab: CGSize] =
+        UI2RootView.loadOffsets()
     /// 平板形态滞回：进 620/退 580，拖分屏临界
     /// 不反复跨 600 重建整页丢页内状态
     @State private var tabletForm: Bool?
@@ -693,6 +705,88 @@ struct UI2RootView: View {
             guard let kind = item.windowKind else { return true }
             return !desktop.isHidden(kind)
         }
+    }
+
+    private static func loadTabs(
+        _ key: String) -> [UI2Tab]? {
+        guard let raw = UserDefaults.standard
+            .string(forKey: key) else { return nil }
+        return raw.split(separator: ",")
+            .compactMap { UI2Tab(rawValue: String($0)) }
+    }
+
+    private static func loadOffsets()
+        -> [UI2Tab: CGSize] {
+        guard let raw = UserDefaults.standard
+            .string(forKey: "ui2TabletWindowOffsets")
+        else { return [:] }
+        var result: [UI2Tab: CGSize] = [:]
+        for part in raw.split(separator: ";") {
+            let fields = part.split(separator: ":")
+            guard fields.count == 2,
+                  let tab = UI2Tab(
+                      rawValue: String(fields[0]))
+            else { continue }
+            let xy = fields[1].split(separator: ",")
+            guard xy.count == 2,
+                  let x = Double(xy[0]),
+                  let y = Double(xy[1])
+            else { continue }
+            result[tab] = CGSize(width: x, height: y)
+        }
+        return result
+    }
+
+    private func persistWindows() {
+        let defaults = UserDefaults.standard
+        defaults.set(
+            openWindows.map(\.rawValue)
+                .joined(separator: ","),
+            forKey: "ui2TabletOpenWindows")
+        defaults.set(
+            minimizedWindows.map(\.rawValue)
+                .joined(separator: ","),
+            forKey: "ui2TabletMinimizedWindows")
+        defaults.set(
+            maximizedWindows.map(\.rawValue)
+                .joined(separator: ","),
+            forKey: "ui2TabletMaximizedWindows")
+        defaults.set(focusedWindow.rawValue,
+                     forKey: "ui2TabletFocusedWindow")
+        let offsets: [String] = windowOffsets.map {
+            item, offset in
+            "\(item.rawValue):\(offset.width),\(offset.height)"
+        }
+        defaults.set(offsets.joined(separator: ";"),
+                     forKey: "ui2TabletWindowOffsets")
+    }
+
+    /// 尺寸变化 clamp offset：标题栏恒可达
+    /// （横向至少露 96、纵向不越顶/任务栏上方），
+    /// 最大化窗清 offset 回居中。
+    private func clampWindowOffsets(in size: CGSize) {
+        var changed = false
+        for item in Array(windowOffsets.keys) {
+            if maximizedWindows.contains(item) {
+                windowOffsets[item] = nil
+                changed = true
+                continue
+            }
+            guard let offset = windowOffsets[item]
+            else { continue }
+            let win = windowSize(item, in: size)
+            let clamped = CGSize(
+                width: min(max(offset.width,
+                               -win.width + 96),
+                           size.width - 96),
+                height: min(max(offset.height, 0),
+                            size.height - 96))
+            if clamped != offset {
+                windowOffsets[item] = clamped
+                changed = true
+            }
+        }
+        if changed { persistWindows() }
     }
 
     var body: some View {
@@ -765,6 +859,7 @@ struct UI2RootView: View {
                 }
             }
             .onChange(of: geo.size) { _, size in
+                clampWindowOffsets(in: size)
                 let short = min(size.width, size.height)
                 if tabletForm == true, short < 580 {
                     tabletForm = false
@@ -807,7 +902,7 @@ struct UI2RootView: View {
 
     // MARK: 平板多窗口（无导航栏）
 
-    /// 窗口状态（任务栏/全部 Menu 共用一口径）：
+    /// 窗口状态（任务栏/窗口菜单 共用一口径）：
     /// 判定序关闭>最小化>全屏>聚焦>已打开——
     /// 无可见窗时 focusedWindow 可为旧值，
     /// 不得把最小化/已关闭窗误标聚焦黑底。
@@ -861,6 +956,7 @@ struct UI2RootView: View {
             focusedWindow = item
             tab = item
         }
+        persistWindows()
     }
 
     /// 最小化：动画过渡（窗向底部任务栏收，
@@ -876,6 +972,7 @@ struct UI2RootView: View {
                 tab = next
             }
         }
+        persistWindows()
     }
 
     /// 关闭：清 maximized/minimized（重开回
@@ -893,6 +990,7 @@ struct UI2RootView: View {
                 tab = next
             }
         }
+        persistWindows()
     }
 
     /// 最大化/还原大小：关/最小化态先打开还原
@@ -910,10 +1008,13 @@ struct UI2RootView: View {
                 maximizedWindows.remove(item)
             } else {
                 maximizedWindows.insert(item)
+                // 最大化清 offset，渲染时居中
+                windowOffsets[item] = nil
             }
             focusedWindow = item
             tab = item
         }
+        persistWindows()
     }
 
     /// 任务栏点按：已聚焦可见窗再点=最小化
@@ -936,9 +1037,18 @@ struct UI2RootView: View {
                 width: size.width - 32,
                 height: size.height - 96)
         }
-        let fraction: CGFloat = item == .workshop ? 0.54 : 0.44
+        // 默认双窗扣左右边距 24×2+窗间 16 后
+        // 曲库 42% / 工坊 58%，并排不重叠；
+        // 其余窗取可用宽一半。
+        let available = max(size.width - 64, 320)
+        let fraction: CGFloat
+        switch item {
+        case .explore: fraction = 0.42
+        case .workshop: fraction = 0.58
+        case .searchSound, .control: fraction = 0.50
+        }
         return CGSize(
-            width: min(max(size.width * fraction, 380),
+            width: min(max(available * fraction, 320),
                        size.width - 48),
             height: max(size.height - 120, 420))
     }
@@ -951,8 +1061,14 @@ struct UI2RootView: View {
         case .explore:
             return CGSize(width: 24, height: 24)
         case .workshop:
+            // 紧贴曲库窗右侧（24+42%可用宽+16），
+            // 与曲库默认位不重叠
+            let exploreWidth = windowSize(
+                .explore, in: size).width
             return CGSize(
-                width: max(24, size.width - win.width - 24),
+                width: min(24 + exploreWidth + 16,
+                           max(24, size.width
+                               - win.width - 24)),
                 height: 24)
         case .searchSound:
             return CGSize(
@@ -985,13 +1101,13 @@ struct UI2RootView: View {
         }
         .frame(width: size.width, height: size.height,
                alignment: .topLeading)
-        // 平板底部图标条（27.8.30）：左「全部」
+        // 平板底部图标条（27.8.30）：左「窗口」
         // Menu、中央四 tab 任务栏常驻、右封面
         // 钮。只占底条 overlay：旧全高 VStack+
         // Spacer 罩所有窗口之上，窗口顶栏触摸
         // 被透明容器层先吃（点不动嫌疑根治）。
         .overlay(alignment: .bottom) {
-            HStack(alignment: .bottom, spacing: 12) {
+            HStack(alignment: .bottom, spacing: 16) {
                 allWindowsMenu
                 Spacer(minLength: 0)
                 tabletTaskbar
@@ -1009,7 +1125,7 @@ struct UI2RootView: View {
         }
     }
 
-    /// 全部 Menu：按已打开/已最小化/未打开分区，
+    /// 窗口菜单：按已打开/已最小化/未打开分区，
     /// 区头带计数、每项带状态后缀；导入保留。
     private var allWindowsMenu: some View {
         let opened = visibleTabs.filter {
@@ -1036,7 +1152,7 @@ struct UI2RootView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "square.grid.2x2")
-                Text("全部")
+                Text("窗口")
                     .font(.system(
                         size: 14, weight: .semibold))
                 if !minimized.isEmpty {
@@ -1061,8 +1177,8 @@ struct UI2RootView: View {
             .contentShape(Capsule())
         }
         .accessibilityLabel(minimized.isEmpty
-            ? "全部窗口与导入"
-            : "全部窗口与导入，\(minimized.count) 个窗口已最小化")
+            ? "窗口与导入"
+            : "窗口与导入，\(minimized.count) 个窗口已最小化")
     }
 
     @ViewBuilder
@@ -1086,7 +1202,7 @@ struct UI2RootView: View {
     }
 
     /// 中央任务栏：四 tab 常驻（模块被设置隐藏
-    /// 的不进栏，同全部 Menu 口径），状态不用
+    /// 的不进栏，同窗口菜单 口径），状态不用
     /// 圆点——聚焦黑底、最小化橙短条+变淡、
     /// 全屏橙长条、已打开中长墨条、已关闭
     /// 最淡无条。点按恢复/聚焦（已聚焦再点
@@ -1098,7 +1214,7 @@ struct UI2RootView: View {
                 taskbarButton(item)
             }
         }
-        .padding(6)
+        .padding(8)
         // 玻璃底衬走 GlassPlatter 背景层
         // （allowsHitTesting 关），不把玻璃
         // 宿主层罩在按钮之上吃触摸（老坑）。
@@ -1217,8 +1333,17 @@ struct UI2RootView: View {
         _ item: UI2Tab, in size: CGSize
     ) -> some View {
         let win = windowSize(item, in: size)
-        let base = windowOffsets[item]
-            ?? defaultOffset(item, in: size)
+        let base: CGSize
+        if maximizedWindows.contains(item) {
+            // 最大化清 offset 后居中（底留任务栏）
+            base = CGSize(
+                width: (size.width - win.width) / 2,
+                height: max(16, (size.height - 80
+                                  - win.height) / 2))
+        } else {
+            base = windowOffsets[item]
+                ?? defaultOffset(item, in: size)
+        }
         return VStack(spacing: 0) {
             // 红绿灯命中 44×44、中心距 44 不重叠
             // （旧宽 28+间距 8，横向命中差 16）
@@ -1328,9 +1453,10 @@ struct UI2RootView: View {
                                         vNorm))) {
                                 windowOffsets[item] = target
                             }
+                            persistWindows()
                         })
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .frame(height: 48)
             page(for: item)
                 .environment(\.ui2InTabletWindow, true)
@@ -1353,7 +1479,11 @@ struct UI2RootView: View {
         .shadow(color: .black.opacity(0.18),
                 radius: 18, y: 6)
         .offset(x: base.width, y: base.height)
-        .onTapGesture { focusedWindow = item; tab = item }
+        .onTapGesture {
+            focusedWindow = item
+            tab = item
+            persistWindows()
+        }
     }
 
     private func trafficButton(

@@ -57,8 +57,12 @@ struct UI2RootContainer: View {
     /// 之后只有设置手动重播。绝不每次启动都放。
     @AppStorage("duetOnboardingSeenV1")
     private var onboardingSeen = false
+    /// 根手机形态（短边<600）：注入环境供页面与
+    /// 设置 Sheet 共读，不按 idiom 自判
+    @State private var rootPhoneForm = true
 
     var body: some View {
+        GeometryReader { geo in
         ZStack {
             UI2RootView(
                 tab: $tab,
@@ -75,7 +79,6 @@ struct UI2RootContainer: View {
                 searchSound: { UI2SearchSoundView() },
                 control: {
                     UI2ControlView(
-                        onOpenWorkshop: { openTab(.workshop) },
                         onOpenEditor: { openEditor() },
                         onOpenTrashSync: {
                             settingsAnchor = .trashSync
@@ -129,6 +132,20 @@ struct UI2RootContainer: View {
                 .zIndex(10)
             }
         }
+        .frame(width: geo.size.width,
+               height: geo.size.height)
+        // 根注入手机形态（短边<600），设置 Sheet
+        // 读此值，不再按 idiom 自判
+        .environment(\.ui2PhoneForm,
+                     min(geo.size.width,
+                         geo.size.height) < 600)
+        }
+        .environment(\.ui2PhoneForm, rootPhoneForm)
+        .onGeometryChange(for: Bool.self) {
+            min($0.size.width, $0.size.height) < 600
+        } action: { phone in
+            rootPhoneForm = phone
+        }
         .tint(themeStore.accentColor)
         .expressiveTheme()
         .foregroundStyle(DesignTokens.ink)
@@ -148,15 +165,10 @@ struct UI2RootContainer: View {
         // 紧凑切换自带局部动画。
         .sheet(isPresented: $showSettings) {
             UI2SettingsSheet(
-                onOpenWorkshop: { openTab(.workshop) },
                 onOpenSoundFont: { openTab(.searchSound) },
                 onOpenHelp: nil,
                 anchor: settingsAnchor)
-                // 设置 Sheet 不在根单页环境内：手机
-                // 形态按设备注入（iPad 恒平板排布）
-                .environment(
-                    \.ui2PhoneForm,
-                    UIDevice.current.userInterfaceIdiom != .pad)
+                // 手机形态读根注入值（短边<600）
                 // 横屏高只有约 390pt，恒大 detent 占满
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(
@@ -223,7 +235,7 @@ struct UI2RootContainer: View {
     /// 显式入口打开某页：该页被模块隐藏时先恢复
     /// 再切页。旧版直接赋值 tab，Shell 的
     /// ensureVisibleTab 立刻把已隐藏页切走，
-    /// 中控台「进入 MC 工坊」/设置「打开音色页」/
+    /// 设置「打开音色页」/
     /// 曲库「音色」点了像没反应（隐藏只应撤底栏
     /// 入口，不应让显式跳转成死钮）。
     private func openTab(_ target: UI2Tab) {
@@ -326,7 +338,7 @@ struct UI2RootContainer: View {
         } else {
             notice = library.isLoading
                 ? "正在加载曲库，稍等片刻再编辑。"
-                : "曲库是空的，先导入一首 MIDI 再编辑。"
+                : "曲库是空的，先导入 MIDI"
         }
     }
 

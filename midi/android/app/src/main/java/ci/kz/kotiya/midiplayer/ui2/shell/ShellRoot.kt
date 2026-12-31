@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import ci.kz.kotiya.midiplayer.DesktopStore
+import ci.kz.kotiya.midiplayer.LocalWinVisible
 import ci.kz.kotiya.midiplayer.LyricsChordsPanel
 import ci.kz.kotiya.midiplayer.Win
 import ci.kz.kotiya.midiplayer.ui2.Ui2WallpaperStore
@@ -153,10 +154,21 @@ fun ShellRoot(
     // 设置页切换即时重组生效）
     val desktopConfig = DesktopStore.config
 
-    // 形态按短边判：手机横屏仍是手机，平板竖屏仍是平板
+    // 形态按短边判：手机横屏仍是手机，平板竖屏仍是平板。
+    // 滞回 620/580：进平板短边 >=620、退手机 <580，
+    // 中间带保持上一形态，分屏拖动在 600 附近抖动不
+    // 反复切整棵窗口树丢状态。初值按 600 中线定。
     val configuration = LocalConfiguration.current
-    val isPhoneForm =
-        minOf(configuration.screenWidthDp, configuration.screenHeightDp) < 600
+    val shortSideDp = minOf(
+        configuration.screenWidthDp, configuration.screenHeightDp,
+    )
+    var phoneFormState by remember {
+        mutableStateOf(shortSideDp < 600)
+    }
+    val isPhoneForm = resolvePhoneForm(shortSideDp, phoneFormState)
+    if (isPhoneForm != phoneFormState) {
+        phoneFormState = isPhoneForm
+    }
     // 返回键：先关开始菜单；手机回曲库页（不最小化成空白），
     // 平板最小化聚焦窗，不直接退 App
     BackHandler(
@@ -451,14 +463,41 @@ fun ShellRoot(
                         bottom = ShellTokens.BottomSafeInset,
                     ),
                 ) {
-                    effectiveContent.getValue(currentKind).invoke()
+                    CompositionLocalProvider(
+                        LocalWinVisible provides true,
+                    ) {
+                        effectiveContent.getValue(currentKind).invoke()
+                    }
                 }
             }
         } else {
-        // 平板窗口层：按 z 升序绘制，聚焦窗在最上
+        // 平板窗口层：按 z 升序绘制，聚焦窗在最上。
+        // 遮挡判定：按 z 序矩形覆盖算每窗是否被上层
+        // 开着的窗完全盖住（矩形差集为空），全遮挡/
+        // 最小化经 LocalWinVisible 停内容帧钟（模拟器/
+        // meter/进度），不再为看不见的窗逐帧重绘。
         val ordered = Win2Kind.entries
             .filter { it in effectiveContent && it !in hiddenKinds }
             .sortedBy { manager.state(it).z }
+        val displayRects = ordered.associateWith { kind ->
+            Win2Manager.effectiveRect(
+                kind, manager.state(kind), isPhone,
+                desktopW, desktopH,
+            )
+        }
+        fun winVisibleOf(kind: Win2Kind): Boolean {
+            val state = manager.state(kind)
+            if (!state.open || state.minimized) return false
+            val target = displayRects.getValue(kind)
+            val occluders = ordered
+                .filter {
+                    manager.state(it).z > state.z &&
+                        manager.state(it).open &&
+                        !manager.state(it).minimized
+                }
+                .map { displayRects.getValue(it) }
+            return !isFullyOccluded(target, occluders)
+        }
         for (kind in ordered) {
             key(kind) {
                 // z 封顶在全屏点按层（1_000_000）之下：z 随
@@ -480,6 +519,7 @@ fun ShellRoot(
                         manager = manager,
                         genieTargetDp =
                             manager.taskbarIconCenters[kind],
+                        winVisible = winVisibleOf(kind),
                     ) {
                         effectiveContent.getValue(kind).invoke()
                     }
@@ -520,10 +560,9 @@ fun ShellRoot(
                     },
                 )
                 .padding(
-                    // 菜单底边距 Dock 顶（56+16=72）只留
-                    // TitleGap 8：BottomSafeInset 已含 16 呼吸，
-                    // 再 +TitleGap 是双重避让（间隙变 24）。
-                    // 平板菜单贴左下任务栏上方，与「全部」对齐。
+                    // 菜单底边距 Dock 顶（56+16=72）留
+                    // TitleGap 8 呼吸，不遮任务栏。
+                    // 平板菜单贴左下任务栏上方，与「开始」对齐。
                     start = if (isPhone) {
                         0.dp
                     } else {
@@ -585,7 +624,7 @@ fun ShellRoot(
                 )
             }
         } else {
-            // 平板真任务栏：底部左下「全部」+ 窗口图标条
+            // 平板真任务栏：底部左下「开始」+ 窗口图标条
             // （复用 ShellDock tabletMode，成员制持久化，
             // 关窗/最小化图标保留，点按 dockTap 还原）
             Box(
@@ -666,4 +705,48 @@ fun ShellRoot(
             }
         }
     }
+}
+
+/**
+ * 矩形差集遮挡判定：target 逐个减去上层窗矩形，
+ * 剩余为空即全遮挡。坐标为桌面占比，epsilon 防
+ * 贴边浮点残片把全遮挡误判成露一条缝。
+ */
+private fun isFullyOccluded(
+    target: Win2Rect,
+    occluders: List<Win2Rect>,
+): Boolean {
+    val eps = 0.0005f
+    var remaining = listOf(target)
+    for (occ in occluders) {
+        if (remaining.isEmpty()) break
+        val next = mutableListOf<Win2Rect>()
+        for (r in remaining) {
+            val ix = maxOf(r.x, occ.x)
+            val iy = maxOf(r.y, occ.y)
+            val ix2 = minOf(r.x + r.w, occ.x + occ.w)
+            val iy2 = minOf(r.y + r.h, occ.y + occ.h)
+            if (ix2 - ix <= eps || iy2 - iy <= eps) {
+                next += r
+                continue
+            }
+            // 交集四边剩余条带
+            if (ix - r.x > eps) {
+                next += Win2Rect(r.x, r.y, ix - r.x, r.h)
+            }
+            if (r.x + r.w - ix2 > eps) {
+                next += Win2Rect(ix2, r.y, r.x + r.w - ix2, r.h)
+            }
+            if (iy - r.y > eps) {
+                next += Win2Rect(ix, r.y, ix2 - ix, iy - r.y)
+            }
+            if (r.y + r.h - iy2 > eps) {
+                next += Win2Rect(
+                    ix, iy2, ix2 - ix, r.y + r.h - iy2,
+                )
+            }
+        }
+        remaining = next
+    }
+    return remaining.isEmpty()
 }

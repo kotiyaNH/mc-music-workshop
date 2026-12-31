@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,10 @@ import ci.kz.kotiya.midiplayer.core2.CoreMidi
 import ci.kz.kotiya.midiplayer.core2.CoreMidiParseException
 import ci.kz.kotiya.midiplayer.core2.CoreSmartList
 import ci.kz.kotiya.midiplayer.core2.CoreTrack
+import ci.kz.kotiya.midiplayer.ui2.shell.LocalPhoneForm
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowLazyGridState
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowLazyListState
+import ci.kz.kotiya.midiplayer.ui2.shell.rememberWindowScrollState
 import ci.kz.kotiya.midiplayer.workshop.CommandStyle
 import ci.kz.kotiya.midiplayer.workshop.CommandSyntax
 import ci.kz.kotiya.midiplayer.workshop.ExportOptions
@@ -147,7 +152,7 @@ private enum class FeatureTab(val label: String) {
     RECOMMEND("推荐"),
     SMART("智能列表"),
     LINK_IMPORT("链接导入"),
-    BATCH("批量导出"),
+    BATCH("批量导出文件"),
     TOOLS("节拍器和调音器"),
 }
 
@@ -161,7 +166,7 @@ internal fun Ui2FeaturesEntryButton(
     var open by remember { mutableStateOf(false) }
     // 27.8.8 Mochi 入口胶囊：高 48 与筛选行同高，补防连点守卫
     Box(modifier) {
-        MochiEntryButton("歌单和工具") { open = true }
+        MochiEntryButton("工具") { open = true }
     }
     if (open) {
         Dialog(
@@ -216,7 +221,11 @@ internal fun Ui2FeaturesPanel(
     val store = remember { CorePlaylistStore.getInstance(context) }
     val tracks by library.tracks.collectAsState()
     val displayTitles by library.displayTitles.collectAsState()
-    var tab by remember { mutableStateOf(FeatureTab.PLAYLISTS) }
+    var tabName by rememberSaveable(key = "win-features-tab") {
+        mutableStateOf(FeatureTab.PLAYLISTS.name)
+    }
+    val tab = FeatureTab.entries.firstOrNull { it.name == tabName }
+        ?: FeatureTab.PLAYLISTS
 
     fun titleOf(track: CoreTrack): String =
         displayTitles[track.id] ?: track.title
@@ -230,15 +239,18 @@ internal fun Ui2FeaturesPanel(
         CorePlayer.playFromLibrary(start, queue)
     }
 
-    // 多栏密度：<640 单列，640-1023 双列，>=1024 三列；
-    // 工具页 >=860 节拍器/调音器左右双栏
+    // 多栏密度与 PanelMetrics 同源：双列需宽 >=700
+    // 且高 >=480 且非手机形态（手机横屏不进平板档），
+    // >=1024 三列；工具页双栏同门控
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val tabletCols = maxWidth >= 700.dp &&
+            maxHeight >= 480.dp && !LocalPhoneForm.current
         val cols = when {
-            maxWidth >= 1024.dp -> 3
-            maxWidth >= 640.dp -> 2
+            tabletCols && maxWidth >= 1024.dp -> 3
+            tabletCols -> 2
             else -> 1
         }
-        val toolsWide = maxWidth >= 860.dp
+        val toolsWide = tabletCols && maxWidth >= 860.dp
         Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -263,7 +275,7 @@ internal fun Ui2FeaturesPanel(
                         .toTypedArray(),
                 ),
                 selectedIndex = tab.ordinal,
-                onSelect = { tab = FeatureTab.entries[it] },
+                onSelect = { tabName = FeatureTab.entries[it].name },
                 scrollable = true,
             )
         }
@@ -497,11 +509,21 @@ private fun PlaylistsTab(
     onPlay: (List<CoreTrack>, CoreTrack) -> Unit,
 ) {
     val playlists by store.playlists.collectAsState()
-    var newName by remember { mutableStateOf("") }
-    var expandedId by remember { mutableStateOf<String?>(null) }
-    var addingToId by remember { mutableStateOf<String?>(null) }
-    var renamingId by remember { mutableStateOf<String?>(null) }
-    var renameText by remember { mutableStateOf("") }
+    var newName by rememberSaveable(key = "win-features-new-playlist") {
+        mutableStateOf("")
+    }
+    var expandedId by rememberSaveable(key = "win-features-expanded") {
+        mutableStateOf<String?>(null)
+    }
+    var addingToId by rememberSaveable(key = "win-features-adding") {
+        mutableStateOf<String?>(null)
+    }
+    var renamingId by rememberSaveable(key = "win-features-renaming") {
+        mutableStateOf<String?>(null)
+    }
+    var renameText by rememberSaveable(key = "win-features-rename") {
+        mutableStateOf("")
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<CorePlaylist?>(null) }
     var coverPlaylist by remember { mutableStateOf<CorePlaylist?>(null) }
@@ -552,6 +574,7 @@ private fun PlaylistsTab(
     // 只组合可见卡；展开卡内的曲目网格同样懒加载封顶。
     ScrollFadeLazyColumn(
         Modifier.fillMaxSize(),
+        state = rememberWindowLazyListState("win-features-playlists"),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
@@ -712,7 +735,7 @@ private fun PlaylistsTab(
                                 }
                         }
                         if (tracks.isEmpty()) {
-                            FeatureEmptyState("曲库是空的", "先导入 MIDI。")
+                            FeatureEmptyState("曲库是空的，先导入 MIDI")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1044,11 +1067,10 @@ private fun RecommendTab(
         Spacer(Modifier.height(16.dp))
         when {
             tracks.isEmpty() -> FeatureEmptyState(
-                if (isLoading) "正在读取曲库…" else "曲库是空的",
                 if (isLoading) {
-                    null
+                    "正在读取曲库…"
                 } else {
-                    "先导入 MIDI，或到「链接导入」粘贴直链下载。"
+                    "曲库是空的，先导入 MIDI"
                 },
                 loading = isLoading,
             )
@@ -1066,6 +1088,9 @@ private fun RecommendTab(
                     Spacer(Modifier.height(8.dp))
                 }
                 ScrollFadeLazyVerticalGrid(
+                    state = rememberWindowLazyGridState(
+                        "win-features-recommend",
+                    ),
                     columns = GridCells.Fixed(cols.coerceAtLeast(1)),
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1150,7 +1175,11 @@ private fun SmartTab(
 ) {
     val favorites by library.favorites.collectAsState()
     val lastPlayed by library.lastPlayed.collectAsState()
-    var kind by remember { mutableStateOf(CoreSmartList.RECENT) }
+    var kindName by rememberSaveable(key = "win-features-smart") {
+        mutableStateOf(CoreSmartList.RECENT.name)
+    }
+    val kind = CoreSmartList.entries.firstOrNull { it.name == kindName }
+        ?: CoreSmartList.RECENT
     val list = remember(kind, tracks, favorites, lastPlayed) {
         CorePlaylistStore.smartTracks(
             kind, tracks, favorites, lastPlayed,
@@ -1169,7 +1198,7 @@ private fun SmartTab(
                         .toTypedArray(),
                 ),
                 selectedIndex = kind.ordinal,
-                onSelect = { kind = CoreSmartList.entries[it] },
+                onSelect = { kindName = CoreSmartList.entries[it].name },
                 scrollable = true,
             )
         }
@@ -1189,13 +1218,14 @@ private fun SmartTab(
                     CoreSmartList.RECENT -> "播一首就会出现在这里。"
                     CoreSmartList.FAVORITES -> "还没有收藏曲目。"
                     CoreSmartList.NEVER_PLAYED -> "曲库里的曲都播过了。"
-                    else -> "曲库是空的，先导入 MIDI。"
+                    else -> "曲库是空的，先导入 MIDI"
                 },
             )
         }
         // 懒加载：大曲库只组合可见行，旧版 verticalScroll+
         // chunked 全量组合，几百首打开智能列表就卡/吃内存
         ScrollFadeLazyVerticalGrid(
+            state = rememberWindowLazyGridState("win-features-smart"),
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1245,7 +1275,9 @@ private class OnlineConnectionHolder {
 private fun LinkImportTab(library: CoreLibrary) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var urlText by remember { mutableStateOf("") }
+    var urlText by rememberSaveable(key = "win-features-link-url") {
+        mutableStateOf("")
+    }
     var phase by remember { mutableStateOf(OnlinePhase.IDLE) }
     var downloadedBytes by remember { mutableLongStateOf(0L) }
     var totalBytes by remember { mutableLongStateOf(-1L) }
@@ -1346,7 +1378,9 @@ private fun LinkImportTab(library: CoreLibrary) {
     }
 
     Column(
-        Modifier.fillMaxSize().scrollEdgeFadeVertical(),
+        Modifier.fillMaxSize().scrollEdgeFadeVertical(
+            rememberWindowScrollState("win-features-link"),
+        ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Ui2Card(Modifier.fillMaxWidth()) {
@@ -1789,7 +1823,10 @@ private fun BatchTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedList by rememberSaveable(
+        key = "win-features-batch-selected",
+    ) { mutableStateOf<List<String>>(emptyList()) }
+    val selected: Set<String> = selectedList.toSet()
     var kind by remember { mutableStateOf(BatchKind.STRUCTURE) }
     var exporting by remember { mutableStateOf(false) }
     var progressText by remember { mutableStateOf<String?>(null) }
@@ -1859,13 +1896,13 @@ private fun BatchTab(
     fun updateSelected(next: Set<String>) {
         val pruned = next intersect trackIds
         if (pruned != selected) {
-            selected = pruned
+            selectedList = pruned.toList()
             showMismatchDialog = false
         }
     }
     LaunchedEffect(trackIds) {
         if (selected != effectiveSelected) {
-            selected = effectiveSelected
+            selectedList = effectiveSelected.toList()
             showMismatchDialog = false
         }
     }
@@ -2032,9 +2069,10 @@ private fun BatchTab(
         }
         Spacer(Modifier.height(16.dp))
         if (tracks.isEmpty()) {
-            FeatureEmptyState("曲库是空的", "先导入 MIDI。")
+            FeatureEmptyState("曲库是空的，先导入 MIDI")
         }
         ScrollFadeLazyVerticalGrid(
+            state = rememberWindowLazyGridState("win-features-batch"),
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2708,7 +2746,9 @@ private fun ToolsTab(wide: Boolean) {
         }
     }
     Column(
-        Modifier.fillMaxSize().scrollEdgeFadeVertical(),
+        Modifier.fillMaxSize().scrollEdgeFadeVertical(
+            rememberWindowScrollState("win-features-tools"),
+        ),
     ) {
         if (wide) {
             Row(

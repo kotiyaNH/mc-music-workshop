@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.53}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-152}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-117}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.54}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-153}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-118}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -778,7 +778,7 @@ grep -q "VStack(spacing: -8)" midi/App/UI2/WorkshopUI.swift || bad "iOS堆叠卡
 grep -q "spacedBy((-8).dp)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓堆叠卡组丢失/间距非-8"
 ! grep -rq "androidx.compose.material3.Slider" midi/android/app/src/main/java || bad "安卓旧Material Slider残留"
 ! grep -rq "import androidx.compose.foundation.shape.RoundedCornerShape" midi/android/app/src/main/java || bad "安卓RoundedCornerShape残留(须G2连续圆角)"
-grep -q "手机单窗铺满" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓手机单窗分档丢失"
+grep -q "LocalPhoneForm.current" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "安卓手机单窗分档丢失"
 grep -q "TabletMinWidthDp = 600f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellTokens.kt || bad "安卓平板断点丢失"
 ! grep -q "不用先填" midi/App/UI2/WorkshopUI.swift || bad "iOS重复文案不用先填残留"
 ! grep -q "不用先填" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓重复文案不用先填残留"
@@ -1101,13 +1101,8 @@ grep -q "onCard.opacity(max(alpha, 0.72))" midi/App/UI2/WorkshopUI.swift || bad 
 grep -q "onCard.opacity(max(alpha, 0.72))" midi/App/UI2/McFolderUI.swift || bad "McFolder onCard AA地板丢失"
 # 安卓 wsInk 文字意图地板
 grep -q "maxOf(alpha, 0.72f)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "wsInk AA地板丢失"
-# 主路/方块标签不许写死黑字压反转选中底/accent
-python3 - <<'PYEOF' || bad "主路徽章primaryInk丢失"
-import pathlib,sys
-s=pathlib.Path("midi/App/UI2/WorkshopUI.swift").read_text()
-i=s.index('Text("主路")')
-sys.exit(0 if "primaryInk" in s[i:i+600] else 1)
-PYEOF
+# 27.8.54 主路徽已删（无意义装饰小字），不许回潮
+! grep -q 'Text("主路")' midi/App/UI2/WorkshopUI.swift || bad "主路徽章回潮"
 # 安卓动画总闸定义与套用不得少于 12 处
 grep -q "fun ui2MotionEnabled" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt || bad "ui2MotionEnabled总闸丢失"
 [ "$(grep -r "ui2MotionEnabled()" midi/android --include=*.kt | wc -l)" -ge 12 ] || bad "动画总闸套用被删"
@@ -1130,7 +1125,6 @@ say "6ac. 夜审第4轮门 (多设备空间/截断明示/包体)"
 ! grep -rq "●" midi/App midi/android/app/src/main/java --include=*.swift --include=*.kt || bad "文字圆点●回潮"
 # 开始菜单搜索截断计数按真实命中 + 截断明示
 grep -q "matchedTracks.size" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/Dock.kt || bad "开始菜单搜索真实计数丢失"
-grep -q "只显示最近 8 条" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2EditorSettings.kt || bad "导出记录截断明示丢失"
 # Preview 依赖不许进正式包（只 compileOnly+debug）
 ! grep -q 'implementation("androidx.compose.ui:ui-tooling-preview")' midi/android/app/build.gradle.kts || bad "ui-tooling-preview回implementation进正式包"
 grep -q 'debugImplementation("androidx.compose.ui:ui-tooling-preview")' midi/android/app/build.gradle.kts || bad "ui-tooling-preview debug配置丢失"
@@ -1370,7 +1364,7 @@ grep -q "0xFF28C840" $WF || bad "红绿灯绿圆丢失"
 grep -q "onDoubleTap" $WF || bad "标题栏双击同手势判定丢失"
 ! grep -q "detectTapGestures(onDoubleTap" $WF || bad "标题栏双击检测器叠层回归整条拖不动"
 grep -q "PointerEventPass.Initial" $WF || bad "聚焦观察式手势丢失"
-grep -q "height(14.dp)" $WF || bad "缩放手柄压标题栏回归"
+grep -q "height(24.dp)" $WF || bad "缩放手柄压标题栏回归"
 ! grep -rn "Color.White.copy(alpha = 0.10f)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Glass.kt midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2ExtraPanels.kt | grep -q . || bad "卡片白色渐变回归"
 grep -q "cardColor" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式卡彩虹色丢失"
 grep -q "0xFFB3261E" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "方式卡彩虹红丢失"
@@ -1569,12 +1563,12 @@ echo "27.8.43 iOS同步门通过"
 
 say "6bb. 27.8.44门:start补functioncommandlimit/iOS sched+tick四目标齐"
 # start 双端补 gamerule functioncommandlimit 1000000（生成+自检各1处=2）
-[ "$(grep -c 'gamerule functioncommandlimit 1000000' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "2" ] || bad "iOS start functioncommandlimit 生成/自检不齐"
+[ "$(grep -c 'gamerule functioncommandlimit 1000000' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "3" ] || bad "iOS start functioncommandlimit 生成/自检/合并校验不齐"
 [ "$(grep -c 'gamerule functioncommandlimit 1000000' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt)" = "2" ] || bad "安卓 start functioncommandlimit 生成/自检不齐"
 # objectives 精确计数：iOS 生成 start/sched/tick 各4 + 自检 start/sched/tick 各4 =24
 # （iOS sched 原0处、tick 原2处，引用不存在目标整行失效）；安卓生成各4 + 自检 tick/sched 各4 =20
-[ "$(grep -c 'scoreboard objectives add' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "24" ] || bad "iOS objectives 不是24处(start/sched/tick生成+自检各四目标)"
-[ "$(grep -c 'scoreboard objectives add' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt)" = "20" ] || bad "安卓 objectives 不是20处(start/sched/tick生成+自检)"
+[ "$(grep -c 'scoreboard objectives add' midi/App/WorkshopCore/WorkshopMcFolder.swift)" = "44" ] || bad "iOS objectives 不是44处(单包24+合并生成/校验20)"
+[ "$(grep -c 'scoreboard objectives add' midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt)" = "5" ] || bad "安卓 objectives 不是5处(objectiveLines单源4+校验正则1)"
 ! grep -q "两行目标初始化" midi/App/WorkshopCore/WorkshopMcFolder.swift midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "两行目标旧口径残留"
 echo "27.8.44 functioncommandlimit/四目标门通过"
 
@@ -1635,7 +1629,7 @@ grep -q "\.statusBarHidden" midi/App/UI2/UI2Studio.swift && bad "真全屏隐状
 grep -q "persistentSystemOverlays" midi/App/UI2/UI2Studio.swift || bad "真全屏未隐Home指示条"
 grep -qF '? DesignTokens.topBarInset : 0)' midi/App/UI2/UI2Studio.swift || bad "真全屏面板头顶距未在安全区内留空"
 grep -q "interactive: false" midi/App/DesignSystem/GlassComponents.swift || bad "选中滑块 interactive 玻璃回归（选中段点不动）"
-grep -A2 -F '.overlay(alignment: .bottom) {' midi/App/UI2/UI2Shell.swift | grep -qF 'HStack(alignment: .bottom, spacing: 12)' || bad "平板任务栏非只占底条overlay（全高层回归，窗口顶栏点不动）"
+grep -A2 -F '.overlay(alignment: .bottom) {' midi/App/UI2/UI2Shell.swift | grep -qF 'HStack(alignment: .bottom, spacing: 16)' || bad "平板任务栏非只占底条overlay（全高层回归，窗口顶栏点不动）"
 grep -qF 'vertical: compact ? 7 : 4)' midi/App/MidiEditorView.swift || bad "编辑器顶栏 chip 未扩命中回44"
 grep -A2 -F '.frame(minHeight: 36)' midi/App/Editors.swift | grep -qF '.expandedTouchTarget(vertical: 4)' || bad "选轨 Menu 未扩命中回44"
 # 27.8.51 kotiya真机：顶部胶囊+渐变模糊没了，全页恢复
@@ -1657,6 +1651,24 @@ grep -q "startBatchTowerExport" midi/android/app/src/main/java/ci/kz/kotiya/midi
 grep -q "max(opt.bucketLineCap, 4000)" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS函数批量桶下限丢失（卡加载回归）"
 grep -q "maxOf(bucketLineCap, 4000)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓函数批量桶下限丢失"
 grep -q "重复注入：存档里已有工坊旧包" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "重复注入替换明示丢失"
+# 27.8.54 kotiya:函数批量合并单包共用调度根治卡加载+
+# 平板优化/逻辑链/重复入口文案/名字全区分/导出冲突/
+# 格位逐首错开自动排序/名称批量自定义
+grep -q "buildMergedFunctionPackEntries" midi/App/WorkshopCore/WorkshopExporter.swift || bad "iOS合并单包生成丢失（批量多包卡加载回归）"
+grep -q "mergedFunctionPackProblems" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS合并包校验丢失"
+grep -q "makeMergedExportFilesWithReceipt" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓合并单包生成丢失"
+grep -q "verifyMergedFunctionPack" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓合并包校验丢失"
+grep -q "mcw-song:" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS合并sched标记段丢失（单首剪段回归）"
+grep -q "mcw-song:" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓合并sched标记段丢失"
+grep -q "isBatchReservedName" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS batch保留名拦截丢失"
+grep -q "batchBaseError" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓 batch保留名拦截丢失"
+grep -q "重复注入：存档里已有工坊旧包" midi/App/UI2/WorkshopUI.swift || bad "iOS重复注入替换明示丢失"
+! grep -q "07 批量" midi/App/WorkshopCore/WorkshopModels.swift midi/App/WorkshopCore/WorkshopSession.swift || bad "07批量旧标签回归"
+! grep -q "一步注入" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt midi/App/UI2/WorkshopUI.swift || bad "一步注入旧说法回归"
+grep -q "LocalWinVisible provides" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/WindowFrame.kt || bad "平板遮挡停帧注入断链回归"
+grep -q "widePipeline" midi/App/UI2/WorkshopUI.swift || bad "iOS平板工坊宽窗双列丢失"
+grep -q "structureNameError" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS结构名命名空间校验丢失"
+grep -q "structureNameError" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/MusicExporter.kt || bad "安卓结构名命名空间校验丢失"
 grep -qF 'options: toolbarOptions,' midi/App/UI2/UI2Studio.swift || bad "底部长胶囊五入口单条丢失（三加二分组回归）"
 grep -q "toolbarOptions" midi/App/UI2/UI2Studio.swift || bad "长胶囊五入口丢失"
 grep -q "onReselect: { panel = .none }" midi/App/UI2/UI2Studio.swift || bad "长胶囊再点收起丢失"

@@ -18,6 +18,10 @@ enum WCExporter {
         onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
     ) throws -> Data {
+        if let error = WCMcFolder.structureNameError(
+            WCEngine.effectiveStructureName(opt)) {
+            throw WCError(error)
+        }
         onProgress(0.02, "生成命令链…")
         let blocks = WCEngine.buildCommandBlocks(song, opt)
         try cancel?.check()
@@ -124,15 +128,22 @@ enum WCExporter {
         return (built.report, byteCount)
     }
 
-    /// 函数包条目生成核心（manifest + 函数条目 +
-    /// 报告），Data 版与直写文件版共用，生成算法不变。
-    private static func buildFunctionPackEntries(
+    /// 单首函数包准备结果：实际函数名/报告/
+    /// 摊开后事件表，单包与合并包共用同一
+    /// 准备口径（去重/摊开/丢音计数不分叉）。
+    private struct PreparedFunctionSong {
+        var title: String
+        var sanitized: String
+        var base: String
+        var report: WCMcGenerationReport
+        var events: [(tick: Int, command: String)]
+        var bucketLineCap: Int
+    }
+
+    private static func prepareFunctionSong(
         song: WCSong, opt: WCOptions,
-        onProgress: @escaping WCProgress = { _, _ in },
         cancel: WCCancelToken? = nil
-    ) throws -> (entries: [(name: String, data: Data)],
-                  report: WCMcGenerationReport) {
-        onProgress(0.05, "生成函数调度…")
+    ) throws -> PreparedFunctionSong {
         let effective = WCEngine.effectiveNotesWithStats(
             song, opt)
         let deduped = WCEngine.dedupCommandsWithStats(
@@ -156,10 +167,11 @@ enum WCExporter {
         if !opt.commandName.isEmpty,
            let error = WCMcFolder.customCommandNameError(
                opt.commandName) {
-            throw WCError(error)
+            throw WCError("《\(title)》\(error)")
         }
         let sanitized = opt.commandName.isEmpty
-            ? WCMcFolder.functionName(outputName: title)
+            ? WCMcFolder.functionStemAvoidingBatchReserved(
+                WCMcFolder.functionName(outputName: title))
             : opt.commandName
         // 24/tick 密度限幅摊开不删音（主音钉原
         // tick、伴奏顺延，不级联漂移），duration
@@ -176,8 +188,6 @@ enum WCExporter {
         let spread = spreadResult.assigned
         let lastNoteTick = sorted.map(\.tick).max() ?? 0
         let spreadEnd = spread.max() ?? 0
-        // 原曲时长：gameTick=5+round(秒*20)，变速
-        // 按 (tick-5)/speed 同式换算。
         let speed = opt.validated().speed
         let originalDuration = song.durationSec > 0
             && song.durationSec.isFinite
@@ -187,8 +197,8 @@ enum WCExporter {
         guard originalDuration
                 <= WCMcFolder.maxFunctionDurationTicks
         else {
-            throw WCError("原曲时长 \(originalDuration) tick "
-                + "超过函数包上限 "
+            throw WCError("《\(title)》原曲时长 "
+                + "\(originalDuration) tick 超过函数包上限 "
                 + "\(WCMcFolder.maxFunctionDurationTicks) "
                 + "tick，已拒绝生成。")
         }
@@ -224,7 +234,7 @@ enum WCExporter {
             warnings.append("\(deduped.pitchFolded) 音音高"
                 + "超出基岩域 256，已钳到 256。")
         }
-        var report = WCMcGenerationReport(
+        let report = WCMcGenerationReport(
             generatedNoteCount: sorted.count,
             scannedNoteCount: sorted.count
                 + droppedZeroVolume,
@@ -240,19 +250,40 @@ enum WCExporter {
             syntax: opt.syntax,
             droppedZeroVolumeCount: droppedZeroVolume,
             pitchFoldedCount: deduped.pitchFolded)
+        return PreparedFunctionSong(
+            title: title, sanitized: sanitized, base: base,
+            report: report,
+            events: zip(spread, sorted).map {
+                (tick: $0.0, command: $0.1.command)
+            },
+            bucketLineCap: opt.bucketLineCap)
+    }
+
+    /// 函数包条目生成核心（manifest + 函数条目 +
+    /// 报告），Data 版与直写文件版共用，生成算法不变。
+    private static func buildFunctionPackEntries(
+        song: WCSong, opt: WCOptions,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (entries: [(name: String, data: Data)],
+                  report: WCMcGenerationReport) {
+        onProgress(0.05, "生成函数调度…")
+        let prepared = try prepareFunctionSong(
+            song: song, opt: opt, cancel: cancel)
+        var report = prepared.report
+        let base = prepared.base
         let startText = WCMcFolder.functionStartText(
-            base: base, displayName: title, report: report,
+            base: base, displayName: prepared.title,
+            report: report,
             extraComments: ["MC音乐工坊导出"])
         let stopText = WCMcFolder.functionStopText(base: base)
         let tickEntries = try WCMcFolder.bucketedTickEntries(
             base: base,
             objective: WCMcFolder.clockObjective(
                 functionName: base),
-            events: zip(spread, sorted).map {
-                (tick: $0.0, command: $0.1.command)
-            },
-            duration: duration,
-            displayName: title,
+            events: prepared.events,
+            duration: report.durationTicks,
+            displayName: prepared.title,
             syntax: opt.syntax,
             bucketLineCap: opt.bucketLineCap)
         let functionEntries: [(name: String, data: Data)] = [
@@ -278,6 +309,219 @@ enum WCExporter {
         ]
         entries.append(contentsOf: functionEntries)
         return (entries, report)
+    }
+
+    /// 批量自定义指令名核心校验：批内有效名
+    /// 重复、非法、保留名（batch/batch_<哈希>/
+    /// 后缀形态）拦截且点名哪首。自动名重复/
+    /// ownerId 撞号在合并包生成时按实际函数名
+    /// 再查（buildMergedFunctionPackEntries）。
+    static func validateBatchCommandNames(
+        items: [(song: WCSong, opt: WCOptions)]
+    ) throws {
+        var seen: [String: String] = [:]
+        for item in items
+        where !item.opt.commandName.isEmpty {
+            let title = item.opt.title.isEmpty
+                ? item.song.title : item.opt.title
+            if let error = WCMcFolder
+                .customCommandNameError(item.opt.commandName) {
+                throw WCError("《\(title)》\(error)")
+            }
+            let key = WCMcFolder.normalizedNameKey(
+                item.opt.commandName)
+            if let other = seen[key] {
+                throw WCError("批量指令名重复：《\(other)》与"
+                    + "《\(title)》都用 /function "
+                    + "\(item.opt.commandName)，"
+                    + "请给其中一首改不同的指令名")
+            }
+            seen[key] = title
+        }
+    }
+
+    /// 批量合并单包条目：多首歌一个行为包，
+    /// 一份 manifest、一份 tick.json、共享
+    /// tick/sched 共用调度，每首 start/stop/
+    /// 桶同包。batchBase 由选曲顺序 bases +
+    /// 语法 + 每首桶上限哈希；批内净化名/实际
+    /// 函数名/ownerId 任一撞号拦截点名改名。
+    /// 批量每桶至少 4000 行（文件数压低防网易
+    /// 加载卡死），生成后合并校验器自检。
+    static func buildMergedFunctionPackEntries(
+        items: [(song: WCSong, opt: WCOptions)],
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (entries: [(name: String, data: Data)],
+                  report: WCMergedFunctionPackReport) {
+        guard items.count >= 2 else {
+            throw WCError("批量合并包至少勾选 2 首歌")
+        }
+        try validateBatchCommandNames(items: items)
+        let syntax = items[0].opt.syntax
+        var preparedSongs: [PreparedFunctionSong] = []
+        for (index, item) in items.enumerated() {
+            try cancel?.check()
+            var opt = item.opt
+            opt.syntax = syntax
+            opt.bucketLineCap = max(opt.bucketLineCap, 4000)
+            onProgress(
+                0.05 + 0.55 * Double(index)
+                    / Double(items.count),
+                "生成合并包 \(index + 1)/\(items.count)"
+                    + "《\(opt.title)》…")
+            preparedSongs.append(try prepareFunctionSong(
+                song: item.song, opt: opt, cancel: cancel))
+        }
+        // 批内撞名/撞号拦截（点名两首）
+        var sanitizedOwners: [String: String] = [:]
+        var baseOwners: [String: String] = [:]
+        var ownerIdOwners: [Int: String] = [:]
+        for prepared in preparedSongs {
+            let sanitizedKey = WCMcFolder.normalizedNameKey(
+                prepared.sanitized)
+            if let other = sanitizedOwners[sanitizedKey] {
+                throw WCError("批量函数名重复：《\(other)》与"
+                    + "《\(prepared.title)》净化名都是 "
+                    + "\(prepared.sanitized)，请给其中一首"
+                    + "改曲名或自定义指令名")
+            }
+            sanitizedOwners[sanitizedKey] = prepared.title
+            let baseKey = WCMcFolder.normalizedNameKey(
+                prepared.base)
+            if let other = baseOwners[baseKey] {
+                throw WCError("批量函数名重复：《\(other)》与"
+                    + "《\(prepared.title)》都是 /function "
+                    + "\(prepared.base)，请给其中一首"
+                    + "改曲名或自定义指令名")
+            }
+            baseOwners[baseKey] = prepared.title
+            let owner = WCMcFolder.ownerId(
+                functionName: prepared.base)
+            if owner == 0 {
+                throw WCError("《\(prepared.title)》ownerId "
+                    + "为零，请改曲名或自定义指令名")
+            }
+            if let other = ownerIdOwners[owner] {
+                throw WCError("批量 ownerId 撞号：《\(other)》"
+                    + "与《\(prepared.title)》在共享调度里"
+                    + "同号（\(owner)），请给其中一首改"
+                    + "曲名或自定义指令名")
+            }
+            ownerIdOwners[owner] = prepared.title
+        }
+        let batchBase = WCMcFolder.batchBase(
+            bases: preparedSongs.map(\.base),
+            syntax: syntax,
+            bucketLineCaps: preparedSongs.map(
+                \.bucketLineCap))
+        onProgress(0.65, "生成共享调度…")
+        let schedule = try WCMcFolder.mergedScheduleEntries(
+            batchBase: batchBase,
+            songs: preparedSongs.map {
+                (base: $0.base, events: $0.events,
+                 duration: $0.report.durationTicks,
+                 displayName: $0.title,
+                 bucketLineCap: $0.bucketLineCap)
+            },
+            syntax: syntax)
+        try cancel?.check()
+        var functionEntries: [(name: String, data: Data)] = []
+        for (index, prepared) in preparedSongs.enumerated() {
+            let startText = WCMcFolder.functionStartText(
+                base: prepared.base,
+                displayName: prepared.title,
+                report: prepared.report,
+                extraComments: ["MC音乐工坊批量合并包导出"],
+                sharedObjectiveBase: batchBase)
+            functionEntries.append((
+                "functions/\(prepared.base).mcfunction",
+                Data(startText.utf8)))
+            functionEntries.append(contentsOf:
+                schedule.buckets[index].map {
+                    (name: $0.name, data: Data($0.text.utf8))
+                })
+            functionEntries.append((
+                "functions/\(prepared.base)_stop.mcfunction",
+                Data(WCMcFolder.functionStopText(
+                    base: prepared.base,
+                    sharedObjectiveBase: batchBase).utf8)))
+        }
+        functionEntries.append((
+            "functions/\(batchBase)_tick.mcfunction",
+            Data(schedule.tickText.utf8)))
+        functionEntries.append((
+            "functions/\(batchBase)_sched.mcfunction",
+            Data(schedule.schedText.utf8)))
+        functionEntries.append((
+            "functions/tick.json",
+            Data("{\"values\":[\"\(batchBase)_tick\"]}\n"
+                .utf8)))
+        let identity = WCMcFolder.packIdentity(
+            base: batchBase, entries: functionEntries)
+        var report = WCMergedFunctionPackReport(
+            batchBase: batchBase,
+            songs: preparedSongs.enumerated().map {
+                WCMergedSongReport(
+                    title: $0.element.title,
+                    base: $0.element.base,
+                    sanitized: $0.element.sanitized,
+                    noteCount:
+                        $0.element.report.generatedNoteCount,
+                    bucketCount:
+                        schedule.buckets[$0.offset].count,
+                    durationTicks:
+                        $0.element.report.durationTicks,
+                    droppedZeroVolumeCount: $0.element
+                        .report.droppedZeroVolumeCount,
+                    warnings: $0.element.report.warnings)
+            },
+            syntax: syntax)
+        report.contentHash = identity.contentHash
+        report.packUUID = identity.headerUUID
+        report.packVersion = identity.version
+        let manifestData = try WCMcFolder.mergedManifestData(
+            batchBase: batchBase,
+            songs: report.songs.map {
+                (base: $0.base, noteCount: $0.noteCount)
+            },
+            syntax: syntax, identity: identity)
+        let entries: [(name: String, data: Data)] =
+            [(name: "manifest.json", data: manifestData)]
+            + functionEntries
+        onProgress(0.8, "合并包自检…")
+        try WCMcFolder.validateMergedFunctionPack(
+            entries: entries, batchBase: batchBase,
+            songs: report.songs.map {
+                (base: $0.base,
+                 expectedNotes: $0.noteCount)
+            },
+            expectedSyntax: syntax,
+            expectedUUID: report.packUUID,
+            expectedVersion: report.packVersion)
+        return (entries, report)
+    }
+
+    /// 合并包直写文件版（注入共用）：条目自检
+    /// 后流式打包落盘，返回报告与字节数。
+    static func buildMergedFunctionPackToFile(
+        items: [(song: WCSong, opt: WCOptions)],
+        destination: URL,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> (report: WCMergedFunctionPackReport,
+                  byteCount: Int) {
+        let built = try buildMergedFunctionPackEntries(
+            items: items, onProgress: onProgress,
+            cancel: cancel)
+        onProgress(0.85, "打包合并行为包…")
+        try cancel?.check()
+        let byteCount = try WCZip.write(
+            entries: built.entries.map {
+                WCZip.Entry(name: $0.name, data: $0.data)
+            },
+            to: destination)
+        return (built.report, byteCount)
     }
 
     // MARK: - 对外入口（落盘真回执版）
@@ -447,17 +691,25 @@ enum WCExporter {
             let span = 1.0 / Double(items.count)
             onProgress(base, "批量结构 \(index + 1)/"
                 + "\(items.count)《\(item.opt.title)》…")
-            // 每首结构名按曲名派生且批内唯一，导入后
-            // 结构方块各是各的歌，不再全叫「音乐」。
+            // 每首结构名按曲名派生且批内唯一（唯一键
+            // lowercase+NFKC 归一，全角/大小写同名
+            // 也算重复），导入后结构方块各是各的歌，
+            // 不再全叫「音乐」。
             var itemOpt = item.opt
             var sName = WCEngine.effectiveStructureName(itemOpt)
+            if let error = WCMcFolder.structureNameError(
+                sName) {
+                throw WCError("《\(item.opt.title)》\(error)")
+            }
             var sSuffix = 2
-            while usedStructureNames.contains(sName) {
+            while usedStructureNames.contains(
+                WCMcFolder.normalizedNameKey(sName)) {
                 sName = WCEngine.effectiveStructureName(itemOpt)
                     + "-\(sSuffix)"
                 sSuffix += 1
             }
-            usedStructureNames.insert(sName)
+            usedStructureNames.insert(
+                WCMcFolder.normalizedNameKey(sName))
             itemOpt.structureName = sName
             itemOpt.inventoryPreset.structureName = ""
             let data = try buildStructure(
@@ -478,11 +730,13 @@ enum WCExporter {
                 + "-\(item.opt.syntax.label)"
             var name = stem + ".mcstructure"
             var suffix = 2
-            while usedNames.contains(name) {
+            while usedNames.contains(
+                WCMcFolder.normalizedNameKey(name)) {
                 name = stem + "-\(suffix).mcstructure"
                 suffix += 1
             }
-            usedNames.insert(name)
+            usedNames.insert(
+                WCMcFolder.normalizedNameKey(name))
             entries.append(WCZip.Entry(name: name, data: data))
             totalBlocks += estimate.blocks
             totalEvents += estimate.events
@@ -1036,6 +1290,16 @@ enum WCExporter {
         international: Bool, onProgress: @escaping WCProgress,
         cancel: WCCancelToken?
     ) throws -> (data: Data, warning: String?) {
+        for name in [
+            WCEngine.effectiveStructureName(opt),
+            WCEngine.effectiveStructureName(
+                opt, presetFirst: true),
+        ] {
+            if let error = WCMcFolder.structureNameError(
+                name) {
+                throw WCError(error)
+            }
+        }
         onProgress(0.02, "生成命令链…")
         let blocks = WCEngine.buildCommandBlocks(song, opt)
         try cancel?.check()

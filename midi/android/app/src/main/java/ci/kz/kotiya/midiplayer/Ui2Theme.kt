@@ -911,8 +911,9 @@ internal object WinRadius {
 
 /** 窗口可见性（G 性能）：最小化/被上层窗口完全遮挡时为 false，
  *  内容里的帧时钟与进度订阅据此停跑，不再为看不见的窗口逐帧
- *  重绘/重组；桌面小部件被最大化窗口盖住时同样置 false。
- *  窗口外（进度行/任务栏/手机单页）默认 true。 */
+ *  重绘/重组。注入链：ShellRoot 按 z 序矩形差集算遮挡，
+ *  Win2Frame 以 visible && winVisible provides 给窗内容；
+ *  手机单页 provides true。窗口外默认 true。 */
 internal val LocalWinVisible = compositionLocalOf { true }
 
 /** 主题模式：跟随系统 / 浅色 / 深色（设置与视图菜单可切换，持久化）。 */

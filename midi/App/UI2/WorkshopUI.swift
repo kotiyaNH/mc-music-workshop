@@ -187,6 +187,47 @@ struct WCExportDoneCard: Equatable {
     var cryptoText: String = ""
 }
 
+/// 注入确认短弹窗载荷：选档 probe 后先确认再注入，
+/// 警告置顶（见 confirmationDialog）。
+struct UI2PendingInject: Identifiable {
+    let id = UUID()
+    var title: String
+    var saveName: String
+    var lines: [String]
+    var hasOldPack: Bool
+    var action: () -> Void
+    var message: String {
+        var parts: [String] = []
+        if hasOldPack {
+            parts.append("重复注入：存档里已有工坊旧包，"
+                + "注入将替换旧包。")
+        }
+        parts.append("存档「\(saveName)」")
+        parts.append(contentsOf: lines)
+        parts.append("生成存档副本，原存档不动。")
+        return parts.joined(separator: "\n")
+    }
+}
+
+/// 工坊页状态上提（单例 holder）：最小化/形态切换
+/// 销毁视图不丢已选方式、批量草稿、回执卡与
+/// 待确认注入。
+final class UI2WorkshopUIState: ObservableObject {
+    static let shared = UI2WorkshopUIState()
+    @Published var methodChosenOnce = false
+    @Published var batchTitleEdits: [String: String] = [:]
+    @Published var batchCommandEdits: [String: String] = [:]
+    @Published var receiptCard: WCExportDoneCard?
+    @Published var pendingCardTitle = ""
+    @Published var pendingCardDurationTicks: Int?
+    @Published var pendingCardOriginalBytes: Int?
+    @Published var pendingCardTargetSaveName: String?
+    @Published var pendingCardIncomingEncryption:
+        WCSaveEncryption?
+    @Published var pendingInject: UI2PendingInject?
+    private init() {}
+}
+
 enum UI2WorkshopStep: String, CaseIterable, Identifiable {
     case song, syntax, voices, layout, simulator, functionInject, export
     var id: String { rawValue }
@@ -207,9 +248,9 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
         case .syntax: return "命令语法"
         case .voices: return "声部"
         case .layout: return "布局占地"
-        case .simulator: return "模拟器"
+        case .simulator: return "模拟器预览"
         case .functionInject: return "函数注入"
-        case .export: return "导出其它格式"
+        case .export: return "导出"
         }
     }
     var icon: String {
@@ -285,17 +326,8 @@ enum UI2WorkshopStep: String, CaseIterable, Identifiable {
             return "预览的塔和导出结果一模一样，只显示表面方块；"
                 + "模拟器会一步步点亮发声，3D 里可以走进去，"
                 + "点方块看它的命令。"
-        case .functionInject:
-            return "06 函数注入：勾 1 首单注入、"
-                + "勾多首批量注入，自动识别；单选只显"
-                + "单选控件、多选只显多选控件。"
-                + "进游戏输入 /function 指令名播放，"
-                + "/function 指令名_stop 停止。"
-        case .export:
-            return "07 导出：只显开局所选方式"
-                + "（塔注入/世界包/结构）的按钮，"
-                + "不混其它格式。真正保存成功"
-                + "才记导出记录。"
+        case .functionInject, .export:
+            return ""
         }
     }
 }
@@ -392,6 +424,15 @@ struct UI2WorkshopView: View {
     private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ui2PhoneForm) private var phoneForm
+    @Environment(\.ui2InTabletWindow)
+    private var inTabletWindow
+    @ObservedObject private var uiState =
+        UI2WorkshopUIState.shared
+    /// 平板窗内无 Dock：底部只留 16 呼吸；
+    /// 手机 Dock 由根 safeAreaInset 避让，同留 16。
+    private var bottomInset: CGFloat {
+        inTabletWindow ? 16 : 16
+    }
     /// 工坊卡内字色：浅色浅暖卡深字、深色暖黑卡白字。
     /// 旧版卡恒深彩虹+白字，浅色下整页深卡割裂
     /// （kotiya 真机截图），卡面与内层同源切换。
@@ -463,7 +504,12 @@ struct UI2WorkshopView: View {
     @State private var showMethodPicker = false
     /// 本次进页已选过方式：onAppear重触发(键盘/
     /// sheet往返)不再弹回方式选择(27.8.42双端同步)
-    @State private var methodChosenOnce = false
+    private var methodChosenOnce: Bool {
+        get { uiState.methodChosenOnce }
+        nonmutating set {
+            uiState.methodChosenOnce = newValue
+        }
+    }
     /// 勾多首自动切批量前的方式（单首/行为包）：
     /// 勾回 1 首回切它，行为包意图不被改成注入
     @AppStorage("ui2WorkshopPreBatchMethod")
@@ -521,8 +567,18 @@ struct UI2WorkshopView: View {
     @AppStorage("ui2WorkshopBatchIDs")
     private var batchIDsRaw = ""
     @State private var batchSearch = ""
-    @State private var batchTitleEdits: [String: String] = [:]
-    @State private var batchCommandEdits: [String: String] = [:]
+    private var batchTitleEdits: [String: String] {
+        get { uiState.batchTitleEdits }
+        nonmutating set {
+            uiState.batchTitleEdits = newValue
+        }
+    }
+    private var batchCommandEdits: [String: String] {
+        get { uiState.batchCommandEdits }
+        nonmutating set {
+            uiState.batchCommandEdits = newValue
+        }
+    }
     @State private var batchPreparing = false
     /// 上次选的存档已有函数名（probe 扫得）：
     /// 自定义指令与之重名时提示并禁用生成/
@@ -570,12 +626,44 @@ struct UI2WorkshopView: View {
     /// 完成卡快照（选曲来源）：生成开始时捕获
     /// 曲名/时长/原存档大小，回执到达时组卡；
     /// 之后改字段只标过期，不改卡上生成实况。
-    @State private var pendingCardTitle = ""
-    @State private var pendingCardDurationTicks: Int?
-    @State private var pendingCardOriginalBytes: Int?
-    @State private var pendingCardTargetSaveName: String?
-    @State private var pendingCardIncomingEncryption: WCSaveEncryption?
-    @State private var receiptCard: WCExportDoneCard?
+    private var pendingCardTitle: String {
+        get { uiState.pendingCardTitle }
+        nonmutating set {
+            uiState.pendingCardTitle = newValue
+        }
+    }
+    private var pendingCardDurationTicks: Int? {
+        get { uiState.pendingCardDurationTicks }
+        nonmutating set {
+            uiState.pendingCardDurationTicks = newValue
+        }
+    }
+    private var pendingCardOriginalBytes: Int? {
+        get { uiState.pendingCardOriginalBytes }
+        nonmutating set {
+            uiState.pendingCardOriginalBytes = newValue
+        }
+    }
+    private var pendingCardTargetSaveName: String? {
+        get { uiState.pendingCardTargetSaveName }
+        nonmutating set {
+            uiState.pendingCardTargetSaveName = newValue
+        }
+    }
+    private var pendingCardIncomingEncryption:
+        WCSaveEncryption? {
+        get { uiState.pendingCardIncomingEncryption }
+        nonmutating set {
+            uiState.pendingCardIncomingEncryption =
+                newValue
+        }
+    }
+    private var receiptCard: WCExportDoneCard? {
+        get { uiState.receiptCard }
+        nonmutating set {
+            uiState.receiptCard = newValue
+        }
+    }
     @State private var copiedCommand: String?
     /// 预览进度拖动中位置（松手才 seek，防 timer 抢滑杆）
     @State private var previewScrub: Double?
@@ -755,10 +843,15 @@ struct UI2WorkshopView: View {
     }
 
     @ViewBuilder private var tabContentStage1: some View {
+        GeometryReader { geo in
         Group {
             if tab == 0 {
-                if isCompactHeight {
-                    compactPipeline
+                // 宽窗（≥760）左 rail+右 detail：
+                // 平板多窗/横屏同口径，不再只看
+                // verticalSizeClass compact。
+                if geo.size.width >= 760
+                    || isCompactHeight {
+                    widePipeline
                         .transition(.gradientBlurPop)
                 } else {
                     pipeline
@@ -768,6 +861,9 @@ struct UI2WorkshopView: View {
                 recordsList
                     .transition(.gradientBlurPop)
             }
+        }
+        .frame(width: geo.size.width,
+               height: geo.size.height)
         }
         // 旋转横竖屏分栏切换走同一动画闸门
         .animation(UI2Motion.resolve(
@@ -932,6 +1028,26 @@ struct UI2WorkshopView: View {
             helpSheet(step)
                 .gradientBlurAppear()
         }
+        .confirmationDialog(
+            Text(uiState.pendingInject?.title ?? ""),
+            isPresented: Binding(
+                get: { uiState.pendingInject != nil },
+                set: { if !$0 {
+                    uiState.pendingInject = nil
+                } }),
+            titleVisibility: .visible,
+            presenting: uiState.pendingInject
+        ) { pending in
+            Button("确认注入") {
+                uiState.pendingInject = nil
+                pending.action()
+            }
+            Button("取消", role: .cancel) {
+                uiState.pendingInject = nil
+            }
+        } message: { pending in
+            Text(pending.message)
+        }
     }
 
     // MARK: 选曲加载（CoreParsedMIDI -> WCSong -> session）
@@ -1067,7 +1183,7 @@ struct UI2WorkshopView: View {
             Spacer(minLength: 0)
                 .allowsHitTesting(false)
             FloatingTopSegmented(
-                options: [(0, "流水线"), (1, "记录")],
+                options: [(0, "流水线"), (1, "导出记录")],
                 selection: $tab,
                 // 窄宽反算：320 分屏段约 75，
                 // 正常宽仍 100 不变
@@ -1079,11 +1195,15 @@ struct UI2WorkshopView: View {
                 landscape: isCompactHeight)
             Spacer(minLength: 0)
                 .allowsHitTesting(false)
-            topRoundButton(
-                "square.and.arrow.up",
-                label: "分享") {
-                shareFromTopBar()
-            }
+            // 右侧等宽占位保分段居中（分享入口只留
+            // 完成卡「分享这个文件」一处）
+            Color.clear
+                .frame(width: DesignTokens.scaled(
+                           DesignTokens.barHeight,
+                           landscape: isCompactHeight),
+                       height: DesignTokens.scaled(
+                           DesignTokens.barHeight,
+                           landscape: isCompactHeight))
         }
         .frame(height: DesignTokens.scaled(
             DesignTokens.capsulePrimaryHeight,
@@ -1122,79 +1242,6 @@ struct UI2WorkshopView: View {
         }
         .buttonStyle(PressScaleButtonStyle())
         .accessibilityLabel(label)
-    }
-
-    /// 右上角分享钮真接通（旧版只是跳导出步，
-    /// 已在导出步时点了像没反应）：按当前导
-    /// 出来源生成并弹系统分享——所选歌来源
-    /// 生成函数行为包 .mcpack（回执驱动分享
-    /// 面板），存档已有音乐来源生成其行为包
-    /// 分享。没法生成时跳到对应步并明说原因，
-    /// 绝不静默无反应。
-    private func shareFromTopBar() {
-        withAnimation(UI2Motion.resolve(
-            reduceMotion: reduceMotion,
-            .snappy(duration: 0.3))) {
-            tab = 0
-        }
-        if session.isExporting {
-            session.setStatus(
-                "正在生成，生成完会自动弹分享面板。",
-                .info)
-            return
-        }
-        // 方式隔离：顶栏分享只生成单首函数行为包
-        // .mcpack，非函数行为包/存档音乐方式下不冒充
-        // 当前方式产物，明说并指路（夜审 P1）
-        if method != .functionPack
-            && method != .archiveMusic {
-            session.setStatus(
-                "顶栏分享只分享单首函数行为包 .mcpack，"
-                    + "不是当前「\(method.title)」的产物。"
-                    + "要分享当前方式结果，先在方式条切到"
-                    + "「函数行为包」，或用流水线里的主按钮生成。",
-                .warning)
-            return
-        }
-        if exportSource == .saveMusic {
-            let store = WCMcFolderStore.shared
-            if store.isBusy {
-                store.setStatus(
-                    "存档正在处理中，等它完成再分享。",
-                    error: true)
-            } else if store.scanResult != nil {
-                // 生成存档已有音乐的行为包并分享
-                store.generateAndShare()
-            } else {
-                store.setStatus(
-                    "还没识别存档里的音乐：先在 06 步"
-                        + "选存档压缩包进来识别，或切回"
-                        + "「工坊所选歌」来源分享所选歌。",
-                    error: true)
-            }
-            return
-        }
-        guard effectiveTrack != nil,
-              session.song != nil, !isParsing else {
-            session.setStatus(
-                "还没选好歌：先在 01 选曲并等解析"
-                    + "完成，再点分享生成行为包。",
-                .warning)
-            return
-        }
-        if exportDisabled(.functionPack) {
-            session.setStatus(
-                "还不能分享：等估算完成，或检查声部"
-                    + "静音是否把声音全关了（见 06 步"
-                    + "提示）。",
-                .warning)
-            return
-        }
-        // 生成所选歌函数行为包，成功回执自动
-        // 弹系统分享（onChange lastReceipt）。
-        // 语法/混音警告先拦时状态行明说，再点
-        // 一次分享确认继续。
-        startExport(.functionPack)
     }
 
     // MARK: 统一导出/注入面板（唯一逻辑，推倒重做）
@@ -1939,7 +1986,10 @@ struct UI2WorkshopView: View {
                 .lineLimit(2)
             Spacer(minLength: 0)
             Button {
-                UIPasteboard.general.string = command
+                let play = command
+                    .components(separatedBy: " · 停止 ")
+                    .first ?? command
+                UIPasteboard.general.string = play
                 copiedCommand = command
             } label: {
                 Text(copiedCommand == command ? "已复制" : "复制")
@@ -1961,9 +2011,6 @@ struct UI2WorkshopView: View {
             + "不等于已落到你手里）",
         share: @escaping () -> Void
     ) -> some View {
-        let notes = card.noteCount.map {
-            " · \($0.formatted()) 音"
-        } ?? ""
         let sizeText = card.growthBytes.map {
             "增长 \(formatBytes($0)) · 副本共 "
                 + formatBytes(card.byteCount)
@@ -1990,48 +2037,26 @@ struct UI2WorkshopView: View {
                             in: Capsule())
                 }
             }
-            doneCardRow("保存状态", saveState)
-            doneCardRow("导出形式", card.formLabel)
-            doneCardRow("导出位置", card.locationText)
-            doneCardRow("存档加解密", card.cryptoText)
-            doneCardRow("方式", card.methodLabel)
-            doneCardRow("来源", card.sourceLabel)
-            doneCardRow("歌曲", "《\(card.title)》\(notes)"
-                        + (card.durationTicks.map {
-                            " · 时长 \(WCMcFolder.mmss($0))"
-                        } ?? ""))
-            if let custom = card.customCommandName {
-                doneCardRow("自定义指令名", custom)
-            }
-            if let fn = card.functionName {
-                doneCardCommandRow("播放指令",
-                                   "/function \(fn)")
-                doneCardCommandRow("停止指令",
-                                   "/function \(fn)_stop")
-            }
-            doneCardRow("导出了", "\(card.fileName) · "
+            // 完成卡 5 行：结果/文件/播放指令/
+            // 进游戏/保存状态；塔类加坐标行，
+            // 加解密仅与进来不同时一行。
+            doneCardRow("文件", "\(card.fileName) · "
                         + "\(card.fileTypeLabel) · \(sizeText)")
-            if let target = card.targetSaveName {
-                doneCardRow("注入了", "《\(card.title)》\(notes)"
-                            + (card.functionName.map {
-                                " · 函数 \($0)"
-                            } ?? "")
-                            + " · 到存档副本「\(target)」")
-            } else {
-                doneCardRow("注入了", "未注入存档；文件里是"
-                            + "《\(card.title)》\(notes)"
-                            + (card.functionName.map {
-                                " · 函数 \($0)"
-                            } ?? ""))
+            if let fn = card.functionName {
+                doneCardCommandRow(
+                    "播放指令",
+                    "/function \(fn) · 停止 "
+                        + "/function \(fn)_stop")
+            }
+            if !card.locationText.isEmpty,
+               !card.locationText.hasPrefix("无") {
+                doneCardRow("坐标", card.locationText)
+            }
+            if !card.cryptoText.isEmpty {
+                doneCardRow("加解密", card.cryptoText)
             }
             doneCardRow("进游戏", card.inGameText)
-            if stale {
-                Text("参数已改，上面是生成时实况；"
-                     + "重新点主按钮才按新参数生成。")
-                    .scaledFont(size: 12, weight: .semibold, relativeTo: .footnote)
-                    .foregroundStyle(
-                        canvasWarning)
-            }
+            doneCardRow("保存状态", saveState)
             Button(action: share) {
                 Label("分享这个文件",
                       systemImage: "square.and.arrow.up")
@@ -2208,7 +2233,7 @@ struct UI2WorkshopView: View {
             // +8）不压下一卡，zIndex 展开恒顶层；
             // 末卡 07 底距呼吸 16 完整可滚可见。
             VStack(spacing: phoneForm
-                   ? DesignTokens.gap : 12) {
+                   ? DesignTokens.gap : 16) {
                 methodBar
                 // 步骤模块卡组保持 Wallet 层叠 -8
                 // （27.8.28 定版，手机同口径；模块头
@@ -2244,7 +2269,7 @@ struct UI2WorkshopView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
-            .padding(.bottom, 16)
+            .padding(.bottom, bottomInset)
         }
         // Dock 避让只走根 UI2RootView 的
         // safeAreaInset（Dock 本体）：滚动视口底边
@@ -2265,7 +2290,7 @@ struct UI2WorkshopView: View {
     /// 两栏只留底距 16 呼吸（不叠 dockClearance）；
     /// 左右安全区由系统避让
     /// （灵动岛侧），只加常规边距。
-    private var compactPipeline: some View {
+    private var widePipeline: some View {
         GeometryReader { geo in
             let railW = min(300, max(230,
                                       geo.size.width * 0.38))
@@ -2284,7 +2309,7 @@ struct UI2WorkshopView: View {
                                        for: [.top, .bottom])
                 .scrollDismissesKeyboard(.interactively)
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 16) {
                         if let expanded {
                             stepCard(expanded)
                                 .transition(.opacity)
@@ -2428,6 +2453,8 @@ struct UI2WorkshopView: View {
 
             if isOpen {
                 VStack(alignment: .leading, spacing: 10) {
+                    if step != .functionInject,
+                       step != .export {
                     HStack {
                         Spacer()
                         Button {
@@ -2446,6 +2473,7 @@ struct UI2WorkshopView: View {
                         .accessibilityLabel("\(step.title)说明")
                     }
                     .padding(.bottom, 0)
+                    }
                     stepContent(step)
                 }
                 .padding(.horizontal, 18)
@@ -2679,17 +2707,51 @@ struct UI2WorkshopView: View {
     private func batchSplit(
         _ track: CoreTrack
     ) -> WCMcFolder.SplitEstimate {
+        // 批量注入核心 cap 下限 4000，估算同口径
         WCMcFolder.splitEstimate(
             noteCount: track.noteCount,
             durationTicks: Int(track.duration * 20),
-            bucketLineCap: session.bucketLineCap)
+            bucketLineCap: max(session.bucketLineCap,
+                               4000))
     }
+    /// 合并单包总文件数：Σ(每首桶数+2)+共用 4
     private var batchTotalFiles: Int {
-        batchSelectedTracks.reduce(0) {
-            $0 + batchSplit($1).fileCount
-        }
+        let tracks = batchSelectedTracks
+        guard !tracks.isEmpty else { return 0 }
+        return tracks.reduce(0) {
+            $0 + batchSplit($1).bucketCount + 2
+        } + 4
     }
     private var batchWarning: String? {
+        // 曲名重复点名
+        var seenTitles: Set<String> = []
+        for track in batchSelectedTracks {
+            let title = batchTitle(track)
+            if seenTitles.contains(title) {
+                return "《\(title)》曲名重复："
+                    + "批量里已有另一首同名，改个曲名再生成。"
+            }
+            seenTitles.insert(title)
+        }
+        // 保留名点名（核心后缀规则之外的整名保留）
+        let reserved: Set<String> = [
+            "tick", "stop", "sched", "play",
+            "minecraft", "function", "help", "reload",
+        ]
+        for track in batchSelectedTracks
+        where batchIsCustomCommand(track) {
+            let name = batchCommand(track)
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+            if reserved.contains(name)
+                || name.hasSuffix("_tick")
+                || name.hasSuffix("_stop")
+                || name.hasSuffix("_sched") {
+                return "《\(batchTitle(track))》"
+                    + "指令名是保留名：/function \(name) "
+                    + "不能用，改个名字再生成。"
+            }
+        }
         for track in batchSelectedTracks {
             if let error = batchDuplicateError(track) {
                 return "《\(batchTitle(track))》\(error)"
@@ -2763,7 +2825,7 @@ struct UI2WorkshopView: View {
             } else if library.tracks.isEmpty {
                 Text(library.isLoading
                      ? "正在加载曲库…"
-                     : "曲库是空的。用左下角 … 导入 MIDI 后回来选曲。")
+                     : "曲库是空的，先导入 MIDI")
                     .scaledFont(size: 13, relativeTo: .subheadline)
                     .foregroundStyle(onCard(0.75))
             } else {
@@ -3510,7 +3572,8 @@ struct UI2WorkshopView: View {
                                omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty,
               !parts[1].isEmpty else { return false }
-        let nsOK = parts[0].allSatisfy {
+        let nsOK = parts[0] != "minecraft"
+            && parts[0].allSatisfy {
             $0.isLowercase || $0.isNumber
                 || "._-".contains($0)
         }
@@ -3522,7 +3585,7 @@ struct UI2WorkshopView: View {
     private var structureNameHint: String {
         structureNameValid
             ? "结构文件里的标识，如 mystructure:音乐"
-            : "格式不对：须为 小写命名空间:名称（不含空格或 /），如 mystructure:音乐"
+            : "格式不对：须为 小写命名空间:名称（不能用 minecraft 命名空间，不含空格或 /），如 mystructure:音乐"
     }
 
     /// 带标签的圆角输入框（深卡面、白字、内边距齐）。
@@ -3948,7 +4011,7 @@ struct UI2WorkshopView: View {
                                                          style: .continuous))
                 }
             }
-            Picker("模拟器", selection: $simulatorMode) {
+            Picker("模拟器预览", selection: $simulatorMode) {
                 Text("等距模拟").tag(0)
                 Text("3D 模拟").tag(1)
             }
@@ -3980,9 +4043,10 @@ struct UI2WorkshopView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("多首批量函数注入：已勾选 "
                  + "\(batchSelectedTracks.count) 首，"
-                 + "一次注入同一份存档副本。每首各自"
-                 + "曲名、指令名和文件拆分；声部/移调"
-                 + "按原曲，不带当前混音。")
+                 + "合并成一个行为包注入同一份存档副本，"
+                 + "共用调度；每首曲名与指令名在下方"
+                 + "逐首改。声部/移调按原曲，"
+                 + "不带当前混音。")
                 .scaledFont(size: 12, relativeTo: .footnote)
                 .foregroundStyle(onCard(0.8))
             if batchSelectedTracks.count < 2 {
@@ -4070,6 +4134,8 @@ struct UI2WorkshopView: View {
                 .disabled(session.isExporting
                           || batchPreparing
                           || batchWarning?.contains("重名") == true
+                          || batchWarning?.contains("保留名") == true
+                          || batchWarning?.contains("曲名重复") == true
                           || batchWarning?.contains("指令名") == true
                               && batchWarning?.contains("文件") != true)
                 .opacity(session.isExporting || batchPreparing
@@ -4115,7 +4181,7 @@ struct UI2WorkshopView: View {
                         .foregroundStyle(onCard)
                         .lineLimit(1)
                     Text("\(track.subtitle(displayTitle: library.displayTitle(for: track)))"
-                         + " · 约 \(split.fileCount) 个文件"
+                         + " · 约 \(split.bucketCount + 2) 个文件"
                          + "（\(split.bucketCount) 桶）")
                         .scaledFont(size: 11, relativeTo: .caption)
                         .foregroundStyle(onCard(0.65))
@@ -4194,6 +4260,8 @@ struct UI2WorkshopView: View {
         }
         if let batchWarning,
            batchWarning.contains("重名")
+            || batchWarning.contains("保留名")
+            || batchWarning.contains("曲名重复")
             || (batchWarning.contains("指令名")
                 && !batchWarning.contains("文件")) {
             session.setStatus(batchWarning, .error)
@@ -4335,13 +4403,35 @@ struct UI2WorkshopView: View {
                                                 session.saveEncryption
                                             return (item.song, opt)
                                         }
-                                        session.injectBatch(
-                                            saveURL: url,
-                                            destination:
-                                                exportDestination(
-                                                    fileName: fileName),
-                                            items: finalItems,
-                                            outputExtension: ext)
+                                        var lines: [String] =
+                                            tracks.prefix(5)
+                                            .map { track in
+                                                let cmd = batchIsCustomCommand(track)
+                                                    ? batchCommand(track)
+                                                    : WCMcFolder.functionName(
+                                                        outputName: batchTitle(track))
+                                                return "《\(batchTitle(track))》"
+                                                    + " /function \(cmd)"
+                                            }
+                                        if tracks.count > 5 {
+                                            lines.append(
+                                                "等 \(tracks.count) 首")
+                                        }
+                                        uiState.pendingInject =
+                                            UI2PendingInject(
+                                                title: "确认批量注入？",
+                                                saveName: url.lastPathComponent,
+                                                lines: lines,
+                                                hasOldPack: !p.existingFunctionNames.isEmpty
+                                            ) {
+                                                session.injectBatch(
+                                                    saveURL: url,
+                                                    destination:
+                                                        exportDestination(
+                                                            fileName: fileName),
+                                                    items: finalItems,
+                                                    outputExtension: ext)
+                                            }
                                     }
                                 }
                             }
@@ -4372,17 +4462,17 @@ struct UI2WorkshopView: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Text(method == .functionPack
-                     ? "函数行为包：只导出 .mcpack，"
-                        + "不注入存档。进游戏启用后输入 "
+                     ? "只导出 .mcpack，不注入存档。"
+                        + "进游戏启用后输入 "
                         + "/function 指令名播放。"
                      : method == .archiveMusic
-                     ? "存档已有音乐：识别存档里的歌，"
+                     ? "识别存档里的歌，"
                         + "转换注入存档副本。"
                      : batchSelectedTracks.count == 1
-                     ? "单首函数注入：已勾选 1 首，"
-                        + "注入存档副本，/function 播放。"
-                     : "单首函数注入：把所选歌注入"
-                        + "存档副本，/function 播放，"
+                     ? "已勾选 1 首，注入存档副本，"
+                        + "/function 播放。"
+                     : "把所选歌注入存档副本，"
+                        + "/function 播放，"
                         + "/function 指令名_stop 停止。")
                     .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                     .foregroundStyle(onCard)
@@ -4550,21 +4640,6 @@ struct UI2WorkshopView: View {
                                  + "（\(batchSelectedTracks.count) 首）"
                                : kind.label)
                             .scaledFont(size: 15, weight: .bold, relativeTo: .body)
-                        if primary {
-                            Text("主路")
-                                .scaledFont(size: 10, weight: .bold, relativeTo: .caption)
-                                // 底 accent 双态：浅 lightHex 深色
-                                // 须白字、深 darkHex 浅色须黑字，
-                                // 即 primaryInk；旧 onCard 双模式
-                                // 全色板仅 1.1-3.0:1（实算）
-                                .foregroundStyle(
-                                    DesignTokens.primaryInk)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark,
-                                    in: Capsule())
-                        }
                     }
                         .foregroundStyle(primary ? DesignTokens.primaryInk : onCard)
                         .multilineTextAlignment(.leading)
@@ -4816,15 +4891,57 @@ struct UI2WorkshopView: View {
                                     url.deletingPathExtension()
                                         .lastPathComponent,
                                     fallback: "存档")
-                            session.injectTowerBatch(
-                                saveURL: url,
-                                destination:
-                                    exportDestination(
-                                        fileName: base
-                                            + "-塔批量注入."
-                                            + ext),
-                                items: items,
-                                outputExtension: ext)
+                            Task.detached(
+                                priority: .userInitiated
+                            ) {
+                                let probe = Result {
+                                    try WCInjector.probe(
+                                        saveURL: url)
+                                }
+                                await MainActor.run {
+                                    switch probe {
+                                    case .failure(let e):
+                                        session.setStatus(
+                                            "存档识别失败："
+                                                + e.localizedDescription,
+                                            .error)
+                                    case .success(let p):
+                                        lastSaveExistingFunctions =
+                                            p.existingFunctionNames
+                                        pendingCardIncomingEncryption =
+                                            p.saveEncryption
+                                        _ = session
+                                            .applyProbedSaveEncryption(
+                                                p.saveEncryption)
+                                        var lines: [String] =
+                                            tracks.prefix(5)
+                                            .map {
+                                                "《\(batchTitle($0))》塔注入"
+                                            }
+                                        if tracks.count > 5 {
+                                            lines.append(
+                                                "等 \(tracks.count) 首")
+                                        }
+                                        uiState.pendingInject =
+                                            UI2PendingInject(
+                                                title: "确认塔批量注入？",
+                                                saveName: url.lastPathComponent,
+                                                lines: lines,
+                                                hasOldPack: !p.existingFunctionNames.isEmpty
+                                            ) {
+                                                session.injectTowerBatch(
+                                                    saveURL: url,
+                                                    destination:
+                                                        exportDestination(
+                                                            fileName: base
+                                                                + "-塔批量注入."
+                                                                + ext),
+                                                    items: items,
+                                                    outputExtension: ext)
+                                            }
+                                    }
+                                }
+                            }
                         case .failure(let error):
                             if (error as NSError).code
                                 != NSUserCancelledError {
@@ -4971,12 +5088,33 @@ struct UI2WorkshopView: View {
                                 ? zipName
                                 : String(zipName.dropLast(4))
                                     + ".mcworld"
-                            session.inject(
-                                saveURL: pickedURL,
-                                destination: exportDestination(
-                                    fileName: fileName),
-                                outputExtension: ext,
-                                kind: kind)
+                            let line: String
+                            if kind.isFunctionKind {
+                                let cmd = session
+                                    .effectiveCustomCommandName
+                                    ?? mcWorkshopFunctionName(
+                                        outputName:
+                                            effectiveExportTitle)
+                                line = "《\(effectiveExportTitle)》"
+                                    + " /function \(cmd)"
+                            } else {
+                                line = "《\(effectiveExportTitle)》塔注入"
+                            }
+                            uiState.pendingInject =
+                                UI2PendingInject(
+                                    title: "确认注入？",
+                                    saveName: pickedURL.lastPathComponent,
+                                    lines: [line],
+                                    hasOldPack: !probe.existingFunctionNames.isEmpty
+                                ) {
+                                    session.inject(
+                                        saveURL: pickedURL,
+                                        destination:
+                                            exportDestination(
+                                                fileName: fileName),
+                                        outputExtension: ext,
+                                        kind: kind)
+                                }
                         }
                     }
                 }
@@ -5014,7 +5152,7 @@ struct UI2WorkshopView: View {
         let inGame: String
         switch receipt.kind {
         case .injectFunctionSave:
-            headline = "注入完成，已导出存档副本"
+            headline = "单首函数注入完成，已导出存档副本"
             method = "注入所选歌到存档副本"
             inGame = "把副本导入游戏，进世界输入播放"
                 + "指令，活动栏显示「\(title)」和进度，"
@@ -5027,24 +5165,26 @@ struct UI2WorkshopView: View {
                 + "活动栏显示各自曲名和进度；"
                 + "不用再启用行为包。"
         case .injectSave:
-            headline = "注入完成，已导出存档副本"
+            headline = title.contains("塔批量")
+                ? "塔批量注入完成，已导出存档副本"
+                : "塔注入完成，已导出存档副本"
             method = "注入所选歌塔到存档副本"
             inGame = "把副本导入游戏，进世界按塔下按钮"
                 + "播放，活动栏显示「\(title)」和进度。"
         case .functionPack:
-            headline = "导出完成（未注入存档）"
+            headline = "函数行为包导出完成（未注入存档）"
             method = "导出函数行为包（未注入存档）"
             inGame = "把 .mcpack 导入游戏并在世界行为包"
                 + "里启用，进世界输入播放指令，活动栏"
                 + "显示「\(title)」和进度，音乐在世界里播放。"
         case .flatWorld, .mcworld:
-            headline = "导出完成"
+            headline = "世界包导出完成（未注入存档）"
             method = "导出世界存档（塔已预生成）"
             inGame = "把世界导入游戏，进世界按塔下按钮"
                 + "播放，活动栏显示「\(title)」和进度。"
         case .structure:
             if receipt.fileName.hasSuffix(".zip") {
-                headline = "批量结构导出完成"
+                headline = "批量结构导出完成（未注入存档）"
                 method = "批量导出结构文件（每首独立"
                     + " .mcstructure 打包 zip）"
                 inGame = "解压 zip 后，在已有存档里"
@@ -5053,7 +5193,7 @@ struct UI2WorkshopView: View {
                     + "加载一个结构），按按钮播放。"
                     + (receipt.warning.map { $0 } ?? "")
             } else {
-                headline = "导出完成"
+                headline = "结构导出完成（未注入存档）"
                 method = "导出结构文件"
                 inGame = "在已有存档里用结构方块加载，"
                     + "按按钮播放「\(title)」。"
@@ -5115,7 +5255,7 @@ struct UI2WorkshopView: View {
         let cryptoText: String
         switch receipt.kind {
         case .functionPack, .structure:
-            cryptoText = "不涉及存档加解密，未操作"
+            cryptoText = ""
         default:
             let outgoing = session.saveEncryption
             if let incoming = pendingCardIncomingEncryption {
@@ -5126,15 +5266,12 @@ struct UI2WorkshopView: View {
                 // 手动标记成功回调已消费，组卡时恒
                 // false；进出不同即手动选择（跟随
                 // 时 applyProbed 保持进来状态）
-                cryptoText = "进来\(incoming.label) → 出去"
-                    + "\(outgoing.label)；\(op)"
-                    + (incoming != outgoing
-                        ? "（手动选择）" : "（跟随进来状态）")
+                cryptoText = incoming == outgoing
+                    ? ""
+                    : "进来\(incoming.label) → 出去"
+                    + "\(outgoing.label)；\(op)（手动选择）"
             } else {
-                cryptoText = "新生成存档，出去"
-                    + "\(outgoing.label)；"
-                    + (outgoing == .encrypted
-                        ? "已实际加密" : "明文生成，未加密操作")
+                cryptoText = ""
             }
         }
         return WCExportDoneCard(
@@ -5262,7 +5399,7 @@ struct UI2WorkshopView: View {
             }
             .padding(.horizontal, DesignTokens.margin)
             .padding(.top, topOverlayClearance)
-            .padding(.bottom, 16)
+            .padding(.bottom, bottomInset)
         }
         // Dock 避让只走根 safeAreaInset，本页只留
         // 内容底距 16，不叠 dockClearance 双重避让。

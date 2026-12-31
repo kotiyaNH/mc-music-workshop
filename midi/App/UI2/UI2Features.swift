@@ -530,7 +530,7 @@ private enum UI2FeatureTab: String, CaseIterable, Identifiable {
         case .smart: return "智能列表"
         case .recommend: return "智能推荐"
         case .online: return "链接导入"
-        case .batch: return "批量导出"
+        case .batch: return "批量导出文件"
         case .tools: return "节拍器·调音器"
         }
     }
@@ -959,7 +959,7 @@ struct UI2FeaturesView: View {
                     if library.tracks.isEmpty {
                         Text(library.isLoading
                              ? "正在加载曲库…"
-                             : "曲库是空的，先导入 MIDI。")
+                             : "曲库是空的，先导入 MIDI")
                             .scaledFont(size: 13, relativeTo: .subheadline)
                             .foregroundStyle(DesignTokens.inkSecondary)
                     } else {
@@ -1167,13 +1167,13 @@ struct UI2FeaturesView: View {
         if library.tracks.isEmpty {
             return library.isLoading
                 ? "正在加载曲库…"
-                : "曲库是空的，先导入 MIDI。"
+                : "曲库是空的，先导入 MIDI"
         }
         switch smartKind {
         case .recent: return "还没有播放记录，播一首就会出现在这里。"
         case .favorites: return "还没有收藏曲目。"
         case .neverPlayed: return "曲库里的曲都播过了。"
-        case .longest, .mostNotes: return "曲库是空的，先导入 MIDI。"
+        case .longest, .mostNotes: return "曲库是空的，先导入 MIDI"
         }
     }
 
@@ -1513,7 +1513,7 @@ struct UI2BatchExportView: View {
         if library.tracks.isEmpty {
             Text(library.isLoading
                  ? "正在加载曲库…"
-                 : "曲库是空的，先导入 MIDI。")
+                 : "曲库是空的，先导入 MIDI")
                 .scaledFont(size: 13, relativeTo: .subheadline)
                 .foregroundStyle(DesignTokens.inkSecondary)
         }

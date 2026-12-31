@@ -555,6 +555,7 @@ struct UI2StudioView: View {
             // 竖屏矮屏改四组纵排压缩间距（见
             // studioBottomBar compressed），面板
             // 高度由 panelGeometry 钳进剩余空间。
+            let isWidePlayer = geo.size.width >= 900
             let merged = isCompactHeight
             let portraitShort = !isCompactHeight
                 && panel != .none
@@ -568,13 +569,14 @@ struct UI2StudioView: View {
                 if showHeader, !trueFull {
                     header
                 }
-                studioMiddle()
+                studioMiddle(wide: isWidePlayer)
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
                     .layoutPriority(0)
                 if !trueFull {
                 studioBottomBar(merged: merged,
-                                compressed: portraitShort)
+                                compressed: portraitShort,
+                                wide: isWidePlayer)
                     .layoutPriority(2)
                     .fixedSize(horizontal: false,
                                vertical: true)
@@ -602,7 +604,8 @@ struct UI2StudioView: View {
                              landscape:
                                  isCompactHeight))
             .frame(maxWidth: trueFull || isCompactHeight
-                   ? .infinity : 720)
+                   ? .infinity
+                   : isWidePlayer ? 960 : 720)
             .frame(maxWidth: .infinity,
                    maxHeight: .infinity)
         }
@@ -623,7 +626,7 @@ struct UI2StudioView: View {
     }
 
     @ViewBuilder
-    private func studioMiddle() -> some View {
+    private func studioMiddle(wide: Bool) -> some View {
         if panel != .none {
             GeometryReader { geo in
                 let geometry = panelGeometry(
@@ -702,11 +705,14 @@ struct UI2StudioView: View {
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
             }
-        } else if isCompactHeight {
+        } else if isCompactHeight || wide {
             GeometryReader { geo in
+                // 宽窗左封面 cap 480、右控件；
+                // iPhone 横屏同 HStack 不变
                 let side = min(
-                    geo.size.height,
-                    max(150, geo.size.width * 0.38))
+                    480,
+                    min(geo.size.height,
+                        max(150, geo.size.width * 0.38)))
                 HStack(alignment: .center, spacing: 20) {
                     coverBlock(maxSide: side)
                     VStack(spacing: 8) {
@@ -847,7 +853,8 @@ struct UI2StudioView: View {
     @ViewBuilder
     private func studioBottomBar(
         merged: Bool,
-        compressed: Bool = false) -> some View {
+        compressed: Bool = false,
+        wide: Bool = false) -> some View {
         if panel != .none, merged, isCompactHeight {
             VStack(spacing: 0) {
                 editorStatusRow
@@ -880,7 +887,8 @@ struct UI2StudioView: View {
                 secondaryGroup
                 toolbarGroup
             }
-        } else if isCompactHeight {
+        } else if isCompactHeight || wide {
+            // 控件已在右栏，底栏不重复
             EmptyView()
         } else {
             VStack(spacing: 16) {
@@ -1301,7 +1309,7 @@ struct UI2StudioView: View {
     private var editButton: some View {
         glassRoundButton(
             "pencil.and.list.clipboard",
-            label: "MIDI 编辑",
+            label: "MIDI 编辑器",
             size: DesignTokens.scaled(
                 DesignTokens.roundButtonSize,
                 landscape: isCompactHeight)) {

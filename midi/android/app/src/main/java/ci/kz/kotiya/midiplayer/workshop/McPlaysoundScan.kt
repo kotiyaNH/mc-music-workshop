@@ -51,6 +51,8 @@ object McPlaysoundScan {
         Regex("playsound\\s+\\S+\\s+@a\\b")
     private val UUID_RE =
         Regex("\"uuid\"\\s*:\\s*\"([0-9a-fA-F-]{36})\"")
+    private val BATCH_BASE_RE = Regex("batch_[0-9a-f]{6}")
+    private val MERGED_PACK_RE = Regex("mcw_batch_[0-9a-f]{6}")
 
     /** 一个 playsound 事件（节拍表一行），字段与 iOS 一致。 */
     data class Event(
@@ -1911,6 +1913,10 @@ object McPlaysoundScan {
             }) {
             return "指令名只能小写字母、数字、下划线、连字符，不能空格/中文/大写"
         }
+        if (name == "batch" || BATCH_BASE_RE.matches(name)) {
+            return "指令名 batch / batch_6位哈希是批量合并" +
+                "保留名，换个名字"
+        }
         if (name.endsWith("_") || name.endsWith("-") ||
             name == "tick" || name.endsWith("_tick") ||
             name.endsWith("_stop") ||
@@ -1935,6 +1941,10 @@ object McPlaysoundScan {
         packName: String, stem: String,
     ): Boolean {
         if (!packName.startsWith("mcw_")) return false
+        // 合并包 mcw_batch_<hash> 里每首 start/stop/桶
+        // 与共享 tick/sched 都是工坊自有，重复注入
+        // 按合并包规则整包替换或只剪该首，不算外来重名。
+        if (MERGED_PACK_RE.matches(packName)) return true
         val packBase = packName.removePrefix("mcw_")
         return isFunctionFamilyStem(stem, packBase) ||
             isFunctionFamilyStem(
@@ -2078,6 +2088,13 @@ object McPlaysoundScan {
             }
         }
         core = core.replace(BATCH_SUFFIX_RE, "")
+        // batch 是合并保留名：batch_<6位哈希> 是共享
+        // 调度族，不得被 sanitized=batch 误认成自己。
+        if (sanitized == "batch" ||
+            BATCH_BASE_RE.matches(sanitized)
+        ) {
+            return core == sanitized
+        }
         if (core == sanitized) return true
         if (!core.startsWith(sanitized + "_")) return false
         val hash = core.drop(sanitized.length + 1)
@@ -2091,21 +2108,28 @@ object McPlaysoundScan {
      */
     fun prunedTickJSON(
         text: String, sanitized: String,
+    ): String? = prunedTickJSON(text, listOf(sanitized))
+
+    /** tick.json 一次剪掉多首函数族注册值（批量/外来包）。 */
+    fun prunedTickJSON(
+        text: String, sanitizedNames: Collection<String>,
     ): String? {
         val values = QUOTED_RE
             .findAll(text).map { it.groupValues[1] }
             .filter { it != "values" }.toList()
         if (!text.contains("\"values\"")) return null
         // tick 叠加防线：同名注册去重保序
-        val kept = values.filter {
-            !isFunctionFamilyStem(it, sanitized)
+        val kept = values.filter { value ->
+            sanitizedNames.none {
+                isFunctionFamilyStem(value, it)
+            }
         }.distinct()
         return "{\"values\":[" +
             kept.joinToString(",") { jsonString(it) } +
             "]}\n"
     }
 
-    /** 一步注入函数回执（UI 明示，不假成功）。 */
+    /** 单首函数注入回执（UI 明示，不假成功）。 */
     data class InjectFunctionResult(
         val base: String,
         val playCommand: String,
@@ -2125,7 +2149,7 @@ object McPlaysoundScan {
         val droppedZeroVolume: Int = 0,
     )
 
-    /** 函数包生成回执：UI 与节拍表同口径。 */
+    /** 函数行为包生成回执：UI 与节拍表同口径。 */
     data class GenerationReceipt(
         val base: String,
         val title: String,
@@ -2142,6 +2166,42 @@ object McPlaysoundScan {
         val packUuid: String,
         val packVersion: List<Int>,
         val contentHash: String,
+    )
+
+    /** 批量合并单包的一首输入（选曲顺序即包内顺序）。 */
+    data class BatchSongInput(
+        val result: ScanResult,
+        val outputName: String,
+        val displayName: String? = null,
+        val customCommandName: String? = null,
+    )
+
+    /** 合并单包生成回执：每首回执不丢，共享调度一份。 */
+    data class MergedGenerationReceipt(
+        val batchBase: String,
+        val songs: List<GenerationReceipt>,
+        val totalNotes: Int,
+        val totalBuckets: Int,
+        val syntax: CommandSyntax,
+        val packUuid: String,
+        val packVersion: List<Int>,
+        val contentHash: String,
+    )
+
+    /** 批量函数注入回执：一个合并包，每首警告保留。 */
+    data class InjectBatchFunctionResult(
+        val batchBase: String,
+        val songs: List<InjectFunctionResult>,
+        val totalNotes: Int,
+        val totalBuckets: Int,
+        val commandsPatched: Boolean,
+        val encryptionNote: String,
+        val syntax: CommandSyntax,
+        val syntaxDetected: Boolean = true,
+        /** 注入层警告（旧包移除/消失歌曲/语法探测）。 */
+        val warnings: List<String> = emptyList(),
+        val packUuid: String = "",
+        val packVersion: List<Int> = listOf(1, 0, 0),
     )
 
     /** 调度后的一音（合并/摊开后口径）。 */
@@ -2262,7 +2322,7 @@ object McPlaysoundScan {
                 t++
                 require(t <= 1_000_000) {
                     "曲目过长或同刻音符过多，摊开后" +
-                        "超过函数包时长上限，已拒绝生成。"
+                        "超过函数行为包时长上限，已拒绝生成。"
                 }
             }
             occupancy[t] = (occupancy[t] ?: 0) + 1
@@ -2358,6 +2418,7 @@ object McPlaysoundScan {
     internal fun packIdentity(
         base: String,
         entries: List<Pair<String, ByteArray>>,
+        seedWithContentHash: Boolean = false,
     ): Triple<String, Pair<String, String>, List<Int>> {
         var hash = 0xcbf29ce484222325uL
         fun mix(bytes: ByteArray) {
@@ -2389,13 +2450,317 @@ object McPlaysoundScan {
             ((minutes shr 8) and 0xFFL).toInt(),
             (minutes and 0xFFL).toInt(),
         )
+        // 合并包 batchBase 只由 bases 派生，自定义名
+        // 同名改内容时 UUID 带内容哈希后缀逃旧包缓存；
+        // 单包种子形态不变。
+        val seedSuffix = if (seedWithContentHash) {
+            ":$contentHash"
+        } else {
+            ""
+        }
         return Triple(
             contentHash,
-            stableUUID("header:v2:$base") to
-                stableUUID("module:v2:$base"),
+            stableUUID("header:v2:$base$seedSuffix") to
+                stableUUID("module:v2:$base$seedSuffix"),
             version,
         )
     }
+
+    internal fun syntaxLabel(syntax: CommandSyntax): String =
+        if (syntax == CommandSyntax.INTERNATIONAL) {
+            "国际新语法"
+        } else {
+            "网易旧语法"
+        }
+
+    /** 四个记分板目标初始化行（start/tick/sched 共用）。 */
+    internal fun objectiveLines(
+        clock: String, playing: String, seen: String,
+    ): List<String> = listOf(
+        "scoreboard objectives add $clock dummy",
+        "scoreboard objectives add $playing dummy",
+        "scoreboard objectives add $seen dummy",
+        "scoreboard objectives add $OWNER_OBJECTIVE dummy",
+    )
+
+    internal fun commentSafe(text: String): String =
+        text.replace("\n", " ").replace("\r", " ")
+
+    /**
+     * 启动函数行（单首/合并每首同口径）：先关命令
+     * 反馈与设上限、建目标、停其它歌的音，再把
+     * 镜像与全员时钟/开关/seen/owner 对齐本首。
+     */
+    internal fun startLines(
+        base: String, title: String, noteCount: Int,
+        totalTicks: Int, syntax: CommandSyntax,
+        clock: String, playing: String, seen: String,
+        mirror: String, owner: Int,
+    ): List<String> = listOf(
+        "# ${commentSafe(base)} 启动：/function $base" +
+            "（${syntaxLabel(syntax)}）",
+        "# 曲名：${commentSafe(title)} · $noteCount 音 · " +
+            "时长 $totalTicks tick · " +
+            "停止：/function ${base}_stop",
+        "gamerule commandblockoutput false",
+        "gamerule sendcommandfeedback false",
+        "gamerule maxcommandchainlength 1000000",
+        "gamerule functioncommandlimit 1000000",
+    ) + objectiveLines(clock, playing, seen) + listOf(
+        // 清理其它歌：停正在响的音，owner 改写后
+        // 其它歌调度因 owner 不匹配自动停摆。
+        "stopsound @a",
+        "scoreboard players set $mirror $clock -1",
+        "scoreboard players set $mirror $playing 1",
+        "scoreboard players set @a $clock -1",
+        "scoreboard players set @a $playing 1",
+        "scoreboard players set @a $seen 0",
+        "scoreboard players set @a $OWNER_OBJECTIVE $owner",
+        "titleraw @a actionbar {\"rawtext\":[{\"text\":" +
+            jsonString(
+                "♪ $title\n开始播放 · " +
+                    "停止 /function ${base}_stop",
+            ) + "}]}",
+    )
+
+    /**
+     * 停止函数行：只停执行者。单包 seen=1；合并包
+     * seen=ownerId 记住停的是哪首，共享调度靠它
+     * 不把停掉的人拉回本首、又能拉进别的歌。
+     */
+    internal fun stopLines(
+        base: String, title: String, playing: String,
+        seen: String, seenValue: Int,
+    ): List<String> = listOf(
+        "# ${commentSafe(base)} 停止（只停执行者）",
+        "scoreboard players set @s $playing 0",
+        "scoreboard players set @s $seen $seenValue",
+        "scoreboard players set @s $OWNER_OBJECTIVE 0",
+        "stopsound @s",
+        "titleraw @s actionbar {\"rawtext\":[{\"text\":" +
+            jsonString("♪ $title\n已停止") + "}]}",
+    )
+
+    /** 调度公共头：目标初始化 + 无分数者初始化。 */
+    internal fun schedHeadLines(
+        clock: String, playing: String, seen: String,
+    ): List<String> = objectiveLines(clock, playing, seen) +
+        listOf(
+            "scoreboard players add @a $playing 0",
+            "scoreboard players add @a $seen 0",
+            "scoreboard players add @a $OWNER_OBJECTIVE 0",
+        )
+
+    /**
+     * 一首歌在调度文件里的段：合并包以标记行开头
+     * 供单首注入时只剪该段。seenReset 为合并包
+     * 专属两行：把停过别的歌的人 seen 清零待拉入，
+     * 停过本首（seen=ownerId）的人保留不拉回；
+     * ownerId=1 时下半区间为空只写一行。
+     */
+    internal fun schedSegmentLines(
+        base: String, syntax: CommandSyntax,
+        clock: String, playing: String, seen: String,
+        mirror: String, owner: Int, totalTicks: Int,
+        bucketRanges: List<Pair<Int, Int>>,
+        seenReset: Boolean,
+    ): List<String> {
+        val gate = "@a[scores={$playing=1," +
+            "$OWNER_OBJECTIVE=$owner},c=1]"
+        val joiners = "@a[scores={$playing=0,$seen=0}]"
+        val lines = mutableListOf<String>()
+        if (seenReset) {
+            lines += "# mcw-song:$base"
+            if (owner > 1) {
+                lines += executeWrap(
+                    syntax, gate, atEyeHeight = false,
+                    command = "scoreboard players set " +
+                        "@a[scores={$playing=0," +
+                        "$seen=1..${owner - 1}}] $seen 0",
+                )
+            }
+            lines += executeWrap(
+                syntax, gate, atEyeHeight = false,
+                command = "scoreboard players set " +
+                    "@a[scores={$playing=0," +
+                    "$seen=${owner + 1}..}] $seen 0",
+            )
+        }
+        // 中途加入同步：有人在播本曲时，新人
+        // （playing=0 且未手动停过本首）对齐镜像。
+        lines += executeWrap(
+            syntax, gate, atEyeHeight = false,
+            command = "scoreboard players operation " +
+                "$joiners $clock = $mirror $clock",
+        )
+        lines += executeWrap(
+            syntax, gate, atEyeHeight = false,
+            command = "scoreboard players set " +
+                "$joiners $OWNER_OBJECTIVE $owner",
+        )
+        lines += executeWrap(
+            syntax, gate, atEyeHeight = false,
+            command = "scoreboard players set " +
+                "$joiners $playing 1",
+        )
+        // 镜像/持有者 +1（有人在播本曲才走，只触发一次）。
+        lines += executeWrap(
+            syntax, gate, atEyeHeight = false,
+            command = "scoreboard players add " +
+                "$mirror $clock 1",
+        )
+        // 重进差值同步：全员时钟每 tick 对齐镜像，
+        // 断线落后的差值一次补齐。
+        lines += "scoreboard players operation " +
+            "@a[scores={$playing=1," +
+            "$OWNER_OBJECTIVE=$owner}] $clock " +
+            "= $mirror $clock"
+        for ((b, range) in bucketRanges.withIndex()) {
+            val selector = if (
+                syntax == CommandSyntax.INTERNATIONAL
+            ) {
+                "@a[scores={$playing=1," +
+                    "$OWNER_OBJECTIVE=$owner," +
+                    "$clock=${range.first}..${range.second}},c=1]"
+            } else {
+                "@a[scores={$playing=1," +
+                    "$OWNER_OBJECTIVE=$owner," +
+                    "$clock=${range.first}..${range.second}}]"
+            }
+            lines += executeWrap(
+                syntax, selector, atEyeHeight = false,
+                command = "function ${base}_b$b",
+            )
+        }
+        lines += "scoreboard players set " +
+            "@a[scores={$OWNER_OBJECTIVE=$owner," +
+            "$clock=${totalTicks + 2}..}] $playing 0"
+        return lines
+    }
+
+    /** manifest 文本（单包/合并包共用，min_engine 固定）。 */
+    internal fun manifestText(
+        name: String, description: String,
+        uuids: Pair<String, String>, version: List<Int>,
+    ): String {
+        val versionText = version.joinToString(", ")
+        return "{\n" +
+            "  \"format_version\": 2,\n" +
+            "  \"header\": {\n" +
+            "    \"name\": " + jsonString(name) + ",\n" +
+            "    \"description\": " +
+                jsonString(description) + ",\n" +
+            "    \"uuid\": \"${uuids.first}\",\n" +
+            "    \"version\": [$versionText],\n" +
+            "    \"min_engine_version\": [1, 16, 0]\n" +
+            "  },\n" +
+            "  \"modules\": [{\n" +
+            "    \"type\": \"data\",\n" +
+            "    \"uuid\": \"${uuids.second}\",\n" +
+            "    \"version\": [$versionText]\n" +
+            "  }]\n" +
+            "}\n"
+    }
+
+    /** 函数条目打包成 .mcpack 字节（manifest 在首）。 */
+    internal fun packZipBytes(
+        manifest: String,
+        entries: List<Pair<String, ByteArray>>,
+    ): ByteArray = ByteArrayOutputStream().use { baos ->
+        ZipOutputStream(baos).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(manifest.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            for ((name, bytes) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        baos.toByteArray()
+    }
+
+    /** 批量合并包基名：选曲顺序 bases+语法+每桶上限派生。 */
+    fun batchBaseFor(
+        bases: List<String>, syntax: CommandSyntax,
+        bucketLineCap: Int,
+    ): String = "batch_" + shortHash(
+        bases.joinToString("|") + "|" + syntax.name +
+            "|" + bucketLineCap.coerceIn(10, 9000),
+    )
+
+    /**
+     * 批量 base/owner 校验（注入前）：base 两两不同、
+     * ownerId 两两不同且非零、保留名拦截，撞了
+     * 点名哪两首让改名。
+     */
+    fun batchBaseError(
+        bases: List<String>, titles: List<String>,
+    ): String? {
+        fun label(index: Int): String =
+            "《${titles.getOrNull(index) ?: bases[index]}》" +
+                "/function ${bases[index]}"
+        for ((index, base) in bases.withIndex()) {
+            if (base == "batch" || BATCH_BASE_RE.matches(base)) {
+                return "${label(index)} 是批量合并保留名，" +
+                    "改曲名或自定义指令名再注入。"
+            }
+        }
+        val seenBase = HashMap<String, Int>()
+        for ((index, base) in bases.withIndex()) {
+            val prev = seenBase.put(base, index)
+            if (prev != null) {
+                return "批量函数名重复：${label(prev)} 与 " +
+                    "${label(index)} 同名，改曲名或" +
+                    "自定义指令名再注入。"
+            }
+        }
+        val seenOwner = HashMap<Int, Int>()
+        for ((index, base) in bases.withIndex()) {
+            val owner = ownerId(base)
+            if (owner == 0) {
+                return "${label(index)} 的播放编号为 0，" +
+                    "改指令名再注入。"
+            }
+            val prev = seenOwner.put(owner, index)
+            if (prev != null) {
+                return "批量播放编号撞号：${label(prev)} 与 " +
+                    "${label(index)} 编号相同，改其中一首" +
+                    "的指令名再注入。"
+            }
+        }
+        return null
+    }
+
+    /**
+     * 从合并包共享 sched 里剪掉指定歌曲段（标记行
+     * 到下一标记行前）；任一标记缺失返回 null，
+     * 调用方整包移除不留半截调度。
+     */
+    fun prunedMergedSched(
+        text: String, bases: Set<String>,
+    ): String? {
+        val found = mutableSetOf<String>()
+        val kept = mutableListOf<String>()
+        var skipping = false
+        for (line in text.lines()) {
+            if (line.startsWith("# mcw-song:")) {
+                val base = line.removePrefix("# mcw-song:")
+                    .trim()
+                skipping = base in bases
+                if (skipping) found += base
+            }
+            if (!skipping) kept += line
+        }
+        if (found != bases) return null
+        return kept.joinToString("\n").trimEnd('\n') + "\n"
+    }
+
+    /** 合并包共享 sched 里的歌曲段标记顺序。 */
+    fun mergedSchedSongBases(text: String): List<String> =
+        text.lines().filter {
+            it.startsWith("# mcw-song:")
+        }.map { it.removePrefix("# mcw-song:").trim() }
 
     private fun bucketSelector(
         syntax: CommandSyntax,
@@ -2843,6 +3208,35 @@ object McPlaysoundScan {
         customCommandName, bucketLineCap,
     ).first
 
+    /** 内容签名：语法+时长+逐音，函数名哈希同源。 */
+    private fun songSignature(
+        syntax: CommandSyntax, totalTicks: Int,
+        notes: List<ScheduledNote>,
+    ): String = buildString {
+        append(syntaxLabel(syntax))
+        append("|").append(totalTicks).append("|")
+        for (note in notes) {
+            append(note.tick).append("|")
+                .append(note.sound).append("|")
+                .append(fmtNum(note.volume)).append("|")
+                .append(
+                    fmtPitchNum(sanitizedPitch(note.pitch)),
+                ).append(";")
+        }
+    }
+
+    private fun requireNotReservedName(
+        sanitized: String, title: String,
+    ) {
+        require(
+            sanitized != "batch" &&
+                !BATCH_BASE_RE.matches(sanitized),
+        ) {
+            "《$title》指令名 $sanitized 是批量合并" +
+                "保留名，改曲名或自定义指令名再生成。"
+        }
+    }
+
     /**
      * 预览实际函数名（净化名+内容哈希，与
      * makeExportFilesWithReceipt 同口径，只跑
@@ -2864,53 +3258,38 @@ object McPlaysoundScan {
         val sanitized = sanitizeOutputName(
             outputName, "playsound",
         )
+        requireNotReservedName(sanitized, outputName)
         val notes = scheduleNotes(result).notes
         if (notes.isEmpty()) return sanitized
         val totalTicks = maxOf(
             1, notes.maxOf { it.tick }, result.durationTicks,
         )
-        val signature = buildString {
-            append(
-                if (syntax == CommandSyntax.INTERNATIONAL) {
-                    "国际新语法"
-                } else {
-                    "网易旧语法"
-                },
-            )
-            append("|").append(totalTicks).append("|")
-            for (note in notes) {
-                append(note.tick).append("|")
-                    .append(note.sound).append("|")
-                    .append(fmtNum(note.volume)).append("|")
-                    .append(fmtPitchNum(sanitizedPitch(note.pitch))).append(";")
-            }
-        }
-        return contentBase(sanitized, signature)
+        return contentBase(
+            sanitized,
+            songSignature(syntax, totalTicks, notes),
+        )
     }
 
-    /**
-     * 生成行为包 .mcpack + 节拍表 + 启动函数副本。
-     * 语法按所选贯通全部 execute 行：网易旧语法
-     * execute @s[scores={…}] ~ ~1.62 ~ …，国际版
-     * execute as @a[scores={…}] at @s positioned
-     * ~ ~1.62 ~ run …。start 先清理其它歌（stopsound
-     * @a + 共享 owner 改写），stop 只停执行者并记
-     * seen 防 tick 拉回；tick 中途加入同步（seen=1
-     * 不拉回）、镜像推进、全员时钟差值同步到镜像
-     * （重进补齐落后差值）、分桶 dispatch。活动栏
-     * 曲名优先级：存档识别名 > 工坊名（displayName/
-     * result.title）> 函数名。UUID/版本随内容哈希，
-     * manifest 与双注册三处同值（注册在注入处写）。
-     */
-    fun makeExportFilesWithReceipt(
+    /** 一首歌生成核心：调度+命名+警告，单包/合并共用。 */
+    private data class PreparedSongCore(
+        val base: String,
+        val sanitized: String,
+        val title: String,
+        val notes: List<ScheduledNote>,
+        val totalTicks: Int,
+        val warnings: List<String>,
+        val droppedZeroVolume: Int,
+        val pitchFolded: Int,
+        val result: ScanResult,
+    )
+
+    private fun prepareSongCore(
         result: ScanResult,
         outputName: String,
-        syntax: CommandSyntax = CommandSyntax.NETEASE,
-        displayName: String? = null,
-        customCommandName: String? = null,
-        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
-    ): Pair<List<ExportFile>, GenerationReceipt> {
-        val bucketCap = bucketLineCap.coerceIn(10, 9000)
+        syntax: CommandSyntax,
+        displayName: String?,
+        customCommandName: String?,
+    ): PreparedSongCore {
         customCommandName?.let {
             require(customCommandNameError(it) == null) {
                 customCommandNameError(it)!!
@@ -2918,6 +3297,9 @@ object McPlaysoundScan {
         }
         val sanitized = customCommandName
             ?: sanitizeOutputName(outputName, "playsound")
+        requireNotReservedName(
+            sanitized, displayName ?: outputName,
+        )
         // 压扁拦截（同 iOS）：无时钟节拍生成只会
         // 把整曲压成几秒齐响，拒绝并指明正路。
         require(result.flattenedIncludedCount == 0) {
@@ -2931,54 +3313,28 @@ object McPlaysoundScan {
         }
         val schedule = scheduleNotes(result)
         val notes = schedule.notes
-        require(notes.isNotEmpty()) { "没有可生成的 playsound 音符" }
+        require(notes.isNotEmpty()) {
+            "没有可生成的 playsound 音符"
+        }
         // 时长取 max(摊开后最后音, 原曲时长) 不截尾
         val spreadEnd = notes.maxOf { it.tick }
         require(result.durationTicks <= 1_000_000) {
             "原曲时长 ${result.durationTicks} tick 超过" +
-                "函数包上限 1000000 tick，已拒绝生成。"
+                "函数行为包上限 1000000 tick，已拒绝生成。"
         }
         val totalTicks = maxOf(
             1, spreadEnd, result.durationTicks,
         )
         // 实际函数名带内容短哈希（同名跨包不并存）
-        val signature = buildString {
-            append(
-                if (syntax == CommandSyntax.INTERNATIONAL) {
-                    "国际新语法"
-                } else {
-                    "网易旧语法"
-                },
-            )
-            append("|").append(totalTicks).append("|")
-            for (note in notes) {
-                append(note.tick).append("|")
-                    .append(note.sound).append("|")
-                    .append(fmtNum(note.volume)).append("|")
-                    .append(fmtPitchNum(sanitizedPitch(note.pitch))).append(";")
-            }
-        }
-        val base = customCommandName
-            ?: contentBase(sanitized, signature)
+        val base = customCommandName ?: contentBase(
+            sanitized,
+            songSignature(syntax, totalTicks, notes),
+        )
         val title = listOfNotNull(
             result.detectedTitle, displayName, result.title,
         ).firstOrNull { it.isNotBlank() }
             ?.let { displayTitle(it) }
             ?.ifBlank { null } ?: base
-        val endTick = totalTicks + 1
-        val hash = shortHash(base)
-        val clock = "mcw_$hash"
-        val playing = "${clock}p"
-        val seen = "${clock}s"
-        val mirror = "#mcw$hash"
-        val owner = ownerId(base)
-        val syntaxLabel = if (
-            syntax == CommandSyntax.INTERNATIONAL
-        ) {
-            "国际新语法"
-        } else {
-            "网易旧语法"
-        }
         val generationWarnings = mutableListOf<String>()
         if (schedule.mergedNotes > 0) {
             generationWarnings.add(
@@ -3012,101 +3368,61 @@ object McPlaysoundScan {
                     "256，已钳到 256。",
             )
         }
-        val receiptWarnings =
-            result.warnings + generationWarnings
-        fun commentSafe(text: String) =
-            text.replace("\n", " ").replace("\r", " ")
-        val startText = listOf(
-            "# ${commentSafe(base)} 启动：/function $base" +
-                "（$syntaxLabel）",
-            "# 曲名：${commentSafe(title)} · ${notes.size} 音 · " +
-                "时长 $totalTicks tick · " +
-                "停止：/function ${base}_stop",
-            "gamerule commandblockoutput false",
-            "gamerule sendcommandfeedback false",
-            "gamerule maxcommandchainlength 1000000",
-            "gamerule functioncommandlimit 1000000",
-            "scoreboard objectives add $clock dummy",
-            "scoreboard objectives add $playing dummy",
-            "scoreboard objectives add $seen dummy",
-            "scoreboard objectives add $OWNER_OBJECTIVE dummy",
-            // 清理其它歌：停正在响的音，owner 改写后
-            // 其它歌 tick 因 owner 不匹配自动停摆。
-            "stopsound @a",
-            "scoreboard players set $mirror $clock -1",
-            "scoreboard players set $mirror $playing 1",
-            "scoreboard players set @a $clock -1",
-            "scoreboard players set @a $playing 1",
-            "scoreboard players set @a $seen 0",
-            "scoreboard players set @a $OWNER_OBJECTIVE $owner",
-            "titleraw @a actionbar {\"rawtext\":[{\"text\":" +
-                jsonString(
-                    "♪ $title\n开始播放 · " +
-                        "停止 /function ${base}_stop",
-                ) + "}]}",
-        ).joinToString("\n") + "\n"
-        // stop 只停执行者：关自己开关、记 seen 防 tick
-        // 拉回、清自己 owner、停自己的音；他人继续。
-        val stopText = listOf(
-            "# ${commentSafe(base)} 停止（只停执行者）",
-            "scoreboard players set @s $playing 0",
-            "scoreboard players set @s $seen 1",
-            "scoreboard players set @s $OWNER_OBJECTIVE 0",
-            "stopsound @s",
-            "titleraw @s actionbar {\"rawtext\":[{\"text\":" +
-                jsonString("♪ $title\n已停止") + "}]}",
-        ).joinToString("\n") + "\n"
-        val gate = "@a[scores={$playing=1," +
-            "$OWNER_OBJECTIVE=$owner},c=1]"
-        val joiners = "@a[scores={$playing=0,$seen=0}]"
-        val schedLines = mutableListOf(
-            "# ${commentSafe(base)} 每 tick 调度" +
-                "（$syntaxLabel，tick.json 注册，勿手动运行）",
-            "scoreboard objectives add $clock dummy",
-            "scoreboard objectives add $playing dummy",
-            "scoreboard objectives add $seen dummy",
-            "scoreboard objectives add $OWNER_OBJECTIVE dummy",
-            // 初始化无分数者（中途加入者识别）。
-            "scoreboard players add @a $playing 0",
-            "scoreboard players add @a $seen 0",
-            "scoreboard players add @a $OWNER_OBJECTIVE 0",
-            // 中途加入同步：有人在播本曲时，新人
-            // （playing=0 且未手动停过）对齐镜像。
-            executeWrap(
-                syntax, gate, atEyeHeight = false,
-                command = "scoreboard players operation " +
-                    "$joiners $clock = $mirror $clock",
-            ),
-            executeWrap(
-                syntax, gate, atEyeHeight = false,
-                command = "scoreboard players set " +
-                    "$joiners $OWNER_OBJECTIVE $owner",
-            ),
-            executeWrap(
-                syntax, gate, atEyeHeight = false,
-                command = "scoreboard players set " +
-                    "$joiners $playing 1",
-            ),
-            // 镜像 +1（有人在播本曲才走，只触发一次）。
-            executeWrap(
-                syntax, gate, atEyeHeight = false,
-                command = "scoreboard players add " +
-                    "$mirror $clock 1",
-            ),
-            // 重进差值同步：全员时钟每 tick 对齐镜像，
-            // 断线落后的差值一次补齐。
-            "scoreboard players operation " +
-                "@a[scores={$playing=1," +
-                "$OWNER_OBJECTIVE=$owner}] $clock " +
-                "= $mirror $clock",
+        return PreparedSongCore(
+            base = base,
+            sanitized = sanitized,
+            title = title,
+            notes = notes,
+            totalTicks = totalTicks,
+            warnings = result.warnings + generationWarnings,
+            droppedZeroVolume = droppedZeroVolume,
+            pitchFolded = schedule.pitchFolded,
+            result = result,
         )
-        // 动态分桶（27.8.23 合并）：每桶最多 2000 行
-        // （音符+活动栏），同 tick 不切。基岩/网易
+    }
+
+    private data class BuiltSongFiles(
+        val startText: String,
+        val stopText: String,
+        val bucketTexts: List<String>,
+        val bucketRanges: List<Pair<Int, Int>>,
+        val segmentLines: List<String>,
+    )
+
+    /**
+     * 一首歌的 start/stop/桶/调度段。目标名由调用方
+     * 给：单包按本首 base 派生，合并包全批共享
+     * 一套 clock/playing/seen/mirror，靠 owner 区分。
+     */
+    private fun buildSongFiles(
+        core: PreparedSongCore,
+        syntax: CommandSyntax,
+        clock: String, playing: String, seen: String,
+        mirror: String, bucketCap: Int,
+        seenReset: Boolean, stopSeenValue: Int,
+    ): BuiltSongFiles {
+        val base = core.base
+        val title = core.title
+        val notes = core.notes
+        val totalTicks = core.totalTicks
+        val endTick = totalTicks + 1
+        val owner = ownerId(base)
+        val startText = startLines(
+            base, title, notes.size, totalTicks, syntax,
+            clock, playing, seen, mirror, owner,
+        ).joinToString("\n") + "\n"
+        val stopText = stopLines(
+            base, title, playing, seen, stopSeenValue,
+        ).joinToString("\n") + "\n"
+        // 动态分桶：每桶最多 bucketCap 行（音符+
+        // 活动栏），同 tick 不切。基岩/网易
         // functionCommandLimit 上限 10000 含子函数，
         // 整曲单文件 >10000 音截断丢音且每 tick
-        // 全量求值必卡；2000/桶远低于上限。
-        data class Bucket(val lo: Int, val hi: Int,
-                          val lines: List<String>)
+        // 全量求值必卡；分桶远低于上限。
+        data class Bucket(
+            val lo: Int, val hi: Int,
+            val lines: List<String>,
+        )
         val timeline = mutableListOf<Triple<Int, Int, String>>()
         var barTick = 0
         while (barTick <= totalTicks) {
@@ -3171,63 +3487,116 @@ object McPlaysoundScan {
         if (buckets.isEmpty()) {
             buckets += Bucket(0, endTick, emptyList())
         }
-        val bucketCount = buckets.size
-        for ((b, bucket) in buckets.withIndex()) {
-            val selector = if (
-                syntax == CommandSyntax.INTERNATIONAL
-            ) {
-                "@a[scores={$playing=1," +
-                    "$OWNER_OBJECTIVE=$owner," +
-                    "$clock=${bucket.lo}..${bucket.hi}},c=1]"
-            } else {
-                "@a[scores={$playing=1," +
-                    "$OWNER_OBJECTIVE=$owner," +
-                    "$clock=${bucket.lo}..${bucket.hi}}]"
-            }
-            schedLines.add(
-                executeWrap(
-                    syntax, selector, atEyeHeight = false,
-                    command = "function ${base}_b$b",
-                ),
-            )
-        }
-        schedLines.add(
-            "scoreboard players set " +
-                "@a[scores={$OWNER_OBJECTIVE=$owner," +
-                "$clock=${endTick + 1}..}] $playing 0",
-        )
-        val schedText = schedLines.joinToString("\n") + "\n"
-        // 常驻 tick：四行目标初始化 + 单行门控
-        // dispatch，没播时不全量求值上百行调度。
-        val tickText = listOf(
-            "# ${commentSafe(base)} 每 tick 门控" +
-                "（$syntaxLabel，tick.json 注册，勿手动运行）",
-            "scoreboard objectives add $clock dummy",
-            "scoreboard objectives add $playing dummy",
-            "scoreboard objectives add $seen dummy",
-            "scoreboard objectives add $OWNER_OBJECTIVE dummy",
-            executeWrap(
-                syntax, gate, atEyeHeight = false,
-                command = "function ${base}_sched",
-            ),
-        ).joinToString("\n") + "\n"
         val bucketTexts = buckets.mapIndexed { b, bucket ->
             (listOf(
                 "# ${commentSafe(base)} 桶 $b" +
                     "（tick ${bucket.lo}..${bucket.hi}）",
             ) + bucket.lines).joinToString("\n") + "\n"
         }
+        val ranges = buckets.map { it.lo to it.hi }
+        return BuiltSongFiles(
+            startText = startText,
+            stopText = stopText,
+            bucketTexts = bucketTexts,
+            bucketRanges = ranges,
+            segmentLines = schedSegmentLines(
+                base, syntax, clock, playing, seen, mirror,
+                owner, totalTicks, ranges, seenReset,
+            ),
+        )
+    }
+
+    private fun generationReceipt(
+        core: PreparedSongCore,
+        bucketCount: Int,
+        syntax: CommandSyntax,
+        packUuid: String,
+        packVersion: List<Int>,
+        contentHash: String,
+    ): GenerationReceipt = GenerationReceipt(
+        base = core.base,
+        title = core.title,
+        noteCount = core.notes.size,
+        bucketCount = bucketCount,
+        totalTicks = core.totalTicks,
+        syntax = syntax,
+        warnings = core.warnings,
+        droppedZeroVolume = core.droppedZeroVolume,
+        pitchFolded = core.pitchFolded,
+        discardedSequences = core.result.discardedSequences,
+        discardedNotes = core.result.discardedNotes,
+        nearDuplicateSequences =
+            core.result.nearDuplicateSequences,
+        packUuid = packUuid,
+        packVersion = packVersion,
+        contentHash = contentHash,
+    )
+
+    /**
+     * 生成行为包 .mcpack + 节拍表 + 启动函数副本。
+     * 语法按所选贯通全部 execute 行：网易旧语法
+     * execute @s[scores={…}] ~ ~1.62 ~ …，国际版
+     * execute as @a[scores={…}] at @s positioned
+     * ~ ~1.62 ~ run …。start 先清理其它歌（stopsound
+     * @a + 共享 owner 改写），stop 只停执行者并记
+     * seen 防 tick 拉回；tick 中途加入同步、镜像
+     * 推进、全员时钟差值同步到镜像、分桶 dispatch。
+     * 活动栏曲名优先级：存档识别名 > 工坊名
+     * （displayName/result.title）> 函数名。
+     */
+    fun makeExportFilesWithReceipt(
+        result: ScanResult,
+        outputName: String,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+        displayName: String? = null,
+        customCommandName: String? = null,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
+    ): Pair<List<ExportFile>, GenerationReceipt> {
+        val bucketCap = bucketLineCap.coerceIn(10, 9000)
+        val core = prepareSongCore(
+            result, outputName, syntax, displayName,
+            customCommandName,
+        )
+        val base = core.base
+        val hash = shortHash(base)
+        val clock = "mcw_$hash"
+        val playing = "${clock}p"
+        val seen = "${clock}s"
+        val mirror = "#mcw$hash"
+        val built = buildSongFiles(
+            core, syntax, clock, playing, seen, mirror,
+            bucketCap, seenReset = false, stopSeenValue = 1,
+        )
+        val bucketCount = built.bucketTexts.size
+        val schedText = (listOf(
+            "# ${commentSafe(base)} 每 tick 调度" +
+                "（${syntaxLabel(syntax)}，tick.json 注册，勿手动运行）",
+        ) + schedHeadLines(clock, playing, seen) +
+            built.segmentLines).joinToString("\n") + "\n"
+        // 常驻 tick：四行目标初始化 + 单行门控
+        // dispatch，没播时不全量求值上百行调度。
+        val gate = "@a[scores={$playing=1," +
+            "$OWNER_OBJECTIVE=${ownerId(base)}},c=1]"
+        val tickText = (listOf(
+            "# ${commentSafe(base)} 每 tick 门控" +
+                "（${syntaxLabel(syntax)}，tick.json 注册，勿手动运行）",
+        ) + objectiveLines(clock, playing, seen) + listOf(
+            executeWrap(
+                syntax, gate, atEyeHeight = false,
+                command = "function ${base}_sched",
+            ),
+        )).joinToString("\n") + "\n"
         val functionEntries = mutableListOf(
             "functions/$base.mcfunction" to
-                startText.toByteArray(Charsets.UTF_8),
+                built.startText.toByteArray(Charsets.UTF_8),
             "functions/${base}_tick.mcfunction" to
                 tickText.toByteArray(Charsets.UTF_8),
             "functions/${base}_sched.mcfunction" to
                 schedText.toByteArray(Charsets.UTF_8),
             "functions/${base}_stop.mcfunction" to
-                stopText.toByteArray(Charsets.UTF_8),
+                built.stopText.toByteArray(Charsets.UTF_8),
         )
-        for ((b, text) in bucketTexts.withIndex()) {
+        for ((b, text) in built.bucketTexts.withIndex()) {
             functionEntries.add(
                 "functions/${base}_b$b.mcfunction" to
                     text.toByteArray(Charsets.UTF_8),
@@ -3240,53 +3609,23 @@ object McPlaysoundScan {
         )
         val (contentHash, uuids, packVersion) =
             packIdentity(base, functionEntries)
-        val versionText = packVersion.joinToString(", ")
-        val manifest = "{\n" +
-            "  \"format_version\": 2,\n" +
-            "  \"header\": {\n" +
-            "    \"name\": " +
-                jsonString("MC音乐工坊 · $title") + ",\n" +
-            "    \"description\": " +
-                jsonString(
-                    "函数播放：/function $base" +
-                        "（$syntaxLabel，${notes.size} 音，" +
-                        "去重 ${result.discardedSequences} " +
-                        "序列，音量归零丢弃 " +
-                        "$droppedZeroVolume）",
-                ) + ",\n" +
-            "    \"uuid\": \"${uuids.first}\",\n" +
-            "    \"version\": [$versionText],\n" +
-            "    \"min_engine_version\": [1, 16, 0]\n" +
-            "  },\n" +
-            "  \"modules\": [{\n" +
-            "    \"type\": \"data\",\n" +
-            "    \"uuid\": \"${uuids.second}\",\n" +
-            "    \"version\": [$versionText]\n" +
-            "  }]\n" +
-            "}\n"
-        val packBytes = ByteArrayOutputStream().use { baos ->
-            ZipOutputStream(baos).use { zip ->
-                fun entry(name: String, bytes: ByteArray) {
-                    zip.putNextEntry(ZipEntry(name))
-                    zip.write(bytes)
-                    zip.closeEntry()
-                }
-                entry(
-                    "manifest.json",
-                    manifest.toByteArray(Charsets.UTF_8),
-                )
-                for ((name, bytes) in functionEntries) {
-                    entry(name, bytes)
-                }
-            }
-            baos.toByteArray()
-        }
+        val manifest = manifestText(
+            name = "MC音乐工坊 · ${core.title}",
+            description = "函数播放：/function $base" +
+                "（${syntaxLabel(syntax)}，${core.notes.size} 音，" +
+                "去重 ${result.discardedSequences} " +
+                "序列，音量归零丢弃 " +
+                "${core.droppedZeroVolume}）",
+            uuids = uuids,
+            version = packVersion,
+        )
+        val packBytes = packZipBytes(manifest, functionEntries)
         verifyFunctionPack(
-            packBytes, base, notes.size, bucketCount,
+            packBytes, base, core.notes.size, bucketCount,
             syntax, uuids.first, packVersion,
         )
         val scheduledResult = result.copy(
-            events = notes.mapIndexed { i, note ->
+            events = core.notes.mapIndexed { i, note ->
                 Event(
                     sequence = i + 1, tick = note.tick,
                     command = canonicalPlaysound(
@@ -3298,33 +3637,19 @@ object McPlaysoundScan {
                     tickDelay = 0,
                 )
             },
-            playsoundCount = notes.size,
-            durationTicks = totalTicks,
-            title = title,
-            warnings = receiptWarnings,
-            droppedZeroVolume = droppedZeroVolume,
+            playsoundCount = core.notes.size,
+            durationTicks = core.totalTicks,
+            title = core.title,
+            warnings = core.warnings,
+            droppedZeroVolume = core.droppedZeroVolume,
         )
         val json = beatTableJson(
             scheduledResult, base, syntax, uuids.first,
             packVersion, contentHash,
         )
-        val receipt = GenerationReceipt(
-            base = base,
-            title = title,
-            noteCount = notes.size,
-            bucketCount = bucketCount,
-            totalTicks = totalTicks,
-            syntax = syntax,
-            warnings = receiptWarnings,
-            droppedZeroVolume = droppedZeroVolume,
-            pitchFolded = schedule.pitchFolded,
-            discardedSequences = result.discardedSequences,
-            discardedNotes = result.discardedNotes,
-            nearDuplicateSequences =
-                result.nearDuplicateSequences,
-            packUuid = uuids.first,
-            packVersion = packVersion,
-            contentHash = contentHash,
+        val receipt = generationReceipt(
+            core, bucketCount, syntax, uuids.first,
+            packVersion, contentHash,
         )
         return listOf(
             ExportFile("$base.mcpack", packBytes),
@@ -3334,15 +3659,434 @@ object McPlaysoundScan {
             ),
             ExportFile(
                 "$base.mcfunction",
-                startText.toByteArray(Charsets.UTF_8),
+                built.startText.toByteArray(Charsets.UTF_8),
             ),
         ) to receipt
     }
 
     /**
-     * 行为包回读自检：函数名合法、manifest/tick.json/
-     * 启动/停止/每桶齐全、桶内音数与调度一致、
-     * 无 playsound @a 嵌套、tick dispatch 桶数一致。
+     * 批量合并单包：一份 manifest、一份 tick.json、
+     * 共享 tick/sched 与一套记分板目标，每首只留
+     * start/stop/桶，靠 mcw_owner 区分当前歌曲。
+     * 选曲顺序即包内段顺序，batchBase 由顺序
+     * bases+语法+每桶上限派生。
+     */
+    fun makeMergedExportFilesWithReceipt(
+        inputs: List<BatchSongInput>,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
+    ): Pair<List<ExportFile>, MergedGenerationReceipt> {
+        require(inputs.size >= 2) {
+            "批量合并至少需要 2 首歌"
+        }
+        val bucketCap = bucketLineCap.coerceIn(10, 9000)
+        val cores = inputs.map { input ->
+            prepareSongCore(
+                input.result, input.outputName, syntax,
+                input.displayName, input.customCommandName,
+            )
+        }
+        batchBaseError(
+            cores.map { it.base }, cores.map { it.title },
+        )?.let { throw IllegalArgumentException(it) }
+        val batchBase = batchBaseFor(
+            cores.map { it.base }, syntax, bucketCap,
+        )
+        val hash = shortHash(batchBase)
+        val clock = "mcw_$hash"
+        val playing = "${clock}p"
+        val seen = "${clock}s"
+        val mirror = "#mcw$hash"
+        val builtSongs = cores.map { core ->
+            buildSongFiles(
+                core, syntax, clock, playing, seen, mirror,
+                bucketCap, seenReset = true,
+                stopSeenValue = ownerId(core.base),
+            )
+        }
+        val totalNotes = cores.sumOf { it.notes.size }
+        val totalBuckets = builtSongs.sumOf {
+            it.bucketTexts.size
+        }
+        // 共享 tick：单门 playing=1 进共享 sched，
+        // 没播时不扫全批段。
+        val tickText = (listOf(
+            "# ${commentSafe(batchBase)} 共享每 tick 门控" +
+                "（${syntaxLabel(syntax)}，tick.json 注册，勿手动运行）",
+        ) + objectiveLines(clock, playing, seen) + listOf(
+            executeWrap(
+                syntax, "@a[scores={$playing=1},c=1]",
+                atEyeHeight = false,
+                command = "function ${batchBase}_sched",
+            ),
+        )).joinToString("\n") + "\n"
+        val schedText = (listOf(
+            "# ${commentSafe(batchBase)} 共享调度" +
+                "（${cores.size} 首，${syntaxLabel(syntax)}，" +
+                "tick.json 注册，勿手动运行）",
+        ) + schedHeadLines(clock, playing, seen) +
+            builtSongs.flatMap { it.segmentLines })
+            .joinToString("\n") + "\n"
+        val functionEntries = mutableListOf(
+            "functions/${batchBase}_tick.mcfunction" to
+                tickText.toByteArray(Charsets.UTF_8),
+            "functions/${batchBase}_sched.mcfunction" to
+                schedText.toByteArray(Charsets.UTF_8),
+        )
+        for ((core, built) in cores.zip(builtSongs)) {
+            functionEntries.add(
+                "functions/${core.base}.mcfunction" to
+                    built.startText.toByteArray(Charsets.UTF_8),
+            )
+            functionEntries.add(
+                "functions/${core.base}_stop.mcfunction" to
+                    built.stopText.toByteArray(Charsets.UTF_8),
+            )
+            for ((b, text) in built.bucketTexts.withIndex()) {
+                functionEntries.add(
+                    "functions/${core.base}_b$b.mcfunction" to
+                        text.toByteArray(Charsets.UTF_8),
+                )
+            }
+        }
+        functionEntries.add(
+            "functions/tick.json" to
+                "{\"values\":[\"${batchBase}_tick\"]}\n"
+                    .toByteArray(Charsets.UTF_8),
+        )
+        val (contentHash, uuids, packVersion) = packIdentity(
+            batchBase, functionEntries,
+            seedWithContentHash = true,
+        )
+        val commands = cores.joinToString("、") {
+            "/function ${it.base}"
+        }
+        val manifest = manifestText(
+            name = "MC音乐工坊 · ${cores.size}首批量函数",
+            description = "批量函数播放：$commands" +
+                "（${syntaxLabel(syntax)}，$totalNotes 音，" +
+                "$totalBuckets 桶，共享调度 $batchBase）",
+            uuids = uuids,
+            version = packVersion,
+        )
+        val packBytes = packZipBytes(manifest, functionEntries)
+        val receipts = cores.zip(builtSongs).map {
+                (core, built) ->
+            generationReceipt(
+                core, built.bucketTexts.size, syntax,
+                uuids.first, packVersion, contentHash,
+            )
+        }
+        verifyMergedFunctionPack(
+            packBytes, batchBase, receipts, syntax,
+            uuids.first, packVersion,
+        )
+        return listOf(
+            ExportFile("$batchBase.mcpack", packBytes),
+        ) to MergedGenerationReceipt(
+            batchBase = batchBase,
+            songs = receipts,
+            totalNotes = totalNotes,
+            totalBuckets = totalBuckets,
+            syntax = syntax,
+            packUuid = uuids.first,
+            packVersion = packVersion,
+            contentHash = contentHash,
+        )
+    }
+
+    /** manifest 通用校验：UUID/版本/min_engine。 */
+    private fun verifyManifestCommon(
+        manifest: String,
+        expectedUuid: String?,
+        expectedVersion: List<Int>?,
+    ) {
+        require(manifest.contains("\"format_version\": 2")) {
+            "行为包自检失败：manifest format_version 不是 2"
+        }
+        require(
+            manifest.contains(
+                "\"min_engine_version\": [1, 16, 0]",
+            ),
+        ) {
+            "行为包自检失败：manifest min_engine_version " +
+                "不是 [1,16,0]"
+        }
+        if (expectedUuid != null) {
+            require(manifest.contains(expectedUuid)) {
+                "行为包自检失败：manifest UUID 不一致"
+            }
+        }
+        if (expectedVersion != null) {
+            val versionText =
+                expectedVersion.joinToString(", ")
+            require(
+                manifest.split("\"version\": [$versionText]")
+                    .size - 1 >= 2,
+            ) {
+                "行为包自检失败：manifest header/module " +
+                    "版本不一致"
+            }
+        }
+    }
+
+    /**
+     * 桶内逐行真解析：每音 @s 单份、声源在该玩家
+     * 位置（包装抬头顶上方）、pitch 在 (0,256]
+     * 基岩域、minvol=vol、开关/owner 门控。
+     * 返回音数与每 tick 音数。
+     */
+    private fun verifyBucketText(
+        bucket: String, bucketIndex: Int,
+        clock: String, playing: String, owner: Int,
+        syntax: CommandSyntax,
+    ): Pair<Int, Map<Int, Int>> {
+        require(bucket.lines().count {
+            it.isNotBlank() && !it.startsWith("#")
+        } <= 9000) {
+            "行为包自检失败：桶 $bucketIndex 超过 9000 硬上限"
+        }
+        require(!bucket.contains(",p=1]")) {
+            "行为包自检失败：活动栏目标名写死 p 字面量"
+        }
+        var noteLines = 0
+        val perTick = mutableMapOf<Int, Int>()
+        for (line in bucket.lines()) {
+            if (!line.contains(" playsound ")) continue
+            noteLines++
+            require(
+                !PLAYSOUND_ALL_RE.containsMatchIn(line),
+            ) {
+                "行为包自检失败：桶内 playsound @a 嵌套"
+            }
+            require(
+                line.contains("$playing=1") &&
+                    line.contains("$OWNER_OBJECTIVE=$owner"),
+            ) {
+                "行为包自检失败：桶内音符未按" +
+                    "开关/owner 门控"
+            }
+            val tokens = line.split(" ")
+            val at = tokens.indexOf("playsound")
+            require(at >= 0 && tokens.size - at == 9) {
+                "行为包自检失败：playsound 参数不全"
+            }
+            require(
+                tokens[at + 2] == "@s" &&
+                    tokens.subList(at + 3, at + 6) ==
+                    listOf("~", "~", "~"),
+            ) {
+                "行为包自检失败：playsound 不是" +
+                    "@s 单份玩家位置"
+            }
+            val vol = tokens[at + 6].toDoubleOrNull()
+            val pitch = tokens[at + 7].toDoubleOrNull()
+            val minvol = tokens[at + 8].toDoubleOrNull()
+            require(vol != null && vol > 0.0 && vol <= 1.0) {
+                "行为包自检失败：音量不在 (0,1]"
+            }
+            require(
+                pitch != null && pitch > 0.0 &&
+                    pitch <= 256.0,
+            ) {
+                "行为包自检失败：音高不在 (0,256]"
+            }
+            require(
+                minvol != null &&
+                    abs(vol!! - minvol) < 1e-6,
+            ) { "行为包自检失败：minvol != vol" }
+            val tick = Regex(
+                Regex.escape(clock) + "=(\\d+)",
+            ).find(line)?.groupValues?.get(1)?.toIntOrNull()
+            require(tick != null) {
+                "行为包自检失败：playsound 行缺 tick"
+            }
+            perTick[tick!!] = (perTick[tick] ?: 0) + 1
+            val expectedPrefix = executeWrap(
+                syntax,
+                bucketSelector(
+                    syntax, clock, playing, owner, tick,
+                ),
+                atEyeHeight = true,
+                command = "playsound ",
+                sourceHeight = sourceHeight(vol),
+            )
+            require(line.startsWith(expectedPrefix)) {
+                "行为包自检失败：playsound 包装不是" +
+                    "每玩家位置形态"
+            }
+            if (syntax == CommandSyntax.INTERNATIONAL) {
+                require(
+                    line.startsWith("execute as @a[scores={") &&
+                        line.contains("at @s positioned ~ ~") &&
+                        line.contains(" ~ run playsound"),
+                ) {
+                    "行为包自检失败：国际语法行不对"
+                }
+            } else {
+                require(
+                    line.startsWith("execute @s[scores={"),
+                ) {
+                    "行为包自检失败：网易语法行不对"
+                }
+            }
+        }
+        return noteLines to perTick
+    }
+
+    /** 全包语法扫描：execute 形态、函数引用、目标白名单。 */
+    private fun verifyPackSyntax(
+        inner: Map<String, ByteArray>,
+        syntax: CommandSyntax,
+        allowedStems: Set<String>,
+        allowedObjectives: Set<String>,
+    ) {
+        val functionRe = Regex("(?:^| )function ([a-z0-9_-]+)")
+        val objectiveRe = Regex(
+            "^scoreboard objectives add (\\S+) dummy$",
+        )
+        for ((name, bytes) in inner) {
+            if (!name.endsWith(".mcfunction")) continue
+            for (line in bytes.toString(Charsets.UTF_8)
+                .lines()) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue
+                }
+                require(!line.contains(",p=1]")) {
+                    "行为包自检失败：$name 活动栏目标名" +
+                        "写死 p 字面量"
+                }
+                require(
+                    !PLAYSOUND_ALL_RE.containsMatchIn(line),
+                ) {
+                    "行为包自检失败：$name playsound @a 嵌套"
+                }
+                when (syntax) {
+                    CommandSyntax.NETEASE -> require(
+                        !line.startsWith("execute as ") &&
+                            !line.contains(" run "),
+                    ) {
+                        "行为包自检失败：$name 混入国际语法"
+                    }
+                    CommandSyntax.INTERNATIONAL -> require(
+                        !Regex("^execute @").containsMatchIn(
+                            line,
+                        ),
+                    ) {
+                        "行为包自检失败：$name 混入网易语法"
+                    }
+                }
+                val head = line.substringBefore(' ')
+                require(
+                    head in setOf(
+                        "gamerule", "scoreboard", "stopsound",
+                        "titleraw", "execute",
+                    ),
+                ) {
+                    "行为包自检失败：$name 未知命令 $head"
+                }
+                for (match in functionRe.findAll(line)) {
+                    require(
+                        match.groupValues[1] in allowedStems,
+                    ) {
+                        "行为包自检失败：$name 引用包外函数 " +
+                            match.groupValues[1]
+                    }
+                }
+                objectiveRe.find(line)?.let { match ->
+                    require(
+                        match.groupValues[1] in
+                            allowedObjectives,
+                    ) {
+                        "行为包自检失败：$name 建了白名单外" +
+                            "目标 ${match.groupValues[1]}"
+                    }
+                }
+            }
+        }
+    }
+
+    /** start 关键行按序校验（单包/合并每首同口径）。 */
+    private fun verifyStartText(
+        startText: String, base: String,
+        clock: String, playing: String, seen: String,
+        mirror: String, owner: Int,
+    ) {
+        val body = startText.lines().filter {
+            it.isNotBlank() && !it.startsWith("#")
+        }
+        val expected = listOf(
+            "gamerule commandblockoutput false",
+            "gamerule sendcommandfeedback false",
+            "gamerule maxcommandchainlength 1000000",
+            "gamerule functioncommandlimit 1000000",
+        ) + objectiveLines(clock, playing, seen) + listOf(
+            "stopsound @a",
+            "scoreboard players set $mirror $clock -1",
+            "scoreboard players set $mirror $playing 1",
+            "scoreboard players set @a $clock -1",
+            "scoreboard players set @a $playing 1",
+            "scoreboard players set @a $seen 0",
+            "scoreboard players set @a " +
+                "$OWNER_OBJECTIVE $owner",
+        )
+        require(
+            body.size == expected.size + 1 &&
+                body.dropLast(1) == expected &&
+                body.last().startsWith(
+                    "titleraw @a actionbar ",
+                ) &&
+                body.last().contains(
+                    "/function ${base}_stop",
+                ),
+        ) {
+            "行为包自检失败：start 行序/清理/owner 不对"
+        }
+    }
+
+    /** 从调度段 dispatch 行解析桶范围并验连续覆盖。 */
+    private fun verifyDispatchRanges(
+        segment: List<String>, base: String,
+        clock: String, expectedBuckets: Int,
+        durationTicks: Int,
+    ): List<Pair<Int, Int>> {
+        val rangeRe = Regex(
+            Regex.escape(clock) + "=(\\d+)\\.\\.(\\d+)",
+        )
+        val ranges = mutableListOf<Pair<Int, Int>>()
+        for (line in segment) {
+            if (!line.contains(" function ${base}_b")) {
+                continue
+            }
+            val match = rangeRe.find(line)
+            require(match != null) {
+                "导出自检没过：调度范围读不出来" +
+                    "（内部错误，请重试或换个函数名）"
+            }
+            ranges += match!!.groupValues[1].toInt() to
+                match.groupValues[2].toInt()
+        }
+        require(ranges.size == expectedBuckets) {
+            "导出自检没过：调度桶数不对（内部错误）"
+        }
+        var expectLo = 0
+        for ((lo, hi) in ranges) {
+            require(lo == expectLo && hi >= lo) {
+                "导出自检没过：调度范围不连续（内部错误）"
+            }
+            expectLo = hi + 1
+        }
+        require(expectLo == durationTicks + 2) {
+            "导出自检没过：末桶未盖住结束 tick " +
+                "${durationTicks + 1}（内部错误）"
+        }
+        return ranges
+    }
+
+    /**
+     * 行为包回读自检：函数名合法、文件白名单、
+     * manifest/tick.json 精确、启动/停止/tick/sched
+     * 行序、桶内音数与每 tick 密度、全包语法扫描。
      */
     fun verifyFunctionPack(
         packBytes: ByteArray,
@@ -3362,215 +4106,346 @@ object McPlaysoundScan {
                 ?: throw IllegalStateException(
                     "行为包自检失败：缺 $name",
                 )
-        val manifest = text("manifest.json")
-        if (expectedUuid != null) {
-            require(manifest.contains(expectedUuid)) {
-                "行为包自检失败：manifest UUID 不一致"
-            }
+        val expectedFiles = mutableSetOf(
+            "manifest.json", "functions/tick.json",
+            "functions/$base.mcfunction",
+            "functions/${base}_tick.mcfunction",
+            "functions/${base}_sched.mcfunction",
+            "functions/${base}_stop.mcfunction",
+        )
+        for (b in 0 until expectedBuckets) {
+            expectedFiles += "functions/${base}_b$b.mcfunction"
         }
-        if (expectedVersion != null) {
-            val versionText =
-                expectedVersion.joinToString(", ")
-            require(
-                manifest.split("\"version\": [$versionText]")
-                    .size - 1 >= 2,
-            ) {
-                "行为包自检失败：manifest header/module " +
-                    "版本不一致"
-            }
+        require(inner.keys == expectedFiles) {
+            "行为包自检失败：文件集与白名单不一致 " +
+                "多=${inner.keys - expectedFiles} " +
+                "缺=${expectedFiles - inner.keys}"
         }
+        verifyManifestCommon(
+            text("manifest.json"), expectedUuid,
+            expectedVersion,
+        )
         require(
-            text("functions/tick.json")
-                .contains("\"${base}_tick\""),
-        ) { "行为包自检失败：tick.json 未注册 ${base}_tick" }
-        val startText = text("functions/$base.mcfunction")
-        require(
-            startText.contains(OWNER_OBJECTIVE) &&
-                startText.contains("stopsound @a"),
-        ) { "行为包自检失败：start 未清理其它歌" }
-        require(
-            startText.contains(
-                "gamerule functioncommandlimit 1000000",
-            ),
-        ) { "行为包自检失败：start 缺 functioncommandlimit" }
-        val stopText =
-            text("functions/${base}_stop.mcfunction")
-        require(
-            stopText.contains("set @s") &&
-                !stopText.contains("set @a"),
-        ) { "行为包自检失败：stop 不是只停执行者" }
-        val tickText = text("functions/${base}_tick.mcfunction")
-        val tickBody = tickText.lines().filter {
+            text("functions/tick.json") ==
+                "{\"values\":[\"${base}_tick\"]}\n",
+        ) {
+            "行为包自检失败：tick.json 不是恰注册 ${base}_tick"
+        }
+        val hash = shortHash(base)
+        val clock = "mcw_$hash"
+        val playing = "${clock}p"
+        val seen = "${clock}s"
+        val mirror = "#mcw$hash"
+        val owner = ownerId(base)
+        verifyStartText(
+            text("functions/$base.mcfunction"), base,
+            clock, playing, seen, mirror, owner,
+        )
+        val stopBody = text(
+            "functions/${base}_stop.mcfunction",
+        ).lines().filter {
             it.isNotBlank() && !it.startsWith("#")
         }
-        val clockObj = "mcw_" + shortHash(base)
-        val playingObj = "${clockObj}p"
-        val seenObj = "${clockObj}s"
         require(
-            tickBody.size == 5 &&
-                tickBody.take(4) == listOf(
-                    "scoreboard objectives add " +
-                        "$clockObj dummy",
-                    "scoreboard objectives add " +
-                        "$playingObj dummy",
-                    "scoreboard objectives add " +
-                        "$seenObj dummy",
-                    "scoreboard objectives add " +
-                        "$OWNER_OBJECTIVE dummy",
-                ) &&
-                tickBody.last().contains(
-                    "function ${base}_sched",
+            stopBody.size == 5 &&
+                stopBody[0] ==
+                "scoreboard players set @s $playing 0" &&
+                stopBody[1] ==
+                "scoreboard players set @s $seen 1" &&
+                stopBody[2] ==
+                "scoreboard players set @s " +
+                "$OWNER_OBJECTIVE 0" &&
+                stopBody[3] == "stopsound @s" &&
+                stopBody[4].startsWith(
+                    "titleraw @s actionbar ",
+                ) && stopBody[4].contains("已停止"),
+        ) { "行为包自检失败：stop 不是只停执行者五行" }
+        val tickBody = text(
+            "functions/${base}_tick.mcfunction",
+        ).lines().filter {
+            it.isNotBlank() && !it.startsWith("#")
+        }
+        val gate = "@a[scores={$playing=1," +
+            "$OWNER_OBJECTIVE=$owner},c=1]"
+        require(
+            tickBody == objectiveLines(clock, playing, seen) +
+                listOf(
+                    executeWrap(
+                        syntax, gate, atEyeHeight = false,
+                        command = "function ${base}_sched",
+                    ),
                 ),
         ) {
             "行为包自检失败：tick 不是四目标+单行门控"
         }
-        val schedText = text(
+        val schedBody = text(
             "functions/${base}_sched.mcfunction",
-        )
-        val schedHead = schedText.lines().filter {
+        ).lines().filter {
             it.isNotBlank() && !it.startsWith("#")
-        }.take(4)
-        require(
-            schedHead == listOf(
-                "scoreboard objectives add $clockObj dummy",
-                "scoreboard objectives add $playingObj dummy",
-                "scoreboard objectives add $seenObj dummy",
-                "scoreboard objectives add " +
-                    "$OWNER_OBJECTIVE dummy",
-            ),
-        ) { "行为包自检失败：sched 四目标未建齐" }
-        val dispatch = schedText.lines().count {
-            it.contains("function ${base}_b")
         }
-        require(dispatch == expectedBuckets) {
-            "导出自检没过：调度桶数不对（内部错误）"
+        val head = schedHeadLines(clock, playing, seen)
+        require(schedBody.take(head.size) == head) {
+            "行为包自检失败：sched 公共头不对"
         }
-        // 调度范围真解析（同 iOS，防正则写错恒失败）
-        val rangeRe = Regex(
-            Regex.escape(clockObj) + "=(\\d+)\\.\\.(\\d+)",
+        val segment = schedBody.drop(head.size)
+        // 时长由末桶范围反推，段其余行逐行比对
+        val lastHi = segment.mapNotNull { line ->
+            if (line.contains(" function ${base}_b")) {
+                Regex(
+                    Regex.escape(clock) + "=(\\d+)\\.\\.(\\d+)",
+                ).find(line)?.groupValues?.get(2)?.toInt()
+            } else {
+                null
+            }
+        }.maxOrNull()
+        require(lastHi != null && lastHi >= 1) {
+            "导出自检没过：调度缺 dispatch（内部错误）"
+        }
+        val duration = lastHi!! - 1
+        val ranges = verifyDispatchRanges(
+            segment, base, clock, expectedBuckets, duration,
         )
-        var expectLo = 0
-        for (line in schedText.lines()) {
-            if (!line.contains("function ${base}_b")) continue
-            val m = rangeRe.find(line)
-            require(m != null) {
-                "导出自检没过：调度范围读不出来" +
-                    "（内部错误，请重试或换个函数名）"
-            }
-            val lo = m!!.groupValues[1].toInt()
-            val hi = m.groupValues[2].toInt()
-            require(lo == expectLo && hi >= lo) {
-                "导出自检没过：调度范围不连续（内部错误）"
-            }
-            expectLo = hi + 1
+        require(
+            segment == schedSegmentLines(
+                base, syntax, clock, playing, seen, mirror,
+                owner, duration, ranges, seenReset = false,
+            ),
+        ) {
+            "行为包自检失败：sched 段行序/门控不对"
         }
-        val hash = shortHash(base)
-        val playing = "mcw_${hash}p"
         var noteLines = 0
         for (b in 0 until expectedBuckets) {
-            val bucket = text("functions/${base}_b$b.mcfunction")
-            require(bucket.lines().count {
-                it.isNotBlank() && !it.startsWith("#")
-            } <= 9000) {
-                "行为包自检失败：桶 $b 超过 9000 硬上限"
-            }
-            require(!bucket.contains(",p=1]")) {
-                "行为包自检失败：活动栏目标名写死 p 字面量"
-            }
-            for (line in bucket.lines()) {
-                if (!line.contains(" playsound ")) continue
-                noteLines++
-                require(
-                    !PLAYSOUND_ALL_RE.containsMatchIn(line),
-                ) {
-                    "行为包自检失败：桶内 playsound @a 嵌套"
-                }
-                require(
-                    line.contains("$playing=1") &&
-                        line.contains(
-                            "$OWNER_OBJECTIVE=${ownerId(base)}",
-                        ),
-                ) {
-                    "行为包自检失败：桶内音符未按" +
-                        "开关/owner 门控"
-                }
-                // 逐行真解析（同 iOS）：每音必须 @s
-                // 单份、声源在该玩家位置（包装抬头顶
-                // 上方）、pitch 在 (0,256] 基岩域、
-                // minvol=vol，不只查前缀像不像。
-                val tokens = line.split(" ")
-                val at = tokens.indexOf("playsound")
-                require(at >= 0 && tokens.size - at == 9) {
-                    "行为包自检失败：playsound 参数不全"
-                }
-                require(
-                    tokens[at + 2] == "@s" &&
-                        tokens.subList(at + 3, at + 6) ==
-                        listOf("~", "~", "~"),
-                ) {
-                    "行为包自检失败：playsound 不是" +
-                        "@s 单份玩家位置"
-                }
-                val vol = tokens[at + 6].toDoubleOrNull()
-                val pitch = tokens[at + 7].toDoubleOrNull()
-                val minvol = tokens[at + 8].toDoubleOrNull()
-                require(vol != null && vol > 0.0 && vol <= 1.0) {
-                    "行为包自检失败：音量不在 (0,1]"
-                }
-                require(
-                    pitch != null && pitch > 0.0 &&
-                        pitch <= 256.0,
-                ) {
-                    "行为包自检失败：音高不在 (0,256]"
-                }
-                require(
-                    minvol != null &&
-                        kotlin.math.abs(vol!! - minvol) < 1e-6,
-                ) { "行为包自检失败：minvol != vol" }
-                val tick = Regex(
-                    Regex.escape(clockObj) + "=(\\d+)",
-                ).find(line)?.groupValues?.get(1)?.toIntOrNull()
-                require(tick != null) {
-                    "行为包自检失败：playsound 行缺 tick"
-                }
-                val expectedPrefix = executeWrap(
-                    syntax,
-                    bucketSelector(
-                        syntax, clockObj, playing,
-                        ownerId(base), tick!!,
-                    ),
-                    atEyeHeight = true,
-                    command = "playsound ",
-                    sourceHeight = sourceHeight(vol!!),
-                )
-                require(line.startsWith(expectedPrefix)) {
-                    "行为包自检失败：playsound 包装不是" +
-                        "每玩家位置形态"
-                }
-                if (syntax == CommandSyntax.INTERNATIONAL) {
-                    require(
-                        line.startsWith(
-                            "execute as @a[scores={",
-                        ) && line.contains(
-                            "at @s positioned ~ ~",
-                        ) && line.contains(" ~ run playsound"),
-                    ) {
-                        "行为包自检失败：国际语法行不对"
-                    }
-                } else {
-                    require(
-                        line.startsWith(
-                            "execute @s[scores={",
-                        ),
-                    ) {
-                        "行为包自检失败：网易语法行不对"
-                    }
-                }
+            val (count, perTick) = verifyBucketText(
+                text("functions/${base}_b$b.mcfunction"),
+                b, clock, playing, owner, syntax,
+            )
+            noteLines += count
+            require(perTick.values.all { it <= 24 }) {
+                "行为包自检失败：桶 $b 单 tick 超 24 音"
             }
         }
         require(noteLines == expectedNotes) {
             "行为包自检失败：音数 $noteLines != $expectedNotes"
         }
+        verifyPackSyntax(
+            inner, syntax,
+            allowedStems = expectedFiles.mapNotNull {
+                it.removePrefix("functions/")
+                    .removeSuffix(".mcfunction")
+                    .takeIf { stem ->
+                        it.endsWith(".mcfunction")
+                    }
+            }.toSet(),
+            allowedObjectives = setOf(
+                clock, playing, seen, OWNER_OBJECTIVE,
+            ),
+        )
+    }
+
+    /**
+     * 合并单包回读自检（不循环单包 verify）：文件
+     * 白名单、tick.json 精确单值、manifest 列全部
+     * 指令+总音符+语法、共享 tick 精确、每首段
+     * 标记/seen-reset/joiner/镜像/dispatch 连续
+     * 0..时长+1/end 行、桶逐首音数与每 tick≤24、
+     * owner 两两不同、全包语法扫描、无每首
+     * tick/sched。
+     */
+    fun verifyMergedFunctionPack(
+        packBytes: ByteArray,
+        batchBase: String,
+        songs: List<GenerationReceipt>,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+        expectedUuid: String? = null,
+        expectedVersion: List<Int>? = null,
+    ) {
+        require(BATCH_BASE_RE.matches(batchBase)) {
+            "合并包基名不合法：$batchBase"
+        }
+        require(songs.size >= 2) { "合并包至少 2 首" }
+        batchBaseError(
+            songs.map { it.base }, songs.map { it.title },
+        )?.let { throw IllegalStateException(it) }
+        val inner = readZipEntries(packBytes)
+        fun text(name: String): String =
+            inner[name]?.toString(Charsets.UTF_8)
+                ?: throw IllegalStateException(
+                    "合并包自检失败：缺 $name",
+                )
+        val expectedFiles = mutableSetOf(
+            "manifest.json", "functions/tick.json",
+            "functions/${batchBase}_tick.mcfunction",
+            "functions/${batchBase}_sched.mcfunction",
+        )
+        for (song in songs) {
+            expectedFiles +=
+                "functions/${song.base}.mcfunction"
+            expectedFiles +=
+                "functions/${song.base}_stop.mcfunction"
+            for (b in 0 until song.bucketCount) {
+                expectedFiles +=
+                    "functions/${song.base}_b$b.mcfunction"
+            }
+        }
+        require(inner.keys == expectedFiles) {
+            "合并包自检失败：文件集与白名单不一致 " +
+                "多=${inner.keys - expectedFiles} " +
+                "缺=${expectedFiles - inner.keys}"
+        }
+        val manifest = text("manifest.json")
+        verifyManifestCommon(
+            manifest, expectedUuid, expectedVersion,
+        )
+        val totalNotes = songs.sumOf { it.noteCount }
+        for (song in songs) {
+            require(
+                manifest.contains("/function ${song.base}"),
+            ) {
+                "合并包自检失败：manifest 未列 " +
+                    "/function ${song.base}"
+            }
+        }
+        require(
+            manifest.contains("$totalNotes 音") &&
+                manifest.contains(syntaxLabel(syntax)) &&
+                manifest.contains(batchBase),
+        ) {
+            "合并包自检失败：manifest 总音符/语法/共享" +
+                "调度名不一致"
+        }
+        require(
+            text("functions/tick.json") ==
+                "{\"values\":[\"${batchBase}_tick\"]}\n",
+        ) {
+            "合并包自检失败：tick.json 不是恰注册 " +
+                "${batchBase}_tick"
+        }
+        val hash = shortHash(batchBase)
+        val clock = "mcw_$hash"
+        val playing = "${clock}p"
+        val seen = "${clock}s"
+        val mirror = "#mcw$hash"
+        val tickBody = text(
+            "functions/${batchBase}_tick.mcfunction",
+        ).lines().filter {
+            it.isNotBlank() && !it.startsWith("#")
+        }
+        require(
+            tickBody == objectiveLines(clock, playing, seen) +
+                listOf(
+                    executeWrap(
+                        syntax, "@a[scores={$playing=1},c=1]",
+                        atEyeHeight = false,
+                        command =
+                            "function ${batchBase}_sched",
+                    ),
+                ),
+        ) {
+            "合并包自检失败：共享 tick 不是四目标+" +
+                "单门 dispatch"
+        }
+        val schedText = text(
+            "functions/${batchBase}_sched.mcfunction",
+        )
+        require(
+            mergedSchedSongBases(schedText) ==
+                songs.map { it.base },
+        ) {
+            "合并包自检失败：共享 sched 段标记顺序不对"
+        }
+        val schedLines = schedText.lines().filter {
+            it.isNotBlank()
+        }
+        // 公共头：注释 1 行 + 目标/初始化 7 行
+        val head = schedHeadLines(clock, playing, seen)
+        require(
+            schedLines.size > head.size + 1 &&
+                schedLines[0].startsWith("#") &&
+                schedLines.subList(1, 1 + head.size) == head,
+        ) {
+            "合并包自检失败：共享 sched 公共头不对"
+        }
+        val segments = mutableListOf<MutableList<String>>()
+        for (line in schedLines.drop(1 + head.size)) {
+            if (line.startsWith("# mcw-song:")) {
+                segments += mutableListOf(line)
+            } else {
+                require(segments.isNotEmpty()) {
+                    "合并包自检失败：共享 sched 段外有行"
+                }
+                segments.last() += line
+            }
+        }
+        require(segments.size == songs.size) {
+            "合并包自检失败：共享 sched 段数不对"
+        }
+        for ((song, segment) in songs.zip(segments)) {
+            val owner = ownerId(song.base)
+            verifyStartText(
+                text("functions/${song.base}.mcfunction"),
+                song.base, clock, playing, seen, mirror,
+                owner,
+            )
+            val stopBody = text(
+                "functions/${song.base}_stop.mcfunction",
+            ).lines().filter {
+                it.isNotBlank() && !it.startsWith("#")
+            }
+            require(
+                stopBody == stopLines(
+                    song.base, song.title, playing, seen,
+                    owner,
+                ).drop(1),
+            ) {
+                "合并包自检失败：《${song.title}》stop " +
+                    "不是 seen=ownerId 只停执行者"
+            }
+            val ranges = verifyDispatchRanges(
+                segment, song.base, clock,
+                song.bucketCount, song.totalTicks,
+            )
+            require(
+                segment == schedSegmentLines(
+                    song.base, syntax, clock, playing, seen,
+                    mirror, owner, song.totalTicks, ranges,
+                    seenReset = true,
+                ),
+            ) {
+                "合并包自检失败：《${song.title}》调度段" +
+                    "行序/门控不对"
+            }
+            var noteLines = 0
+            for (b in 0 until song.bucketCount) {
+                val (count, perTick) = verifyBucketText(
+                    text(
+                        "functions/${song.base}_b$b.mcfunction",
+                    ),
+                    b, clock, playing, owner, syntax,
+                )
+                noteLines += count
+                require(perTick.values.all { it <= 24 }) {
+                    "合并包自检失败：《${song.title}》" +
+                        "桶 $b 单 tick 超 24 音"
+                }
+            }
+            require(noteLines == song.noteCount) {
+                "合并包自检失败：《${song.title}》音数 " +
+                    "$noteLines != ${song.noteCount}"
+            }
+        }
+        verifyPackSyntax(
+            inner, syntax,
+            allowedStems = expectedFiles.mapNotNull {
+                it.removePrefix("functions/")
+                    .removeSuffix(".mcfunction")
+                    .takeIf { stem ->
+                        it.endsWith(".mcfunction")
+                    }
+            }.toSet(),
+            allowedObjectives = setOf(
+                clock, playing, seen, OWNER_OBJECTIVE,
+            ),
+        )
     }
 
     private fun readZipEntries(bytes: ByteArray): Map<String, ByteArray> {
@@ -3729,32 +4604,54 @@ object McPlaysoundScan {
         return out.toByteArray()
     }
 
+    /** 注入核心的已建包：单包/合并包统一形状。 */
+    private data class BuiltFunctionPack(
+        val packBytes: ByteArray,
+        /** behavior_packs/mcw_<base>/ 或 mcw_batch_<hash>/ */
+        val packDir: String,
+        val bases: List<String>,
+        val batchBase: String?,
+        val sanitizedNames: List<String>,
+        /** 旧 UUID 种子基名（header:/header:v2: 派生）。 */
+        val staleSeedBases: List<String>,
+        val uuid: String,
+        val version: List<Int>,
+        val noteCount: Int,
+        val bucketCount: Int,
+        val warnings: List<String>,
+        val validate: (ByteArray) -> Unit,
+    )
+
+    private data class InjectCoreResult(
+        val built: BuiltFunctionPack,
+        val effectiveSyntax: CommandSyntax,
+        val dbEncrypted: Boolean,
+        val warnings: List<String>,
+    )
+
     /**
-     * 一步注入函数：拷贝存档 zip，行为包写进
-     * behavior_packs/mcw_<base>/，双写注册
+     * 函数注入核心（单首/批量合并共用）：拷贝存档
+     * zip，行为包写进 packDir，双写注册
      * world_behavior_packs.json 与
-     * netease_world_behavior_packs.json（无条件两文件，
-     * 损坏拒绝不静默清空），level.dat 打开命令开关，
-     * db 字节原样拷贝即加密跟随原存档。原存档不动。
-     * 写完回读自检（音数/桶/tick.json/双注册/函数名），
-     * 不过删坏件抛错，不分享。
+     * netease_world_behavior_packs.json（无条件两
+     * 文件，损坏拒绝不静默清空），level.dat 打开
+     * 命令开关，db 字节原样拷贝即加密跟随原存档。
+     * 原存档不动。旧包处理：同族旧单包/重叠旧
+     * 合并包整包移除并注销（回执点名消失的歌），
+     * 单首撞合并包只剪该首段+文件保留其余，外来
+     * 包只剪同名函数族并剪 tick.json 注册链。
+     * 写完回读自检，不过删坏件抛错，不分享。
      */
-    fun injectFunctionIntoSaveZip(
+    private fun injectFunctionPackCore(
         save: File,
         out: File,
-        result: ScanResult,
-        outputName: String,
-        syntax: CommandSyntax = CommandSyntax.NETEASE,
-        syntaxAutoDetect: Boolean = false,
-        displayName: String? = null,
-        customCommandName: String? = null,
-        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
-    ): InjectFunctionResult {
+        customNames: List<String?>,
+        syntax: CommandSyntax,
+        syntaxAutoDetect: Boolean,
+        builder: (CommandSyntax) -> BuiltFunctionPack,
+    ): InjectCoreResult {
         // 同文件校验最先：save 与 out canonical
-        // 路径相同直接拒绝，绝不先截断再读（旧
-        // 流程读完扫描后 out.outputStream() 会把
-        // 原存档截成坏件）。符号链接/相对路径差异
-        // 由 canonical 一并归一。
+        // 路径相同直接拒绝，绝不先截断再读。
         require(save.canonicalPath != out.canonicalPath) {
             "注入输出不能覆盖原存档：输出与原存档" +
                 "是同一文件，已拒绝注入（原存档未改动）"
@@ -3762,19 +4659,19 @@ object McPlaysoundScan {
         // 世界根判定对齐 iOS locateDbPrefix：以
         // db/CURRENT 定根（优先根目录 db/CURRENT，
         // 否则首个 /db/CURRENT），不以最短 level.dat
-        // 定根——包里混有顶层/备份 level.dat 时旧判定
-        // 会把行为包与注册写到假根、游戏读不到。
-        // 扫描期根未定，候选按全名暂存，定根后只认
-        // 根下的 level.dat/注册文件/db/CURRENT。
+        // 定根。扫描期根未定，候选按全名暂存。
         val registrationByName = HashMap<String, String>()
         val levelDatByName = HashMap<String, ByteArray>()
         val dbCurrentEncryptedByName =
             LinkedHashMap<String, Boolean>()
         // 同名跨包扫描素材：包目录前缀 -> 函数 stems，
-        // 包 manifest UUID、tick.json 原文。
+        // 包 manifest UUID、tick.json 原文、sched 原文
+        // （合并包剪段要用）。
         val packStems = HashMap<String, MutableList<String>>()
         val packUuids = HashMap<String, String>()
         val packTickJSON = HashMap<String, Pair<String, String>>()
+        val packSchedTexts =
+            HashMap<String, MutableMap<String, Pair<String, String>>>()
         java.util.zip.ZipInputStream(save.inputStream()).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
@@ -3783,8 +4680,6 @@ object McPlaysoundScan {
                     name == "level.dat" ||
                         name.endsWith("/level.dat") -> {
                         val data = zip.readBytes()
-                        // 同名重复条目只认首个（同 iOS
-                        // meta(named:) 首命中口径）
                         if (name !in levelDatByName) {
                             levelDatByName[name] = data
                         }
@@ -3800,10 +4695,6 @@ object McPlaysoundScan {
                             registrationByName[name] = text
                         }
                     }
-                    // 必须恰为 db/CURRENT 或以
-                    // /db/CURRENT 结尾：裸 endsWith
-                    // "db/CURRENT" 会把 adb/CURRENT
-                    // 这类无关目录误认成数据库（同 iOS）
                     name == "db/CURRENT" ||
                         name.endsWith("/db/CURRENT") -> {
                         val data = zip.readBytes()
@@ -3846,15 +4737,31 @@ object McPlaysoundScan {
                                             ".mcfunction",
                                         )
                                     ) {
+                                        val stem = parts[2]
+                                            .dropLast(
+                                                ".mcfunction"
+                                                    .length,
+                                            )
                                         packStems.getOrPut(
                                             packPrefix,
                                         ) { mutableListOf() }
-                                            .add(
-                                                parts[2].dropLast(
-                                                    ".mcfunction"
-                                                        .length,
-                                                ),
+                                            .add(stem)
+                                        if (stem.endsWith(
+                                                "_sched",
                                             )
+                                        ) {
+                                            packSchedTexts
+                                                .getOrPut(
+                                                    packPrefix,
+                                                ) {
+                                                    mutableMapOf()
+                                                }[stem] =
+                                                name to data
+                                                    .toString(
+                                                        Charsets
+                                                            .UTF_8,
+                                                    )
+                                        }
                                     } else if (
                                         parts[2] == "tick.json"
                                     ) {
@@ -3871,10 +4778,6 @@ object McPlaysoundScan {
                 e = zip.nextEntry
             }
         }
-        // 定根（同 iOS）：根目录 db/CURRENT 优先，
-        // 否则首个 /db/CURRENT 的父目录即世界根；
-        // 无 db/CURRENT 不是世界存档，直接拒绝，
-        // 不再拿 level.dat 位置猜根硬注入。
         val dbPrefix = when {
             "db/CURRENT" in dbCurrentEncryptedByName ->
                 "db/"
@@ -3891,14 +4794,11 @@ object McPlaysoundScan {
             dbCurrentEncryptedByName.getValue(
                 dbPrefix + "CURRENT",
             )
-        // 自定义指令与存档已有函数重名：核心层
-        // 拒绝（同 iOS duplicate 判定，只认世界
-        // 根下行为包的函数 stem），不静默移除
-        // 外来同名包冒充更新；但工坊自有旧包
-        // （mcw_<本族>，上次注入的自己）不算
-        // 重名，重复注入在下方照常替换移除。
-        // 非自定义不查，同族旧工坊包同样替换。
-        if (customCommandName != null) {
+        // 自定义指令与存档已有外来函数重名拒绝；
+        // 工坊自有旧包（单包本族/合并包全部 stems）
+        // 不算重名，重复注入在下方替换/剪段。
+        val customList = customNames.filterNotNull()
+        if (customList.isNotEmpty()) {
             val existingStems = packStems.entries
                 .filter {
                     it.key.startsWith(
@@ -3915,9 +4815,11 @@ object McPlaysoundScan {
                         )
                     }
                 }
-            duplicateCommandError(
-                customCommandName, existingStems,
-            )?.let { throw IllegalStateException(it) }
+            for (custom in customList) {
+                duplicateCommandError(
+                    custom, existingStems,
+                )?.let { throw IllegalStateException(it) }
+            }
         }
         val levelDatName = worldRoot + "level.dat"
         val levelDatRaw = levelDatByName[levelDatName]
@@ -3932,8 +4834,8 @@ object McPlaysoundScan {
             worldRoot + "netease_world_behavior_packs.json"
         ]
         // 语法探测：level.dat 带网易字段=网易旧语法，
-        // 否则国际新语法。自动档按探测，显式选择不改写
-        // 只警告进回执。
+        // 否则国际新语法。自动档按探测，显式选择
+        // 不改写只警告进回执。
         val levelFields = try {
             require(levelDatRaw.size > 8) {
                 "level.dat 太小"
@@ -3968,107 +4870,225 @@ object McPlaysoundScan {
         if (!syntaxAutoDetect &&
             detectedSyntax != effectiveSyntax
         ) {
-            fun label(value: CommandSyntax) = if (
-                value == CommandSyntax.NETEASE
-            ) {
-                "网易旧语法"
-            } else {
-                "国际新语法"
-            }
             injectWarnings.add(
-                "警告：探测到存档是${label(detectedSyntax)}，" +
-                    "已按你选的${label(effectiveSyntax)}" +
+                "警告：探测到存档是" +
+                    "${syntaxLabel(detectedSyntax)}，" +
+                    "已按你选的" +
+                    "${syntaxLabel(effectiveSyntax)}" +
                     "注入（未强制改写）；若进游戏无声" +
                     "请换语法重试",
             )
         }
-        val (packFiles, receipt) = makeExportFilesWithReceipt(
-            result, outputName, effectiveSyntax, displayName,
-            customCommandName, bucketLineCap,
-        )
-        val inner = readZipEntries(packFiles[0].bytes)
+        // 建包在写出文件之前：base 重复/owner 撞号/
+        // 生成自检失败都在这里拦，整批未发布。
+        val built = builder(effectiveSyntax)
+        val inner = readZipEntries(built.packBytes)
         val patchedLevelDat =
             patchLevelDatCommands(levelDatRaw)
-        val uuid = receipt.packUuid
-        // 实际函数名以回执为准（净化名+内容哈希）
-        val base = receipt.base
-        val packDir = "behavior_packs/mcw_$base/"
-        val sanitized = sanitizedStem(base)
-        // 同名函数跨包处理：工坊旧包整包移除并
-        // 注销，外来包只删同名函数+剪 tick.json，
-        // 防两份 tick.json 同名双跑时钟跳格。
+        val packDir = built.packDir
+        // 同名函数跨包处理（见函数头注释）。
         val removedPackPrefixes = mutableListOf<String>()
         val prunedFunctionFiles = HashSet<String>()
-        val prunedTickJSON = HashMap<String, String>()
+        val replacedFiles = HashMap<String, ByteArray>()
         val staleUuids = mutableSetOf<String>()
+        // 剪段回读期望：条目名 -> (剪掉的歌, 保留的歌)
+        val segmentExpectations =
+            mutableListOf<Triple<String, List<String>, List<String>>>()
         for ((packPrefix, stems) in packStems) {
-            // 只认世界根下 behavior_packs/ 的包
-            // （同 iOS packsPrefix）：根外/备份目录里
-            // 的同名包不删不剪，游戏也不会加载它
             if (!packPrefix.startsWith(
                     worldRoot + "behavior_packs/",
                 )
             ) continue
             if (packPrefix == worldRoot + packDir) continue
-            val family = stems.filter {
-                isFunctionFamilyStem(it, sanitized)
-            }
-            if (family.isEmpty()) continue
             val packName = packPrefix.trimEnd('/')
                 .substringAfterLast('/')
-            if (packName.startsWith("mcw_")) {
-                removedPackPrefixes.add(packPrefix)
-                packUuids[packPrefix]?.let {
-                    staleUuids.add(it)
-                }
-                injectWarnings.add(
-                    "已移除存档里同名旧函数包 $packName" +
-                        "（防同名 tick 双跑）",
-                )
-            } else {
-                for (stem in family) {
-                    prunedFunctionFiles.add(
-                        packPrefix + "functions/" + stem +
-                            ".mcfunction",
-                    )
-                }
-                packTickJSON[packPrefix]?.let {
-                    (tickName, tickText) ->
-                    val pruned = prunedTickJSON(
-                        tickText, sanitized,
-                    )
-                    if (pruned != null) {
-                        prunedTickJSON[tickName] = pruned
-                    } else {
+            val packSongBases = stems.filter {
+                (it + "_stop") in stems
+            }
+            val candidateBases = packSongBases.filter {
+                candidate ->
+                candidate in built.bases ||
+                    built.sanitizedNames.any {
+                        isFunctionFamilyStem(candidate, it)
+                    }
+            }
+            val family = stems.filter { stem ->
+                built.sanitizedNames.any {
+                    isFunctionFamilyStem(stem, it)
+                } || (built.batchBase?.let {
+                    isFunctionFamilyStem(stem, it)
+                } == true)
+            }
+            if (candidateBases.isEmpty() && family.isEmpty()) {
+                continue
+            }
+            val isMergedPack = MERGED_PACK_RE.matches(packName)
+            when {
+                isMergedPack && built.batchBase == null &&
+                    candidateBases.isNotEmpty() -> {
+                    // 单首撞合并包：只剪该首段+文件，
+                    // 其余歌与共享调度保留。
+                    val schedStem = packName
+                        .removePrefix("mcw_") + "_sched"
+                    val schedEntry = packSchedTexts[packPrefix]
+                        ?.get(schedStem)
+                    val prunedText = schedEntry?.let {
+                        prunedMergedSched(
+                            it.second,
+                            candidateBases.toSet(),
+                        )
+                    }
+                    val remaining =
+                        packSongBases - candidateBases.toSet()
+                    if (prunedText == null ||
+                        remaining.isEmpty()
+                    ) {
+                        removedPackPrefixes.add(packPrefix)
+                        packUuids[packPrefix]?.let {
+                            staleUuids.add(it)
+                        }
                         injectWarnings.add(
-                            "存档行为包 $packName 的 " +
-                                "tick.json 解析不了，未剪" +
-                                "同名注册，进游戏若双跑" +
-                                "请手动停用该包",
+                            if (remaining.isEmpty()) {
+                                "已移除合并包 $packName" +
+                                    "（剪掉 " +
+                                    candidateBases
+                                        .joinToString("、") {
+                                            "/function $it"
+                                        } +
+                                    " 后无剩余歌曲，整包移除）"
+                            } else {
+                                "合并包 $packName 调度段" +
+                                    "标记缺失，已整包移除，" +
+                                    "消失的歌：" +
+                                    remaining.joinToString(
+                                        "、",
+                                    ) { "/function $it" }
+                            },
+                        )
+                    } else {
+                        for (candidate in candidateBases) {
+                            val bucketRe = Regex(
+                                Regex.escape(candidate) +
+                                    "_b[0-9]+",
+                            )
+                            for (stem in stems) {
+                                if (stem == candidate ||
+                                    stem == candidate + "_stop" ||
+                                    bucketRe.matches(stem)
+                                ) {
+                                    prunedFunctionFiles.add(
+                                        packPrefix +
+                                            "functions/" + stem +
+                                            ".mcfunction",
+                                    )
+                                }
+                            }
+                        }
+                        replacedFiles[schedEntry!!.first] =
+                            prunedText.toByteArray(
+                                Charsets.UTF_8,
+                            )
+                        segmentExpectations += Triple(
+                            schedEntry.first,
+                            candidateBases,
+                            remaining,
+                        )
+                        injectWarnings.add(
+                            "已从合并包 $packName 只移除 " +
+                                candidateBases
+                                    .joinToString("、") {
+                                        "/function $it"
+                                    } +
+                                "，其余 ${remaining.size} " +
+                                "首保留",
                         )
                     }
                 }
-                injectWarnings.add(
-                    "已从存档行为包 $packName 移除同名" +
-                        "函数 ${family.size} 个（其余" +
-                        "内容保留，防同名双跑）",
-                )
+                packName.startsWith("mcw_") -> {
+                    // 旧单包同族 / 旧合并包与本批重叠：
+                    // 整包移除并注销。
+                    removedPackPrefixes.add(packPrefix)
+                    packUuids[packPrefix]?.let {
+                        staleUuids.add(it)
+                    }
+                    if (isMergedPack) {
+                        val disappeared =
+                            packSongBases - built.bases.toSet()
+                        injectWarnings.add(
+                            "已移除存档里旧合并包 $packName" +
+                                "（与本批歌曲重叠，防同名 " +
+                                "tick 双跑）" +
+                                if (disappeared.isNotEmpty()) {
+                                    "，其中消失的歌：" +
+                                        disappeared
+                                            .joinToString("、") {
+                                                "/function $it"
+                                            }
+                                } else {
+                                    ""
+                                },
+                        )
+                    } else {
+                        injectWarnings.add(
+                            "已移除存档里同名旧函数行为包 " +
+                                "$packName（防同名 tick 双跑）",
+                        )
+                    }
+                }
+                else -> {
+                    // 外来包：剪全部同名函数族 +
+                    // tick.json 注册链，其余保留。
+                    for (stem in family) {
+                        prunedFunctionFiles.add(
+                            packPrefix + "functions/" + stem +
+                                ".mcfunction",
+                        )
+                    }
+                    packTickJSON[packPrefix]?.let {
+                        (tickName, tickText) ->
+                        val pruned = prunedTickJSON(
+                            tickText,
+                            built.sanitizedNames +
+                                listOfNotNull(built.batchBase),
+                        )
+                        if (pruned != null) {
+                            replacedFiles[tickName] =
+                                pruned.toByteArray(
+                                    Charsets.UTF_8,
+                                )
+                        } else {
+                            injectWarnings.add(
+                                "存档行为包 $packName 的 " +
+                                    "tick.json 解析不了，未剪" +
+                                    "同名注册，进游戏若双跑" +
+                                    "请手动停用该包",
+                            )
+                        }
+                    }
+                    injectWarnings.add(
+                        "已从存档行为包 $packName 移除同名" +
+                            "函数 ${family.size} 个（其余" +
+                            "内容保留，防同名双跑）",
+                    )
+                }
             }
         }
         val removeUuids = staleUuids + setOfNotNull(
             packUuids[worldRoot + packDir],
-            stableUUID("header:$base"),
-            stableUUID("header:$sanitized"),
-            stableUUID("header:v2:$base"),
-        )
+        ) + built.staleSeedBases.flatMap { seed ->
+            listOf(
+                stableUUID("header:$seed"),
+                stableUUID("header:v2:$seed"),
+            )
+        }
         val (regText, regCount) = mergeRegistration(
-            registration, uuid, receipt.packVersion,
+            registration, built.uuid, built.version,
             "world_behavior_packs.json", removeUuids,
         )
         val (neteaseRegText, neteaseRegCount) =
             mergeRegistration(
-                neteaseRegistration, uuid,
-                receipt.packVersion,
+                neteaseRegistration, built.uuid,
+                built.version,
                 "netease_world_behavior_packs.json",
                 removeUuids,
             )
@@ -4104,12 +5124,9 @@ object McPlaysoundScan {
                                 "packs.json" ||
                                 e.name == levelDatName
                         if (!skip && !e.isDirectory) {
-                            val pruned = prunedTickJSON[e.name]
                             put(
                                 e.name,
-                                pruned?.toByteArray(
-                                    Charsets.UTF_8,
-                                ) ?: data,
+                                replacedFiles[e.name] ?: data,
                             )
                         }
                         e = zin.nextEntry
@@ -4129,8 +5146,8 @@ object McPlaysoundScan {
                     neteaseRegText.toByteArray(Charsets.UTF_8),
                 )
             }
-            // 回读自检：双注册 UUID/版本与 manifest 三处
-            // 同值、包内音数/桶齐、level.dat 命令开关已开。
+            // 回读自检：双注册、level.dat 命令开关、
+            // 包内容（builder 的 validate）、剪段结果。
             val check = LinkedHashMap<String, ByteArray>()
             java.util.zip.ZipInputStream(
                 out.inputStream(),
@@ -4142,7 +5159,8 @@ object McPlaysoundScan {
                         "world_behavior_packs.json" ||
                         e.name == worldRoot +
                         "netease_world_behavior_packs.json" ||
-                        e.name == worldRoot + "level.dat"
+                        e.name == worldRoot + "level.dat" ||
+                        e.name in replacedFiles
                     ) {
                         check[e.name] = zip.readBytes()
                     } else {
@@ -4151,11 +5169,6 @@ object McPlaysoundScan {
                     e = zip.nextEntry
                 }
             }
-            // 双注册回校验真解析：条目数与合并期望
-            // 一致（旧 UUID 条目已删净、只追加一条），
-            // 新 UUID 恰好一条且版本与 manifest 同值。
-            // 不再子串匹配（未知字段含 UUID 文本会
-            // 假通过、键序/空格差异会假失败）。
             for ((regName, expectedCount) in listOf(
                 "world_behavior_packs.json" to regCount,
                 "netease_world_behavior_packs.json" to
@@ -4179,7 +5192,7 @@ object McPlaysoundScan {
                             entry.opt("pack_id") as? String
                         if (packId != null &&
                             packId.equals(
-                                uuid, ignoreCase = true,
+                                built.uuid, ignoreCase = true,
                             )
                         ) {
                             mine.add(entry)
@@ -4190,18 +5203,17 @@ object McPlaysoundScan {
                     mine.singleOrNull()?.optJSONArray("version")
                 val versionOk = versionArray != null &&
                     versionArray.length() ==
-                    receipt.packVersion.size &&
-                    receipt.packVersion.indices.all { i ->
+                    built.version.size &&
+                    built.version.indices.all { i ->
                         val value = versionArray.opt(i)
                         value is Number &&
-                            value.toInt() ==
-                            receipt.packVersion[i]
+                            value.toInt() == built.version[i]
                     }
                 require(
                     parsed != null &&
                         parsed.length() == expectedCount &&
                         mine.size == 1 &&
-                        mine[0].opt("pack_id") == uuid &&
+                        mine[0].opt("pack_id") == built.uuid &&
                         versionOk,
                 ) {
                     "注入自检失败：$regName 注册条目数/" +
@@ -4229,6 +5241,21 @@ object McPlaysoundScan {
                         " $flag 未打开"
                 }
             }
+            for ((entryName, pruned, remaining) in
+                segmentExpectations) {
+                val text = check[entryName]
+                    ?.toString(Charsets.UTF_8)
+                    ?: throw IllegalStateException(
+                        "注入自检失败：剪段后的调度文件缺失",
+                    )
+                val markers = mergedSchedSongBases(text)
+                require(
+                    markers.containsAll(remaining) &&
+                        pruned.none { it in markers },
+                ) {
+                    "注入自检失败：合并包剪段结果不对"
+                }
+            }
             val packCheck = check.entries
                 .filter {
                     it.key.startsWith(worldRoot + packDir)
@@ -4248,34 +5275,190 @@ object McPlaysoundScan {
                 }
                 baos.toByteArray()
             }
-            verifyFunctionPack(
-                repacked, base, receipt.noteCount,
-                receipt.bucketCount, effectiveSyntax,
-                uuid, receipt.packVersion,
-            )
+            built.validate(repacked)
         } catch (e: Throwable) {
             out.delete()
             throw e
         }
+        return InjectCoreResult(
+            built = built,
+            effectiveSyntax = effectiveSyntax,
+            dbEncrypted = dbEncrypted,
+            warnings = injectWarnings,
+        )
+    }
+
+    private fun encryptionNote(dbEncrypted: Boolean): String =
+        if (dbEncrypted) {
+            "加密跟随原存档（网易加密 db 字节未改）"
+        } else {
+            "加密跟随原存档（明文 db 未改）"
+        }
+
+    /**
+     * 单首函数注入：函数行为包写进
+     * behavior_packs/mcw_<base>/ 并双写注册，
+     * 原存档不动，副本另存。
+     */
+    fun injectFunctionIntoSaveZip(
+        save: File,
+        out: File,
+        result: ScanResult,
+        outputName: String,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+        syntaxAutoDetect: Boolean = false,
+        displayName: String? = null,
+        customCommandName: String? = null,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
+    ): InjectFunctionResult {
+        var receipt: GenerationReceipt? = null
+        val core = injectFunctionPackCore(
+            save, out, listOf(customCommandName),
+            syntax, syntaxAutoDetect,
+        ) { effectiveSyntax ->
+            val (packFiles, genReceipt) =
+                makeExportFilesWithReceipt(
+                    result, outputName, effectiveSyntax,
+                    displayName, customCommandName,
+                    bucketLineCap,
+                )
+            receipt = genReceipt
+            BuiltFunctionPack(
+                packBytes = packFiles[0].bytes,
+                packDir =
+                    "behavior_packs/mcw_${genReceipt.base}/",
+                bases = listOf(genReceipt.base),
+                batchBase = null,
+                sanitizedNames = listOf(
+                    sanitizedStem(genReceipt.base),
+                ),
+                staleSeedBases = listOf(
+                    genReceipt.base,
+                    sanitizedStem(genReceipt.base),
+                ),
+                uuid = genReceipt.packUuid,
+                version = genReceipt.packVersion,
+                noteCount = genReceipt.noteCount,
+                bucketCount = genReceipt.bucketCount,
+                warnings = genReceipt.warnings,
+                validate = { repacked ->
+                    verifyFunctionPack(
+                        repacked, genReceipt.base,
+                        genReceipt.noteCount,
+                        genReceipt.bucketCount,
+                        effectiveSyntax, genReceipt.packUuid,
+                        genReceipt.packVersion,
+                    )
+                },
+            )
+        }
+        val genReceipt = receipt!!
         return InjectFunctionResult(
-            base = base,
-            playCommand = "/function $base",
-            noteCount = receipt.noteCount,
-            bucketCount = receipt.bucketCount,
+            base = genReceipt.base,
+            playCommand = "/function ${genReceipt.base}",
+            noteCount = genReceipt.noteCount,
+            bucketCount = genReceipt.bucketCount,
             commandsPatched = true,
-            encryptionNote = if (dbEncrypted) {
-                "加密跟随原存档（网易加密 db 字节未改）"
-            } else {
-                "加密跟随原存档（明文 db 未改）"
-            },
+            encryptionNote = encryptionNote(core.dbEncrypted),
             discardedSequences = result.discardedSequences,
             discardedNotes = result.discardedNotes,
-            syntax = effectiveSyntax,
+            syntax = core.effectiveSyntax,
             syntaxDetected = true,
-            warnings = injectWarnings + receipt.warnings,
-            packUuid = uuid,
-            packVersion = receipt.packVersion,
-            droppedZeroVolume = receipt.droppedZeroVolume,
+            warnings = core.warnings + genReceipt.warnings,
+            packUuid = genReceipt.packUuid,
+            packVersion = genReceipt.packVersion,
+            droppedZeroVolume = genReceipt.droppedZeroVolume,
+        )
+    }
+
+    /**
+     * 批量函数注入：多首合并为一个函数行为包
+     * behavior_packs/mcw_batch_<hash>/ 一次注入
+     * 同一存档副本，共享调度；任一首失败整批
+     * 未发布（输出文件删除），原存档不动。
+     */
+    fun injectBatchFunctionIntoSaveZip(
+        save: File,
+        out: File,
+        inputs: List<BatchSongInput>,
+        syntax: CommandSyntax = CommandSyntax.NETEASE,
+        syntaxAutoDetect: Boolean = false,
+        bucketLineCap: Int = RECOMMENDED_BUCKET_LINE_CAP,
+    ): InjectBatchFunctionResult {
+        var merged: MergedGenerationReceipt? = null
+        val core = injectFunctionPackCore(
+            save, out,
+            inputs.map { it.customCommandName },
+            syntax, syntaxAutoDetect,
+        ) { effectiveSyntax ->
+            val (packFiles, genReceipt) =
+                makeMergedExportFilesWithReceipt(
+                    inputs, effectiveSyntax, bucketLineCap,
+                )
+            merged = genReceipt
+            val sanitizedNames = genReceipt.songs.map {
+                sanitizedStem(it.base)
+            }
+            BuiltFunctionPack(
+                packBytes = packFiles[0].bytes,
+                packDir = "behavior_packs/" +
+                    "mcw_${genReceipt.batchBase}/",
+                bases = genReceipt.songs.map { it.base },
+                batchBase = genReceipt.batchBase,
+                sanitizedNames = sanitizedNames,
+                staleSeedBases = listOf(genReceipt.batchBase) +
+                    genReceipt.songs.map { it.base } +
+                    sanitizedNames,
+                uuid = genReceipt.packUuid,
+                version = genReceipt.packVersion,
+                noteCount = genReceipt.totalNotes,
+                bucketCount = genReceipt.totalBuckets,
+                warnings = genReceipt.songs.flatMap {
+                    it.warnings
+                },
+                validate = { repacked ->
+                    verifyMergedFunctionPack(
+                        repacked, genReceipt.batchBase,
+                        genReceipt.songs, effectiveSyntax,
+                        genReceipt.packUuid,
+                        genReceipt.packVersion,
+                    )
+                },
+            )
+        }
+        val genReceipt = merged!!
+        val note = encryptionNote(core.dbEncrypted)
+        return InjectBatchFunctionResult(
+            batchBase = genReceipt.batchBase,
+            songs = genReceipt.songs.map { song ->
+                InjectFunctionResult(
+                    base = song.base,
+                    playCommand = "/function ${song.base}",
+                    noteCount = song.noteCount,
+                    bucketCount = song.bucketCount,
+                    commandsPatched = true,
+                    encryptionNote = note,
+                    discardedSequences =
+                        song.discardedSequences,
+                    discardedNotes = song.discardedNotes,
+                    syntax = core.effectiveSyntax,
+                    syntaxDetected = true,
+                    warnings = song.warnings,
+                    packUuid = genReceipt.packUuid,
+                    packVersion = genReceipt.packVersion,
+                    droppedZeroVolume =
+                        song.droppedZeroVolume,
+                )
+            },
+            totalNotes = genReceipt.totalNotes,
+            totalBuckets = genReceipt.totalBuckets,
+            commandsPatched = true,
+            encryptionNote = note,
+            syntax = core.effectiveSyntax,
+            syntaxDetected = true,
+            warnings = core.warnings,
+            packUuid = genReceipt.packUuid,
+            packVersion = genReceipt.packVersion,
         )
     }
 
@@ -5208,6 +6391,182 @@ object McPlaysoundScanSelfCheck {
                         ?.contains("极粗") == true,
             ) { "极粗档不对：$extremeCoarse" }
             passed.add("拆分极限档")
+
+            // 批量合并单包：两首共享 tick/sched/目标，
+            // 每首 start/stop/桶，owner 区分，stop
+            // seen=ownerId；单首再注入只剪该首段。
+            val mergedSongA = McPlaysoundScan.songResult(
+                "甲歌",
+                listOf(
+                    0 to "playsound note.harp @s ~ ~ ~ 1 1",
+                    20 to "playsound note.bell @s ~ ~ ~ 1 1.5",
+                ),
+            )
+            val mergedSongB = McPlaysoundScan.songResult(
+                "乙歌",
+                listOf(
+                    0 to "playsound note.bass @s ~ ~ ~ 1 0.5",
+                    40 to "playsound note.pling @s ~ ~ ~ 1 2",
+                ),
+            )
+            val (mergedFiles, mergedReceipt) =
+                McPlaysoundScan.makeMergedExportFilesWithReceipt(
+                    listOf(
+                        McPlaysoundScan.BatchSongInput(
+                            mergedSongA, "甲歌",
+                            displayName = "甲歌",
+                            customCommandName = "alpha",
+                        ),
+                        McPlaysoundScan.BatchSongInput(
+                            mergedSongB, "乙歌",
+                            displayName = "乙歌",
+                            customCommandName = "beta",
+                        ),
+                    ),
+                    CommandSyntax.NETEASE,
+                    bucketLineCap = 4000,
+                )
+            val mergedEntries = LinkedHashMap<String, String>()
+            java.util.zip.ZipInputStream(
+                mergedFiles[0].bytes.inputStream(),
+            ).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    mergedEntries[entry.name] = zip.readBytes()
+                        .toString(Charsets.UTF_8)
+                    entry = zip.nextEntry
+                }
+            }
+            val batchBase = mergedReceipt.batchBase
+            expect(
+                batchBase.startsWith("batch_") &&
+                    mergedFiles[0].fileName ==
+                    "$batchBase.mcpack",
+            ) { "合并包基名不对：$batchBase" }
+            expect(
+                mergedEntries.keys == setOf(
+                    "manifest.json",
+                    "functions/tick.json",
+                    "functions/${batchBase}_tick.mcfunction",
+                    "functions/${batchBase}_sched.mcfunction",
+                    "functions/alpha.mcfunction",
+                    "functions/alpha_stop.mcfunction",
+                    "functions/alpha_b0.mcfunction",
+                    "functions/beta.mcfunction",
+                    "functions/beta_stop.mcfunction",
+                    "functions/beta_b0.mcfunction",
+                ),
+            ) { "合并包文件集不对：${mergedEntries.keys}" }
+            expect(
+                mergedEntries["functions/tick.json"] ==
+                    "{\"values\":[\"${batchBase}_tick\"]}\n",
+            ) { "合并包 tick.json 不是恰共享 tick" }
+            val mergedSched = mergedEntries[
+                "functions/${batchBase}_sched.mcfunction"
+            ]!!
+            expect(
+                McPlaysoundScan.mergedSchedSongBases(
+                    mergedSched,
+                ) == listOf("alpha", "beta"),
+            ) { "合并包段标记顺序不对" }
+            val ownerA = McPlaysoundScan.ownerId("alpha")
+            val ownerB = McPlaysoundScan.ownerId("beta")
+            expect(ownerA != 0 && ownerB != 0 && ownerA != ownerB) {
+                "合并包 owner 应两两不同非零"
+            }
+            expect(
+                mergedEntries["functions/alpha_stop.mcfunction"]!!
+                    .contains(" mcw_owner 0") &&
+                    mergedEntries[
+                        "functions/alpha_stop.mcfunction"
+                    ]!!.lines().any {
+                        it.endsWith(" $ownerA")
+                    } &&
+                    mergedEntries[
+                        "functions/beta_stop.mcfunction"
+                    ]!!.lines().any {
+                        it.endsWith(" $ownerB")
+                    },
+            ) { "合并包 stop seen 应为各自 ownerId" }
+            expect(
+                mergedReceipt.totalNotes == 4 &&
+                    mergedReceipt.songs.map { it.base } ==
+                    listOf("alpha", "beta"),
+            ) { "合并包回执不对：$mergedReceipt" }
+            // 批量注入同一存档，再单首注入 alpha：
+            // 合并包只剪 alpha 段，beta 保留。
+            val batchInjected = McPlaysoundScan
+                .injectBatchFunctionIntoSaveZip(
+                    nestedSave,
+                    File(root, "batch-out.zip"),
+                    listOf(
+                        McPlaysoundScan.BatchSongInput(
+                            mergedSongA, "甲歌",
+                            displayName = "甲歌",
+                            customCommandName = "alpha",
+                        ),
+                        McPlaysoundScan.BatchSongInput(
+                            mergedSongB, "乙歌",
+                            displayName = "乙歌",
+                            customCommandName = "beta",
+                        ),
+                    ),
+                    syntax = CommandSyntax.NETEASE,
+                    bucketLineCap = 4000,
+                )
+            expect(
+                batchInjected.batchBase == batchBase &&
+                    batchInjected.songs.size == 2,
+            ) { "批量注入回执不对：$batchInjected" }
+            val singleAfterBatch = McPlaysoundScan
+                .injectFunctionIntoSaveZip(
+                    File(root, "batch-out.zip"),
+                    File(root, "batch-single-out.zip"),
+                    mergedSongA, "甲歌",
+                    syntax = CommandSyntax.NETEASE,
+                    displayName = "甲歌",
+                    customCommandName = "alpha",
+                    bucketLineCap = 4000,
+                )
+            val afterNames = mutableSetOf<String>()
+            var afterSched = ""
+            java.util.zip.ZipInputStream(
+                File(root, "batch-single-out.zip")
+                    .inputStream(),
+            ).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    afterNames.add(entry.name)
+                    val data = zip.readBytes()
+                    if (entry.name.endsWith(
+                            "${batchBase}_sched.mcfunction",
+                        )
+                    ) {
+                        afterSched = data.toString(
+                            Charsets.UTF_8,
+                        )
+                    }
+                    entry = zip.nextEntry
+                }
+            }
+            expect(
+                singleAfterBatch.base == "alpha" &&
+                    afterNames.any {
+                        it.contains("mcw_$batchBase/" +
+                            "functions/beta.mcfunction")
+                    } &&
+                    afterNames.none {
+                        it.contains("mcw_$batchBase/" +
+                            "functions/alpha.mcfunction")
+                    } &&
+                    McPlaysoundScan.mergedSchedSongBases(
+                        afterSched,
+                    ) == listOf("beta"),
+            ) {
+                "单首撞合并包应只剪该首保留其余：" +
+                    "$afterNames"
+            }
+            passed.add("批量合并单包+单首剪段")
 
             return "McPlaysoundScanSelfCheck 通过：" +
                 passed.joinToString("、")
