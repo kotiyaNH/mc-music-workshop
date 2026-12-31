@@ -635,13 +635,13 @@ extension UI2ExploreView {
                 let base = DesignTokens.scaled(
                     70, landscape: isLandscape) - 4
                 guard topBarWidth > 0 else { return base }
+                // 轨道内距8+段距4+两侧间隙8=20
                 let fit = (topBarWidth
-                    - chromeButtonSize * 2 - 12) / 3
+                    - chromeButtonSize * 2 - 20) / 3
                 return min(base, max(44, fit))
             }(),
             fontSize: isLandscape ? 15 : 17,
-            onReselect: { topBarHaptic() },
-            showsTrack: false)
+            onReselect: { topBarHaptic() })
     }
 
     private var timbreLabel: String {

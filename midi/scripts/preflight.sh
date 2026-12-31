@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.50}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-148}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-114}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.51}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-149}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-115}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1411,7 +1411,7 @@ say "6aq. 封面发白/设置按钮协调门 (27.8.37)"
 # 封面发白根因:顶雾三层叠加(根+页+overlay)+近实画布色
 # 0.96/0.88+卡片滚动半透明0.45+浅色融底全强白
 ! grep -q "opacity(0.96 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾近实浓度回归封面发白"
-grep -q "opacity(0.62 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾降浓度丢失"
+grep -q "opacity(0.52 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾降浓度丢失"
 ! grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "根层顶雾回归三层叠加洗白封面"
 [ "$(grep -c 'GradientBlurScrim' midi/App/UI2/UI2Explore.swift)" = "0" ] || bad "曲库自带顶雾叠加洗白"
 grep -q "abs(phase.value) \* 0.18" midi/App/DesignSystem/GlassComponents.swift || bad "卡片滚动半透明未降封面发白"
@@ -1638,8 +1638,10 @@ grep -q "interactive: false" midi/App/DesignSystem/GlassComponents.swift || bad 
 grep -A2 -F '.overlay(alignment: .bottom) {' midi/App/UI2/UI2Shell.swift | grep -qF 'HStack(alignment: .bottom, spacing: 12)' || bad "平板任务栏非只占底条overlay（全高层回归，窗口顶栏点不动）"
 grep -qF 'vertical: compact ? 7 : 4)' midi/App/MidiEditorView.swift || bad "编辑器顶栏 chip 未扩命中回44"
 grep -A2 -F '.frame(minHeight: 36)' midi/App/Editors.swift | grep -qF '.expandedTouchTarget(vertical: 4)' || bad "选轨 Menu 未扩命中回44"
-# 拆套娃：分段撤外轨（Dock保留）、工具组/A-B/倍速/移调撤外胶囊、DAW撤内卡
-grep -q "showsTrack: false" midi/App/UI2/UI2Explore.swift || bad "曲库分段外轨回归"
+# 27.8.51 kotiya真机：顶部胶囊+渐变模糊没了，全页恢复
+# 分段玻璃轨（禁showsTrack:false）+色雾材质真模糊层
+! grep -rq "showsTrack: false" midi/App || bad "分段外轨被撤回归（顶部胶囊没了）"
+grep -q "ultraThinMaterial" midi/App/DesignSystem/GlassComponents.swift || bad "渐变模糊材质层丢失（只剩色渐变）"
 grep -qF 'options: toolbarOptions,' midi/App/UI2/UI2Studio.swift || bad "底部长胶囊五入口单条丢失（三加二分组回归）"
 grep -q "toolbarOptions" midi/App/UI2/UI2Studio.swift || bad "长胶囊五入口丢失"
 grep -q "onReselect: { panel = .none }" midi/App/UI2/UI2Studio.swift || bad "长胶囊再点收起丢失"

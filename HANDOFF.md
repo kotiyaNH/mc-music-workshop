@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-31 · v27.8.51 全页顶部胶囊轨道+渐变模糊恢复
+- kotiya真机截图（曲库专辑页）：最上面的胶囊和渐变模糊没了。根因：27.8.47拆套娃撤曲库/FloatingTopSegmented外层玻璃轨（showsTrack:false，只剩选中黑块+裸字）；GradientBlurScrim材质层此前为性能/防洗白被撤，只剩弱画布色渐变，封面锐利透到状态栏下。
+- 修（全页同修）：曲库单曲/歌单/专辑、工坊/搜索顶栏分段、次级GlassSegmented（播放面板/音色）全恢复玻璃轨，窄宽反算扣轨道内距（曲库-20、工坊-18，搜索已含12）；GradientBlurScrim恢复ultraThinMaterial+渐变蒙版真模糊+画布衬底，根层/设置/歌单工具单源一层不叠加防洗白，关命中不变。安卓分段走Mochi原生自带轨道未撤，只同步升版。
+- preflight门反转：禁showsTrack:false+断言材质层在。升27.8.51/build149/vc115，held-back release.yml未带。未验：真机观感/发热。
+
 ## 2026-12-31 · v27.8.50 吸收外部交接3提交（推GitHub构建）
 - 外部环境3提交（fa19084/1905ed2/3cfc813，基线5a30c3e）因无写权限未推、本仓无此提交，按交接逐项核对属实后在本仓重做吸收，升27.8.50/build148/vc114，held-back release.yml未带。
 - 引擎：iOS resolveKey改全文校验validatedManifestName（严格MANIFEST-<数字>+UTF-8往返，对齐安卓SaveCrypto）；安卓变速gameTick<5慢速钳位0..1e8不抛错、fmtPitch %.6g去尾随0/.对齐iOS、dedup注释sqrt(Σv²)改Σv；安卓patchLevelDatCommands补commandBlocksEnabled变体+嵌套gamerule/gamerules开关（对齐iOS patchCommandFlags）。

@@ -414,24 +414,42 @@ struct GradientBlurScrim: View {
     var body: some View {
         let start: UnitPoint = edge == .bottom ? .bottom : .top
         let end: UnitPoint = edge == .bottom ? .top : .bottom
-        // 性能：不再叠 ultraThinMaterial 全宽材质层
-        // （Dock 玻璃本体已真模糊其下内容）；只留
-        // 画布色多停靠点渐变把内容化开，浓度补足。
-        LinearGradient(
-            stops: [
-                // 27.8.37 封面发白根治：旧 0.96/0.88
-                // 近实画布色多层叠加，浅色成白雾盖
-                // 封面。只边缘淡出，栏体玻璃自带模糊
-                // 防叠读，不再靠近实色雾压内容。
-                .init(color: DesignTokens.canvas
-                    .opacity(0.62 * strength), location: 0),
-                .init(color: DesignTokens.canvas
-                    .opacity(0.38 * strength), location: 0.35),
-                .init(color: DesignTokens.canvas
-                    .opacity(0.12 * strength), location: 0.65),
-                .init(color: .clear, location: 1),
-            ],
-            startPoint: start, endPoint: end)
+        // 27.8.51 kotiya 真机：渐变模糊没了。
+        // 恢复材质真模糊层+渐变蒙版（靠栏最糊、
+        // 向内容羽化到透明），画布色渐变只作
+        // 衬底防锐利透字；单源一层不叠加，
+        // 不重蹈 27.8.37 三层洗白。
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(
+                            0.88 * strength), location: 0),
+                        .init(color: .black.opacity(
+                            0.50 * strength),
+                            location: 0.34),
+                        .init(color: .black.opacity(
+                            0.16 * strength),
+                            location: 0.62),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: start, endPoint: end))
+            LinearGradient(
+                stops: [
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.52 * strength),
+                        location: 0),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.24 * strength),
+                        location: 0.36),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.05 * strength),
+                        location: 0.66),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: start, endPoint: end)
+        }
         .frame(height: height)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)
@@ -812,9 +830,11 @@ struct GlassSegmented<T: Hashable>: View {
                         ? .isSelected : [])
             }
         }
-        // 拆套娃（27.8.47 真机：外轨胶囊+选中
-        // 胶囊仍是一层套一层）：撤外层玻璃轨，
-        // 只选中段一颗滑块，未选中纯文字。
+        // 27.8.51 kotiya 真机：顶部胶囊没了，
+        // 全页分段恢复外层玻璃轨（段36+内距8
+        // =次级胶囊高44），选中滑块在轨内。
+        .padding(4)
+        .background { GlassPlatter(shape: Capsule()) }
         .animation(UI2Motion.resolve(
                        reduceMotion: reduceMotion,
                        UI2Motion.sliderCurve),
@@ -861,8 +881,7 @@ struct FloatingTopSegmented<T: Hashable>: View {
             segmentWidth: DesignTokens.scaled(
                 segmentWidth, landscape: landscape),
             fontSize: landscape ? 15 : 17,
-            onReselect: { reselectTick += 1 },
-            showsTrack: false)
+            onReselect: { reselectTick += 1 })
         .sensoryFeedback(.selection, trigger: selection)
         .sensoryFeedback(.selection, trigger: reselectTick)
     }
@@ -1071,8 +1090,9 @@ struct GlassSegmentedBar<T: Hashable>: View {
     var iconSize: CGFloat = 20
     var onReselect: (() -> Void)? = nil
     var solidSelection = false
-    /// 外层玻璃轨：Dock 保留（原生 tab bar 形态），
-    /// 顶栏/曲库分段撤轨拆套娃，只剩选中滑块。
+    /// 外层玻璃轨：全页顶栏/曲库/Dock 恒显
+    /// （27.8.51 kotiya 真机要求恢复，撤轨后
+    /// 顶部只剩选中黑块、未选中段裸字）。
     var showsTrack = true
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)

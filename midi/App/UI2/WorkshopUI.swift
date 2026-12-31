@@ -1073,7 +1073,7 @@ struct UI2WorkshopView: View {
                 // 正常宽仍 100 不变
                 segmentWidth: topBarWidth > 0
                     ? min(100, max(56,
-                        (topBarWidth - 112 - 10) / 2))
+                        (topBarWidth - 112 - 18) / 2))
                     : 100,
                 fontSize: 17,
                 landscape: isCompactHeight)
