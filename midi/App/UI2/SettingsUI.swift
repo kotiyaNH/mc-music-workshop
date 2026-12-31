@@ -682,6 +682,7 @@ struct UI2SettingsSheet: View {
         .buttonStyle(PressScaleButtonStyle())
     }
 
+    @ViewBuilder
     private func chipRow<T: Hashable>(
         options: [(T, String)], selection: Binding<T>
     ) -> some View {
@@ -749,6 +750,7 @@ struct UI2SettingsSheet: View {
     /// 等宽分段（主题模式三档）：同宽同高同胶囊轨，
     /// 不再 chip 按字宽不等宽 + 横滚雾黑带
     /// （27.8.37 按钮不协调根源）。
+    @ViewBuilder
     private func segmentedRow<T: Hashable>(
         options: [(T, String)], selection: Binding<T>
     ) -> some View {
