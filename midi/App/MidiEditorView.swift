@@ -2072,7 +2072,7 @@ struct MidiEditorView: View {
                 chip(pal, "−1", compact: isCompactHeight) {
                     setVelocity(selected.velocity - 1)
                 }
-                Slider(
+                AdaptiveSlider(
                     value: Binding(
                         get: {
                             velocityPreview

@@ -1,4 +1,8 @@
 name: MIDIPlayer
+packages:
+  ExpressiveUI:
+    url: https://github.com/edenkollcinaku/ExpressiveUI.git
+    exactVersion: "1.0.0-beta.1"
 options:
   bundleIdPrefix: ci.kz.kotiya
   deploymentTarget:
@@ -132,12 +136,14 @@ targets:
     dependencies:
       - target: PlaybackLiveActivity
         embed: true
+      - package: ExpressiveUI
+        product: ExpressiveUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer
         PRODUCT_NAME: MIDIPlayer
         MARKETING_VERSION: "27.8.51"
-        CURRENT_PROJECT_VERSION: "149"
+        CURRENT_PROJECT_VERSION: "150"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -161,7 +167,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: ci.kz.kotiya.midiplayer.liveactivity
         PRODUCT_NAME: PlaybackLiveActivity
         MARKETING_VERSION: "27.8.51"
-        CURRENT_PROJECT_VERSION: "149"
+        CURRENT_PROJECT_VERSION: "150"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"

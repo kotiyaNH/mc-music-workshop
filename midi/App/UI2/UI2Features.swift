@@ -2139,7 +2139,7 @@ struct UI2ToolsView: View {
                     }
                 }
             }
-            Slider(value: Binding(
+            AdaptiveSlider(value: Binding(
                 get: { Double(bpm) },
                 set: { bpm = min(max(Int($0), 30), 240) }),
                    in: 30...240, step: 1)
@@ -2918,10 +2918,10 @@ struct UI2LinkImportView: View {
                 }
                 if model.phase == .downloading {
                     if let progress = model.progress {
-                        ProgressView(value: progress)
+                        AdaptiveProgressView(value: progress)
                             .tint(DesignTokens.accent)
                     } else {
-                        ProgressView()
+                        AdaptiveProgressView()
                             .tint(DesignTokens.accent)
                     }
                     Text(progressText)

@@ -85,3 +85,10 @@
 
 - 本项目及第三方组件按各自许可证以“现状”提供，不作适销性、特定用途适用性或不侵权的保证；使用风险由使用者承担，但适用法律另有强制规定的除外。
 - 因导入文件损坏、游戏版本差异、存档结构变化或第三方服务不可用造成的数据丢失，请以备份为准；重要存档在注入或覆盖前应另行备份。
+
+## ExpressiveUI（iOS 构建时引入）
+
+- 名称：ExpressiveUI 1.0.0-beta.1，Material 3 Expressive components for SwiftUI。
+- 作者：Eden Kollcinaku，Copyright (c) 2026 Eden Kollcinaku。
+- 来源：https://github.com/edenkollcinaku/ExpressiveUI
+- 许可证：MIT License；其中部分代码为 Google Android Open Source Project 实现的 Swift 移植，按 Apache License 2.0 提供，版权归 The Android Open Source Project。

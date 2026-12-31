@@ -100,7 +100,7 @@ struct UI2RootContainer: View {
                 VStack(spacing: 8) {
                     Text("正在导入 \(prog.done)/\(prog.total)")
                         .font(.headline)
-                    ProgressView(
+                    AdaptiveProgressView(
                         value: Double(prog.done),
                         total: Double(max(prog.total, 1)))
                     Text(prog.name)
@@ -130,6 +130,7 @@ struct UI2RootContainer: View {
             }
         }
         .tint(themeStore.accentColor)
+        .expressiveTheme()
         .foregroundStyle(DesignTokens.ink)
         .onAppear {
             // 冷启即恢复播放设置（循环/音量/移调/音色模式），
@@ -162,6 +163,7 @@ struct UI2RootContainer: View {
                     .enabled(upThrough: .medium))
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
+                .expressiveTheme()
         }
         // 编辑页推倒重做为干净全屏页：全屏覆盖
         // 呈现（原 sheet），安全区由编辑页自身
@@ -170,6 +172,7 @@ struct UI2RootContainer: View {
             editorSheet(track)
                 .gradientBlurAppear()
                 .tint(themeStore.accentColor)
+                .expressiveTheme()
         }
         // 深层入口导航请求（空曲页磁贴/音轨菜单）：
         // 页级 kind 切 tab 并收播放页，面板级 kind
@@ -272,7 +275,7 @@ struct UI2RootContainer: View {
             } else {
                 VStack(spacing: 16) {
                     if !editorLoadFailed {
-                        ProgressView()
+                        AdaptiveProgressView()
                             .controlSize(.large)
                             .tint(DesignTokens.accent)
                     }

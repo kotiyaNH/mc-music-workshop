@@ -659,7 +659,7 @@ struct UI2WallpaperSettingsSection: View {
                     .scaledFont(size: 13, design: .monospaced, relativeTo: .subheadline)
                     .foregroundStyle(DesignTokens.inkSecondary)
             }
-            Slider(value: Binding(get: { value }, set: set),
+            AdaptiveSlider(value: Binding(get: { value }, set: set),
                    in: 0...100, step: 1,
                    onEditingChanged: { editing in
                        if !editing { commit() }

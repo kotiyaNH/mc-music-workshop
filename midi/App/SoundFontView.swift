@@ -1481,7 +1481,7 @@ struct SoundFontView: View {
             HStack(alignment: .top, spacing: 6) {
                 if engine.isLoadingSoundFont
                     || checkingItemID != nil {
-                    ProgressView()
+                    AdaptiveProgressView()
                         .controlSize(.small)
                         .tint(DesignTokens.accent)
                 }
@@ -1810,7 +1810,7 @@ struct SoundFontView: View {
         needsDownload: Bool, isSelected: Bool
     ) -> some View {
         if checkingItemID == item.id {
-            ProgressView()
+            AdaptiveProgressView()
                 .controlSize(.small)
                 .tint(DesignTokens.accent)
                 .accessibilityLabel(
@@ -1926,7 +1926,7 @@ struct SoundFontView: View {
                state?.isDownloading == true {
                 let progress = state?.progress ?? 0
                 HStack(spacing: 8) {
-                    ProgressView(value: progress)
+                    AdaptiveProgressView(value: progress)
                         .tint(DesignTokens.accent)
                     Text("\(Int(progress * 100))%")
                         .font(.caption2.monospacedDigit())
@@ -2101,7 +2101,7 @@ struct SoundFontView: View {
             if engine.isPreparing {
                 // 解析中 parsed 为空，别误报没开曲目
                 HStack(spacing: 6) {
-                    ProgressView()
+                    AdaptiveProgressView()
                         .controlSize(.small)
                         .tint(DesignTokens.accent)
                     caption("正在加载曲目…")

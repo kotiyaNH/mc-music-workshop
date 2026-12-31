@@ -915,7 +915,7 @@ struct UI2SearchSoundView: View {
         let filtering = filterKind != .all
         return VStack(spacing: 12) {
             if library.isLoading, library.tracks.isEmpty {
-                ProgressView()
+                AdaptiveProgressView()
                     .controlSize(.large)
                     .tint(DesignTokens.accent)
                 Text("正在加载曲库")

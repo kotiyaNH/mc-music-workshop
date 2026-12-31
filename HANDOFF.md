@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-31 · v27.8.51 build150 Expressive 主题切换（iOS only）
+- kotiya 给 https://github.com/edenkollcinaku/ExpressiveUI 并确认接入：设置→外观加第三张 Expressive 卡，点击全 App 切 Material 3 Expressive 组件，切回莫奈/单色恢复液态玻璃。锁死 1.0.0-beta.1（MIT，源码扫无网络/文件/凭据副作用），XcodeGen packages 引入，NOTICE 已署名。
+- 根注入 expressiveColors（种子=当前套装/自定义强调色，深浅派生）+expressiveMotion+toggleStyle(.expressive)+裸钮 text 钮；分段 GlassSegmented/Bar 走 Connected 组（有重选走 expressiveButton toggle 段保 Dock 震动/面板收起）、搜索 ExpressiveSearchBar、滑杆 AdaptiveSlider/CompactSlider 走 ExpressiveSlider、进度 wavy/LoadingIndicator、设置 chip FilterChip、模块卡 ExpressiveCard、按钮面 liquidGlassButton/Surface/Platter 切 Material 实底。表单 TextField 容器高不适配 56 字段未换（搜索已换），Alert 字段恒原生。
+- 只升 iOS build150（marketing 保持 27.8.51 与安卓对齐），安卓无改动不构建（versionName/vc 不动，preflight 版本门 env 覆盖跑，改脚本会触发安卓构建故不碰）。held-back release.yml 未带。未验：真机观感/几何挤压/发热。
+
 ## 2026-12-31 · v27.8.51 全页顶部胶囊轨道+渐变模糊恢复
 - kotiya真机截图（曲库专辑页）：最上面的胶囊和渐变模糊没了。根因：27.8.47拆套娃撤曲库/FloatingTopSegmented外层玻璃轨（showsTrack:false，只剩选中黑块+裸字）；GradientBlurScrim材质层此前为性能/防洗白被撤，只剩弱画布色渐变，封面锐利透到状态栏下。
 - 修（全页同修）：曲库单曲/歌单/专辑、工坊/搜索顶栏分段、次级GlassSegmented（播放面板/音色）全恢复玻璃轨，窄宽反算扣轨道内距（曲库-20、工坊-18，搜索已含12）；GradientBlurScrim恢复ultraThinMaterial+渐变蒙版真模糊+画布衬底，根层/设置/歌单工具单源一层不叠加防洗白，关命中不变。安卓分段走Mochi原生自带轨道未撤，只同步升版。

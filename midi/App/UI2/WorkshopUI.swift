@@ -1316,7 +1316,7 @@ struct UI2WorkshopView: View {
                         .scaledFont(size: 13, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(onCard)
                         .lineLimit(1)
-                    Slider(
+                    AdaptiveSlider(
                         value: Binding(
                             get: {
                                 previewScrub
@@ -1734,7 +1734,7 @@ struct UI2WorkshopView: View {
               .tint(onCard)
             }
             if session.isExporting {
-                ProgressView(value: session.exportProgress)
+                AdaptiveProgressView(value: session.exportProgress)
                     .tint(onCard)
                 HStack {
                     Text(session.exportStage)
@@ -3244,7 +3244,7 @@ struct UI2WorkshopView: View {
                 Text("音量")
                     .scaledFont(size: 11, relativeTo: .caption)
                     .foregroundStyle(onCard(0.6))
-                Slider(value: Binding(
+                AdaptiveSlider(value: Binding(
                     get: { volume },
                     set: {
                         session.setVolume($0,
@@ -3393,7 +3393,7 @@ struct UI2WorkshopView: View {
                     .labelsHidden()
                     .tint(colorScheme == .light ? DesignTokens.accent : DesignTokens.accentOnDark)
             }
-            Slider(value: Binding(
+            AdaptiveSlider(value: Binding(
                 get: { Double(session.side) },
                 set: { value in
                     session.side = min(2048, max(8,
@@ -4036,7 +4036,7 @@ struct UI2WorkshopView: View {
                     }
                 }
                 if session.isExporting || batchPreparing {
-                    ProgressView(
+                    AdaptiveProgressView(
                         value: session.exportProgress)
                         .tint(onCard)
                     Text(batchPreparing

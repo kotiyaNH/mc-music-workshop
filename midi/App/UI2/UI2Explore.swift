@@ -742,7 +742,7 @@ extension UI2ExploreView {
                            action: @escaping () -> Void) -> some View {
         VStack(spacing: DesignTokens.titleGap) {
             if loading {
-                ProgressView()
+                AdaptiveProgressView()
                     .controlSize(.large)
                     .tint(DesignTokens.accent)
             } else {

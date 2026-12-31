@@ -1224,7 +1224,7 @@ struct TrackContextSheet: View {
                     .font(.system(size: 14)).foregroundStyle(pal.secondary)
                     .frame(width: 22)
                 Text("音量").scaledFont(size: 14, relativeTo: .body).foregroundStyle(pal.text)
-                Slider(value: Binding(
+                AdaptiveSlider(value: Binding(
                     get: { Double(volume) },
                     set: { previewVolume = Float($0) }),
                        in: 0...1, onEditingChanged: { editing in

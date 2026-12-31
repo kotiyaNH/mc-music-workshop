@@ -1649,7 +1649,7 @@ struct WCMcFolderSection: View {
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 0)
             if store.isBusy {
-                ProgressView().tint(onCard)
+                AdaptiveProgressView().tint(onCard)
             }
         }
     }

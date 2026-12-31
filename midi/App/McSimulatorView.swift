@@ -198,7 +198,7 @@ struct McSimulatorModule: View {
                         Text("进度 \(Int(tickFloat).formatted()) / \(sim.totalTicks.formatted()) 步")
                             .scaledFont(size: 11, design: .monospaced, relativeTo: .caption)
                             .foregroundStyle(pal.secondary)
-                        Slider(
+                        AdaptiveSlider(
                             value: Binding(
                                 get: {
                                     sim.totalTicks > 0

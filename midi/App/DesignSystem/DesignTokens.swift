@@ -402,10 +402,14 @@ extension Color {
 /// 主题风格：莫奈彩色（默认）/ 黑白单色
 /// （纯黑白灰，封面保留彩色或灰度可选）。
 enum UI2ThemeStyle: String, CaseIterable, Identifiable {
-    case monet, mono
+    case monet, mono, expressive
     var id: String { rawValue }
     var label: String {
-        self == .monet ? "莫奈彩色" : "黑白单色"
+        switch self {
+        case .monet: return "莫奈彩色"
+        case .mono: return "黑白单色"
+        case .expressive: return "Expressive"
+        }
     }
 }
 
@@ -671,6 +675,7 @@ final class UI2ThemeStore: ObservableObject {
     }
 
     var isMono: Bool { style == .mono }
+    var isExpressive: Bool { style == .expressive }
     /// 黑白灰外观生效（单色风格或黑白灰套装）：
     /// 只驱动背景/文字/强调中性化，功能彩色不跟随
     var isMonoAppearance: Bool {

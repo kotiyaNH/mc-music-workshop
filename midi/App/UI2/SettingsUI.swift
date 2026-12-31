@@ -1,4 +1,5 @@
 import SwiftUI
+import ExpressiveUI
 import UniformTypeIdentifiers
 
 // MARK: - UI2 设置 Sheet + 引导页（全重写路4）
@@ -684,6 +685,37 @@ struct UI2SettingsSheet: View {
     private func chipRow<T: Hashable>(
         options: [(T, String)], selection: Binding<T>
     ) -> some View {
+        if themeStore.isExpressive {
+            ScrollView(.horizontal,
+                       showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(options, id: \.0) {
+                        option in
+                        ExpressiveFilterChip(
+                            LocalizedStringKey(option.1),
+                            selectedSystemImage:
+                                "checkmark",
+                            isSelected: Binding(
+                                get: {
+                                    selection.wrappedValue
+                                        == option.0
+                                },
+                                set: { isOn in
+                                    if isOn {
+                                        selection
+                                            .wrappedValue =
+                                            option.0
+                                    }
+                                }),
+                            shapes: .morphing)
+                    }
+                }
+                .frame(height: 48)
+            }
+            .scrollEdgeGradientBlur(
+                axis: .horizontal,
+                leading: 24, trailing: 24)
+        } else {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(options, id: \.0) { option in
@@ -711,6 +743,7 @@ struct UI2SettingsSheet: View {
             .frame(height: 44)
         }
         .scrollEdgeGradientBlur(axis: .horizontal, leading: 24, trailing: 24)
+        }
     }
 
     /// 等宽分段（主题模式三档）：同宽同高同胶囊轨，
@@ -719,6 +752,13 @@ struct UI2SettingsSheet: View {
     private func segmentedRow<T: Hashable>(
         options: [(T, String)], selection: Binding<T>
     ) -> some View {
+        if themeStore.isExpressive {
+            GlassSegmented(
+                options: options.map {
+                    (value: $0.0, title: $0.1)
+                },
+                selection: selection)
+        } else {
         HStack(spacing: 4) {
             ForEach(options, id: \.0) { option in
                 Button {
@@ -762,6 +802,7 @@ struct UI2SettingsSheet: View {
         .padding(4)
         .background(DesignTokens.cardStrong,
                     in: Capsule())
+        }
     }
 
     // MARK: 外观
@@ -776,6 +817,7 @@ struct UI2SettingsSheet: View {
             HStack(spacing: 16) {
                 styleCard(.monet)
                 styleCard(.mono)
+                styleCard(.expressive)
             }
             // 莫奈套装 + 自定义色（单色时禁用并注明）：
             // 点选整套生效（强调/次强调/底色倾向），
@@ -824,7 +866,7 @@ struct UI2SettingsSheet: View {
                         .scaledFont(size: 13, weight: .regular, design: .monospaced, relativeTo: .subheadline)
                         .foregroundStyle(DesignTokens.inkSecondary)
                 }
-                Slider(value: Binding(
+                AdaptiveSlider(value: Binding(
                     get: { desktop.config.blurPercent },
                     set: {
                         desktop.setBlurPercent(
@@ -862,12 +904,12 @@ struct UI2SettingsSheet: View {
     /// 选中描边走 accent（单色时即 ink）+ 右上对勾。
     private func styleCard(_ style: UI2ThemeStyle) -> some View {
         let selected = themeStore.style == style
-        let swatches: [Color] = style == .monet
-            ? [themeStore.accentColor,
+        let swatches: [Color] = style == .mono
+            ? [DesignTokens.ink, DesignTokens.inkSecondary,
+               DesignTokens.inkTertiary, DesignTokens.cardStrong]
+            : [themeStore.accentColor,
                themeStore.secondaryColor]
                 + MonetSuite.all.prefix(2).map(\.color)
-            : [DesignTokens.ink, DesignTokens.inkSecondary,
-               DesignTokens.inkTertiary, DesignTokens.cardStrong]
         return Button {
             themeStore.style = style
         } label: {
@@ -1104,7 +1146,7 @@ struct UI2SettingsSheet: View {
                 Text("主音量")
                     .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                     .foregroundStyle(DesignTokens.ink)
-                Slider(value: Binding(
+                AdaptiveSlider(value: Binding(
                     get: { Double(previewMasterVolume
                                   ?? engine.masterVolume) },
                     set: { previewMasterVolume = Float($0) }),

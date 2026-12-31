@@ -407,7 +407,7 @@ struct UI2StudioView: View {
     private var emptyLibrary: some View {
         VStack(spacing: 18) {
             if library.isLoading {
-                ProgressView()
+                AdaptiveProgressView()
                     .controlSize(.large)
                     .tint(DesignTokens.accent)
             }

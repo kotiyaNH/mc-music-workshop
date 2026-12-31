@@ -1,4 +1,5 @@
 import SwiftUI
+import ExpressiveUI
 
 /// 优雅动画开关（DesktopStore.config.elegantMotion）的
 /// 统一闸门：关 = 所有 UI2 过渡/滑块/淡入瞬时完成，
@@ -100,10 +101,21 @@ extension View {
 /// 禁止 ultraThinMaterial 糊弄 Dock/顶部胶囊）。
 extension View {
     /// 玻璃面：glassEffect + 0.5pt 白 0.18 高光内描边
+    @ViewBuilder
     func liquidGlassSurface<S: Shape>(in shape: S,
                                       interactive: Bool = false,
                                       clear: Bool = false)
         -> some View {
+        if UI2ThemeStore.shared.isExpressive {
+            // Expressive：Material 实底面代玻璃
+            self
+                .background(shape.fill(
+                    DesignTokens.cardStrong))
+                .overlay(shape.stroke(
+                    DesignTokens.glassStroke,
+                    lineWidth: 1)
+                    .allowsHitTesting(false))
+        } else {
         self
             .glassEffect(clear
                          ? (interactive
@@ -125,6 +137,7 @@ extension View {
             // 性能：玻璃面不再自带阴影（23 处实例滚动
             // 时逐块离屏阴影合成）；深度靠玻璃本体+
             // 高光描边，Dock 另有色雾垫底。
+        }
     }
 
     /// 按钮液态玻璃单源（27.8.42）：tint 玻璃
@@ -136,10 +149,25 @@ extension View {
     /// tint 为 nil = 无色 regular 玻璃；有 tint
     /// 先垫 tint 72% 保字对比、玻璃再 tint
     /// 同色折射，不再纯黑/纯白实底冒充。
+    @ViewBuilder
     func liquidGlassButton<S: Shape>(
         in shape: S, tint: Color? = nil,
         interactive: Bool = true
     ) -> some View {
+        if UI2ThemeStore.shared.isExpressive {
+            // Expressive 按钮面单源：Material
+            // 实底（tint 恒全色、primaryFill 即
+            // 强调实底）+ outline 发丝，无玻璃
+            // 折射；按压 ripple 由按钮样式层
+            // expressiveStateLayer 承担。
+            self
+                .background(shape.fill(
+                    tint ?? DesignTokens.cardStrong))
+                .overlay(shape.stroke(
+                    DesignTokens.glassStroke,
+                    lineWidth: 1)
+                    .allowsHitTesting(false))
+        } else {
         self
             .background {
                 if let tint {
@@ -165,6 +193,7 @@ extension View {
                     endPoint: .bottomTrailing),
                 lineWidth: 0.5)
                 .allowsHitTesting(false))
+        }
     }
 
     /// 选中态滑块：tint 玻璃代纯黑实底
@@ -263,7 +292,19 @@ struct GlassSearchField: View {
     var inkSecondary: Color = DesignTokens.inkSecondary
     var onFocusChange: ((Bool) -> Void)? = nil
     @FocusState private var focused: Bool
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     var body: some View {
+        if themeStore.isExpressive {
+            ExpressiveSearchBar(
+                text: $query,
+                placeholder: LocalizedStringKey(
+                    placeholder))
+                .focused($focused)
+                .onChange(of: focused) { _, v in
+                    onFocusChange?(v)
+                }
+        } else {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .semibold))
@@ -299,6 +340,7 @@ struct GlassSearchField: View {
                    landscape: landscape))
         .liquidGlassSurface(in: Capsule(),
                             interactive: true)
+        }
     }
 }
 
@@ -685,7 +727,7 @@ struct WhiteCircleButton: View {
                         DesignTokens.primaryInk)
                     .opacity(isLoading ? 0 : 1)
                 if isLoading {
-                    ProgressView()
+                    AdaptiveProgressView()
                         .controlSize(.large)
                         .tint(DesignTokens.primaryInk)
                 }
@@ -773,6 +815,8 @@ struct BentoGlassTile: View {
 struct GlassSegmented<T: Hashable>: View {
     let options: [(value: T, title: String)]
     @Binding var selection: T
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
@@ -781,6 +825,15 @@ struct GlassSegmented<T: Hashable>: View {
         // 空选项不留死胶囊；单选项禁用点按（点了无变化）
         if options.isEmpty {
             EmptyView()
+        } else if themeStore.isExpressive {
+            ExpressiveConnectedButtonGroup(
+                selection: $selection,
+                options: options.map {
+                    .init(value: $0.value,
+                          label: LocalizedStringKey(
+                              $0.title))
+                })
+                .expressiveMinimumInteractiveSize(0)
         } else {
         HStack(spacing: 2) {
             ForEach(options, id: \.value) { option in
@@ -1037,7 +1090,20 @@ extension View {
 /// 边缘高光渐变描边 + 柔和投影。只长相不命中。
 struct GlassPlatter<S: Shape>: View {
     let shape: S
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     var body: some View {
+        if themeStore.isExpressive {
+            shape
+                .fill(DesignTokens.cardStrong)
+                .overlay(shape.stroke(
+                    DesignTokens.glassStroke,
+                    lineWidth: 1))
+                .shadow(color: DesignTokens.shadow,
+                        radius: 12, x: 0, y: 4)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
         shape
             .fill(DesignTokens.barGlassTint)
             .glassEffect(.regular, in: shape)
@@ -1053,6 +1119,7 @@ struct GlassPlatter<S: Shape>: View {
                     radius: 12, x: 0, y: 4)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        }
     }
 }
 
@@ -1094,11 +1161,16 @@ struct GlassSegmentedBar<T: Hashable>: View {
     /// （27.8.51 kotiya 真机要求恢复，撤轨后
     /// 顶部只剩选中黑块、未选中段裸字）。
     var showsTrack = true
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     @Namespace private var ns
     @Environment(\.accessibilityReduceMotion)
     private var reduceMotion
 
     var body: some View {
+        if themeStore.isExpressive {
+            expressiveBar
+        } else {
         // 27.8.18 底衬走 background 跟随内容宽：
         // 旧 ZStack 里 Capsule().fill 贪宽撑满提议
         // 宽度，胶囊钻到左右圆钮底下重叠挤压
@@ -1118,6 +1190,75 @@ struct GlassSegmentedBar<T: Hashable>: View {
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
             UI2Motion.sliderCurve), value: selection)
+        }
+    }
+
+    /// Expressive 分段栏：无重选走官方
+    /// Connected 组；有重选（Dock 震动/
+    /// 播放面板收起）走 expressiveButton
+    /// toggle 段自组行，点已选段仍回调。
+    @ViewBuilder
+    private var expressiveBar: some View {
+        let size: ExpressiveToggleButtonStyle.Size =
+            height >= 52 ? .medium : .small
+        if onReselect == nil {
+            ExpressiveConnectedButtonGroup(
+                selection: $selection,
+                size: size,
+                options: options.map { option in
+                    .init(
+                        value: option.value,
+                        label: LocalizedStringKey(
+                            option.label),
+                        systemImage: option.systemImage,
+                        showsLabel:
+                            option.title != nil)
+                })
+                .expressiveMinimumInteractiveSize(0)
+                .frame(
+                    width: segmentWidth.map {
+                        $0 * CGFloat(options.count)
+                    },
+                    height: height)
+        } else {
+            HStack(spacing: 2) {
+                ForEach(options, id: \.value) {
+                    option in
+                    Toggle(isOn: Binding(
+                        get: {
+                            selection == option.value
+                        },
+                        set: { isOn in
+                            if isOn {
+                                selection = option.value
+                            } else {
+                                onReselect?()
+                            }
+                        })) {
+                        Group {
+                            if let title = option.title {
+                                Text(title)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(
+                                        0.75)
+                            } else if let image =
+                                        option.systemImage {
+                                Image(systemName: image)
+                            }
+                        }
+                        .frame(width: segmentWidth)
+                        .frame(maxWidth:
+                            segmentWidth == nil
+                                ? .infinity : nil)
+                    }
+                    .toggleStyle(.expressiveButton(
+                        .filled, size: size))
+                    .accessibilityLabel(option.label)
+                }
+            }
+            .expressiveMinimumInteractiveSize(0)
+            .frame(height: height)
+        }
     }
 
     private func segmentButton(_ option: Option)

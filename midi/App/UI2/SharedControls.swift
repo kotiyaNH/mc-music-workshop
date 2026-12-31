@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import ExpressiveUI
 
 // MARK: - 时间格式化（旧 Stores.swift 删除后迁入，口径不变）
 
@@ -81,7 +82,25 @@ struct PhoneModule<Content: View, Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder var content: () -> Content
 
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     var body: some View {
+        if themeStore.isExpressive {
+            ExpressiveCard(.filled) {
+                VStack(alignment: .leading,
+                       spacing: DesignTokens.titleGap) {
+                    PhoneModuleHeader(
+                        title: title,
+                        summary: summary) {
+                        trailing()
+                    }
+                    content()
+                }
+                .padding(DesignTokens.gap)
+                .frame(maxWidth: .infinity,
+                       alignment: .leading)
+            }
+        } else {
         VStack(alignment: .leading,
                spacing: DesignTokens.titleGap) {
             PhoneModuleHeader(title: title, summary: summary) {
@@ -100,6 +119,7 @@ struct PhoneModule<Content: View, Trailing: View>: View {
             style: .continuous)
             .stroke(DesignTokens.glassStroke,
                     lineWidth: DesignTokens.glassStrokeWidth))
+        }
     }
 }
 
@@ -313,7 +333,7 @@ func coreGlobalTimbreLabel(_ engine: CorePlayer) -> String {
 struct PreparingPlaybackIndicator: View {
     var color: Color
     var body: some View {
-        ProgressView()
+        AdaptiveProgressView()
             .controlSize(.small)
             .tint(color)
             .accessibilityLabel("准备中")
@@ -530,6 +550,8 @@ struct CompactSlider: View {
     let range: ClosedRange<Double>
     let tint: Color
     var onEditingChanged: ((Bool, Double) -> Void)? = nil
+    @ObservedObject private var themeStore =
+        UI2ThemeStore.shared
     @State private var engaged = false
     @State private var rejected = false
     private var percentText: String {
@@ -541,6 +563,16 @@ struct CompactSlider: View {
         return "\(pct)%"
     }
     var body: some View {
+        if themeStore.isExpressive {
+            ExpressiveSlider(
+                value: $value, in: range,
+                onEditingChanged: { editing in
+                    onEditingChanged?(editing, value)
+                })
+                .frame(height: 48)
+                .padding(.vertical, -12)
+                .accessibilityValue(percentText)
+        } else {
         GeometryReader { geo in
             let width = max(1, geo.size.width - 16)
             // 非有限 value 钳到起点，防 NaN 宽度塌布局
@@ -622,6 +654,7 @@ struct CompactSlider: View {
             @unknown default: break
             }
             onEditingChanged?(false, value)
+        }
         }
     }
 
