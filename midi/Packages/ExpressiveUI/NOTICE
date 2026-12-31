@@ -1,0 +1,190 @@
+ExpressiveUI
+Copyright (c) 2026 Eden Kollcinaku
+
+This product includes software developed by The Android Open Source Project.
+
+Parts of this library are Swift ports of Google's own implementations, which are
+licensed under the Apache License, Version 2.0. A copy of that licence is in
+LICENSE-APACHE-2.0.
+
+    Copyright 2023-2026 The Android Open Source Project
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use these files except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+The files below are derived from that work. Every one of them has been translated from
+Kotlin to Swift and adapted to SwiftUI's layout and animation model, so none is a
+verbatim copy; where behaviour was deliberately left out or changed, the file's own
+documentation says so.
+
+Derived from androidx.compose.material3.carousel, and from the pager, fling and stretch it
+stands on (androidx.compose.foundation, androidx.compose.animation, android.widget.EdgeEffect):
+
+    Sources/ExpressiveUI/Components/Carousel/CarouselArrangement.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselKeyline.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselKeylines.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselMetrics.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselMotion.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselScroller.swift
+    Sources/ExpressiveUI/Components/Carousel/CarouselStrategy.swift
+    Sources/ExpressiveUI/Components/Carousel/ExpressiveCarousel.swift (per-item layout)
+    Sources/ExpressiveUI/Components/Carousel/ExpressiveCarouselItemInfo.swift
+    Sources/ExpressiveUI/Components/Carousel/ExpressiveCarouselParallax.swift
+    Sources/ExpressiveUI/Components/Carousel/ExpressiveCarouselState.swift
+
+Derived from androidx.compose.material3 (AlertDialog, AppBar, AppBarColumn, AppBarDsl,
+AppBarRow, Badge, BottomSheet, BottomSheetScaffold, ButtonGroup, CalendarModel, Card, Checkbox,
+Chip, DateInput, DatePicker, DateRangeInput, DateRangePicker, ExposedDropdownMenu,
+FloatingActionButton, FloatingActionButtonMenu, FloatingToolbar, HorizontalCenterOptically,
+ListItem, ListItemDefaults, Menu, NavigationBar, NavigationItem, NavigationRail,
+OutlinedTextField, RadioButton, Scaffold, ScrollField, Scrollbar, SearchBar, SheetDefaults,
+ShortNavigationBar, Slider, Snackbar, SnackbarHost, SwipeToDismissBox, Switch, Tab, TabRow,
+TextFieldDefaults, TimePicker, TimePickerDialog, Tooltip, WideNavigationRail,
+WideNavigationRailState, internal.BasicTooltip, internal.CircularWavyProgressModifiers,
+internal.Elevation, internal.LinearWavyProgressModifiers, internal.MenuPosition,
+internal.TextFieldImpl, pulltorefresh):
+
+    Sources/ExpressiveUI/Components/AppBar/ExpressiveBottomAppBar.swift
+    Sources/ExpressiveUI/Components/AppBar/ExpressiveTopAppBar.swift
+    Sources/ExpressiveUI/Components/AppBar/ExpressiveTopAppBarLayout.swift
+    Sources/ExpressiveUI/Components/AppBar/ExpressiveTopAppBarState.swift
+    Sources/ExpressiveUI/Components/Badge/ExpressiveBadge.swift (placement)
+    Sources/ExpressiveUI/Components/Buttons/ExpressiveButtonGroupLayout.swift
+    Sources/ExpressiveUI/Components/Buttons/ExpressiveOpticalCentring.swift
+    Sources/ExpressiveUI/Components/Chip/ExpressiveChipLayout.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerCalendar.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerHeader.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerInput.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerLayout.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerLocale.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerModeSwitch.swift
+    Sources/ExpressiveUI/Components/DatePicker/DatePickerMonthModel.swift
+    Sources/ExpressiveUI/Components/Dialog/ExpressiveAlert.swift
+    Sources/ExpressiveUI/Components/Dialog/ExpressiveDialog.swift
+    Sources/ExpressiveUI/Components/Dropdown/ExpressiveDropdownPosition.swift
+    Sources/ExpressiveUI/Components/FAB/ExpressiveExtendedFAB.swift
+    Sources/ExpressiveUI/Components/FAB/ExpressiveFABMenu.swift
+    Sources/ExpressiveUI/Components/FAB/ExpressiveFABVisibility.swift
+    Sources/ExpressiveUI/Components/FAB/ExpressiveToggleFAB.swift
+    Sources/ExpressiveUI/Components/List/ExpressiveListItemGeometry.swift
+    Sources/ExpressiveUI/Components/List/ExpressiveListItemStyle.swift
+    Sources/ExpressiveUI/Components/Menu/ExpressiveMenuAnchorPosition.swift
+    Sources/ExpressiveUI/Components/Navigation/ExpressiveModalWideNavigationRail.swift
+    Sources/ExpressiveUI/Components/Navigation/ExpressiveNavigationContainer.swift (the short bar's row)
+    Sources/ExpressiveUI/Components/Navigation/ExpressiveNavigationItemGeometry.swift
+    Sources/ExpressiveUI/Components/Navigation/ExpressiveWideNavigationRail.swift
+    Sources/ExpressiveUI/Components/Navigation/ExpressiveWideNavigationRailState.swift
+    Sources/ExpressiveUI/Components/Progress/ExpressiveCircularWave.swift
+    Sources/ExpressiveUI/Components/Progress/ExpressiveLinearWave.swift
+    Sources/ExpressiveUI/Components/PullToRefresh/ExpressivePullToRefresh.swift
+    Sources/ExpressiveUI/Components/PullToRefresh/ExpressivePullToRefreshIndicator.swift
+    Sources/ExpressiveUI/Components/Scaffold/ExpressiveScaffold.swift
+    Sources/ExpressiveUI/Components/ScrollField/ExpressiveScrollField.swift
+    Sources/ExpressiveUI/Components/Scrollbar/ExpressiveScrollbar.swift
+    Sources/ExpressiveUI/Components/Search/ExpressiveSearchAppBarScroll.swift
+    Sources/ExpressiveUI/Components/Search/ExpressiveSearchGeometry.swift
+    Sources/ExpressiveUI/Components/Selection/ExpressiveCheckbox.swift
+    Sources/ExpressiveUI/Components/Selection/ExpressiveRadioButton.swift
+    Sources/ExpressiveUI/Components/Sheet/ExpressiveSheetGeometry.swift
+    Sources/ExpressiveUI/Components/Slider/ExpressiveSliderGeometry.swift
+    Sources/ExpressiveUI/Components/Slider/ExpressiveSliderTouch.swift
+    Sources/ExpressiveUI/Components/Slider/ExpressiveSliderValues.swift
+    Sources/ExpressiveUI/Components/Snackbar/ExpressiveSnackbar.swift
+    Sources/ExpressiveUI/Components/Snackbar/ExpressiveSnackbarHost.swift
+    Sources/ExpressiveUI/Components/SwipeToDismiss/ExpressiveSwipeToDismissState.swift
+    Sources/ExpressiveUI/Components/Switch/ExpressiveSwitch.swift (thumb placement and colours)
+    Sources/ExpressiveUI/Components/Tabs/ExpressiveTabGeometry.swift
+    Sources/ExpressiveUI/Components/TextField/ExpressiveTextFieldColors.swift
+    Sources/ExpressiveUI/Components/TextField/ExpressiveTextFieldDecoration.swift
+    Sources/ExpressiveUI/Components/TextField/ExpressiveTextFieldGeometry.swift
+    Sources/ExpressiveUI/Components/TextField/ExpressiveTextFieldLayout.swift
+    Sources/ExpressiveUI/Components/TimePicker/ExpressiveTimeInput.swift
+    Sources/ExpressiveUI/Components/TimePicker/ExpressiveTimePicker.swift
+    Sources/ExpressiveUI/Components/TimePicker/ExpressiveTimePickerDialog.swift
+    Sources/ExpressiveUI/Components/TimePicker/ExpressiveTimePickerState.swift
+    Sources/ExpressiveUI/Components/TimePicker/ExpressiveTimeScroll.swift
+    Sources/ExpressiveUI/Components/TimePicker/TimeInputEditing.swift
+    Sources/ExpressiveUI/Components/TimePicker/TimePickerClock.swift
+    Sources/ExpressiveUI/Components/TimePicker/TimePickerDial.swift
+    Sources/ExpressiveUI/Components/TimePicker/TimePickerDisplay.swift
+    Sources/ExpressiveUI/Components/Toolbar/ExpressiveAppBarRow.swift
+    Sources/ExpressiveUI/Components/Toolbar/ExpressiveToolbarExpansion.swift
+    Sources/ExpressiveUI/Components/Toolbar/ExpressiveToolbarLayout.swift
+    Sources/ExpressiveUI/Components/Toolbar/ExpressiveToolbarScrollBehavior.swift
+    Sources/ExpressiveUI/Components/Tooltip/ExpressiveTooltip.swift
+    Sources/ExpressiveUI/Components/Tooltip/ExpressiveTooltipPosition.swift
+    Sources/ExpressiveUI/Components/Tooltip/ExpressiveTooltipPresentation.swift
+    Sources/ExpressiveUI/Components/Tooltip/ExpressiveTooltipState.swift
+    Sources/ExpressiveUI/Theme/ExpressiveBarSettling.swift
+    Sources/ExpressiveUI/Theme/ExpressiveSurface.swift (elevation per state and its timing)
+
+Derived from AnchoredDraggable and SnapFlingBehavior in androidx.compose.foundation.gestures, and
+from SpringSimulation and FloatDecayAnimationSpec in androidx.compose.animation.core:
+
+    Sources/ExpressiveUI/Components/Sheet/ExpressiveAnchoredDraggable.swift
+    Sources/ExpressiveUI/Components/SwipeToDismiss/ExpressiveSwipeToDismissState.swift
+
+Derived from androidx.compose.foundation.pager (the fling and where it snaps to):
+
+    Sources/ExpressiveUI/Components/ScrollField/ExpressiveScrollFieldWheel.swift
+
+Derived from androidx.graphics.shapes:
+
+    Sources/ExpressiveUI/Shapes/ExpressiveCornerRounding.swift
+    Sources/ExpressiveUI/Shapes/ExpressiveCubic.swift
+    Sources/ExpressiveUI/Shapes/ExpressiveMorph.swift
+    Sources/ExpressiveUI/Shapes/ExpressiveRoundedPolygon.swift
+
+Derived from androidx.compose.material3.MaterialShapes, and from the figures it publishes:
+
+    Sources/ExpressiveUI/Shapes/ExpressiveMaterialShapes.swift
+    Sources/ExpressiveUI/Components/Progress/ExpressiveMaterialShape.swift
+
+Derived from androidx.compose.material3.internal.colorUtil:
+
+    Sources/ExpressiveUI/Theme/ExpressiveHCT.swift
+
+Derived from RippleShader and RippleAnimationSession in android.graphics.drawable:
+
+    Sources/ExpressiveUI/Theme/ExpressiveStateLayer.swift (the ripple's timing and falloff)
+
+Derived from CubicBezierEasing in androidx.compose.animation.core:
+
+    Sources/ExpressiveUI/Components/Progress/ExpressiveCubicBezier.swift
+
+Derived from Material Components for Android (com.google.android.material.transition, 1.10.0):
+
+    Sources/ExpressiveUI/Transitions/ExpressiveContainerTransformGeometry.swift
+    Sources/ExpressiveUI/Transitions/ExpressiveTransitionFrame.swift
+
+Derived from OffsetMappingCalculator, TransformedTextFieldState and TextFieldBuffer in
+androidx.compose.foundation.text.input:
+
+    Sources/ExpressiveUI/Components/TextField/ExpressiveOutputTransformation.swift
+
+Modelled on androidx.compose.material3.adaptive and androidx.compose.material3.adaptive.navigationsuite,
+written from a description of how they behave and not from their source:
+
+    Sources/ExpressiveUI/Components/Adaptive/ExpressivePaneLayout.swift
+    Sources/ExpressiveUI/Components/Adaptive/ExpressivePaneMotion.swift
+    Sources/ExpressiveUI/Components/Adaptive/ExpressivePaneNavigator.swift
+    Sources/ExpressiveUI/Components/Adaptive/ExpressivePaneScaffold.swift
+    Sources/ExpressiveUI/Components/Adaptive/ExpressiveNavigationSuite.swift
+    Sources/ExpressiveUI/Components/Adaptive/ExpressiveNavigationSuiteScaffold.swift
+
+Elsewhere in the library the measurements, durations, easing curves and colour roles are
+taken from the published Material 3 design tokens. Those are used as the specification
+states them rather than copied as code.
+
+"Material Design" is a trademark of Google LLC. ExpressiveUI is an independent
+implementation of a publicly documented specification, and is not affiliated with,
+endorsed by, or sponsored by Google.

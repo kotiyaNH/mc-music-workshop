@@ -1,8 +1,7 @@
 name: MIDIPlayer
 packages:
   ExpressiveUI:
-    url: https://github.com/edenkollcinaku/ExpressiveUI.git
-    exactVersion: "1.0.0-beta.1"
+    path: Packages/ExpressiveUI
 options:
   bundleIdPrefix: ci.kz.kotiya
   deploymentTarget:
