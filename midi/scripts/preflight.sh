@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.52}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-151}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-116}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.53}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-152}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-117}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1648,6 +1648,14 @@ grep -q "isOwnWorkshopPackStem" midi/android/app/src/main/java/ci/kz/kotiya/midi
 grep -q "isOwnWorkshopPackStem" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓弹窗自有旧包过滤丢失（确认灰死回归）"
 grep -q "isOwnWorkshopPackStem" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS自有旧包认亲丢失（重复注入回归）"
 grep -q "isOwnWorkshopPackStem" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS已有函数自有包过滤丢失（重复注入回归）"
+# 27.8.53 kotiya真机：塔不能批量、结构方块全叫音乐、
+# 函数批量5首卡加载资源。智能结构名+塔批量+批量桶下限
+grep -q "smartStructureName" midi/App/WorkshopCore/WorkshopEngine.swift || bad "iOS智能结构名丢失（全叫音乐回归）"
+grep -q "fun effectiveStructureName" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/MusicExporter.kt || bad "安卓智能结构名丢失"
+grep -q "injectTowerBatch" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS塔批量注入丢失"
+grep -q "startBatchTowerExport" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓塔批量注入丢失"
+grep -q "max(opt.bucketLineCap, 4000)" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS函数批量桶下限丢失（卡加载回归）"
+grep -q "maxOf(bucketLineCap, 4000)" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓函数批量桶下限丢失"
 grep -q "重复注入：存档里已有工坊旧包" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "重复注入替换明示丢失"
 grep -qF 'options: toolbarOptions,' midi/App/UI2/UI2Studio.swift || bad "底部长胶囊五入口单条丢失（三加二分组回归）"
 grep -q "toolbarOptions" midi/App/UI2/UI2Studio.swift || bad "长胶囊五入口丢失"

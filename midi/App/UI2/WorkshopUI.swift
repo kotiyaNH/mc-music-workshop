@@ -329,7 +329,7 @@ enum UI2PipelineMethod: String, CaseIterable, Identifiable {
         case .functionPack:
             return "只导出 .mcpack 文件，不注入存档"
         case .towerInject:
-            return "命令方块塔注入已有存档副本"
+            return "命令方块塔注入已有存档副本，勾多首批量注入"
         case .world:
             return "新建世界，塔已预生成；网易 zip 与国际 .mcworld 都可选，不按语法过滤"
         case .structure:
@@ -4475,7 +4475,7 @@ struct UI2WorkshopView: View {
     private func exportDisabled(
         _ kind: WCExportKind
     ) -> Bool {
-        if kind == .structure,
+        if (kind == .structure || kind == .injectSave),
            batchSelectedTracks.count >= 2 {
             return session.isExporting || batchPreparing
         }
@@ -4543,7 +4543,11 @@ struct UI2WorkshopView: View {
                              && batchSelectedTracks.count >= 2
                              ? "结构文件 .mcstructure"
                                + "（批量 \(batchSelectedTracks.count) 首）"
-                             : kind.label)
+                             : kind == .injectSave
+                               && batchSelectedTracks.count >= 2
+                               ? "塔批量注入存档"
+                                 + "（\(batchSelectedTracks.count) 首）"
+                               : kind.label)
                             .scaledFont(size: 15, weight: .bold, relativeTo: .body)
                         if primary {
                             Text("主路")
@@ -4614,6 +4618,11 @@ struct UI2WorkshopView: View {
         if kind == .structure,
            batchSelectedTracks.count >= 2 {
             startBatchStructure()
+            return
+        }
+        if kind == .injectSave,
+           batchSelectedTracks.count >= 2 {
+            startBatchTowerInject()
             return
         }
         if kind.isFunctionKind,
@@ -4724,6 +4733,108 @@ struct UI2WorkshopView: View {
                         items: items,
                         destination: destination,
                         fileName: fileName)
+                }
+            }
+        }
+    }
+
+    /// 塔批量注入：01 勾选多首，解析后选存档，
+    /// 一次注入同一副本（结构名/坐标自动错开）。
+    private func startBatchTowerInject() {
+        let tracks = batchSelectedTracks
+        guard tracks.count >= 2 else {
+            session.setStatus(
+                "塔批量注入至少勾选 2 首歌", .warning)
+            return
+        }
+        if session.interceptSyntaxWarning(
+            kind: .injectSave) { return }
+        guard !session.isExporting, !batchPreparing else {
+            return
+        }
+        batchPreparing = true
+        pendingCardTitle =
+            "\(tracks.count) 首歌塔批量注入"
+        pendingCardDurationTicks = nil
+        pendingCardOriginalBytes = nil
+        pendingCardTargetSaveName = nil
+        pendingCardIncomingEncryption = nil
+        let titles = tracks.map { batchTitle($0) }
+        let baseOpt = session.options(for: .injectSave)
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                () -> [(song: WCSong, opt: WCOptions)] in
+                try zip(tracks, titles).map { track, title in
+                    let parsed = try CoreLibrary.parse(
+                        track: track)
+                    let song = WCWorkshopSongFactory.make(
+                        track: track, title: title,
+                        parsed: parsed)
+                    var opt = baseOpt
+                    opt.title = title
+                    opt.commandName = ""
+                    opt.mutedChannels = []
+                    opt.soundOverrides = [:]
+                    opt.channelVolumes = [:]
+                    opt.transpose = 0
+                    opt.layerEnabled = false
+                    return (song: song, opt: opt)
+                }
+            }
+            await MainActor.run {
+                batchPreparing = false
+                switch result {
+                case .failure(let error):
+                    session.setStatus(
+                        "塔批量解析失败："
+                            + error.localizedDescription,
+                        .error)
+                case .success(let items):
+                    let types = [UTType.zip,
+                        UTType(importedAs:
+                            "ci.kz.kotiya.mcworld")]
+                    DocumentPicker.shared.present(
+                        types: types,
+                        allowsMultiple: false
+                    ) { pick in
+                        switch pick {
+                        case .success(let urls):
+                            guard let url = urls.first
+                            else { return }
+                            pendingCardTargetSaveName =
+                                url.lastPathComponent
+                            pendingCardOriginalBytes =
+                                (try? url.resourceValues(
+                                    forKeys: [.fileSizeKey]))?
+                                    .fileSize
+                            let ext = url.pathExtension
+                                .lowercased() == "mcworld"
+                                ? "mcworld" : "zip"
+                            let base = WCEngine
+                                .sanitizeFileBase(
+                                    url.deletingPathExtension()
+                                        .lastPathComponent,
+                                    fallback: "存档")
+                            session.injectTowerBatch(
+                                saveURL: url,
+                                destination:
+                                    exportDestination(
+                                        fileName: base
+                                            + "-塔批量注入."
+                                            + ext),
+                                items: items,
+                                outputExtension: ext)
+                        case .failure(let error):
+                            if (error as NSError).code
+                                != NSUserCancelledError {
+                                session.setStatus(
+                                    "导出失败："
+                                        + error
+                                            .localizedDescription,
+                                    .error)
+                            }
+                        }
+                    }
                 }
             }
         }

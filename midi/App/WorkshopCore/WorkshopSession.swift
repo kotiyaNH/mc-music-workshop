@@ -742,6 +742,53 @@ final class WCWorkshopSession: ObservableObject {
     }
 
 
+    /// 塔批量注入：勾多首一次注入同一存档副本，
+    /// 每首结构名/坐标/背包格自动错开。
+    func injectTowerBatch(
+        saveURL: URL, destination: URL,
+        items: [(song: WCSong, opt: WCOptions)],
+        outputExtension: String = "zip"
+    ) {
+        if isExporting { return }
+        guard items.count >= 2 else {
+            setStatus("塔批量注入至少勾选 2 首歌", .warning)
+            return
+        }
+        if interceptSyntaxWarning(
+            kind: .injectSave,
+            context: "tower-batch:" + items.map(\.song.id)
+                .joined(separator: ",")) { return }
+        let ext = outputExtension.lowercased() == "mcworld"
+            ? "mcworld" : "zip"
+        let base = WCEngine.sanitizeFileBase(
+            saveURL.deletingPathExtension().lastPathComponent,
+            fallback: "存档")
+        let style = commandStyle
+        let fingerprint = WCOptions.batchReceiptFingerprint(
+            kind: .injectSave,
+            entries: items.map {
+                "\($0.song.id)\u{1e}\($0.opt.title)\u{1e}"
+            },
+            shared: items[0].opt)
+        runExport(
+            fingerprint: fingerprint,
+            onSuccess: { [weak self] in
+                self?.saveEncryptionUserEdited = false
+            }) { token, progress in
+            let receipt = try WCInjector.injectTowerBatch(
+                saveURL: saveURL, outputURL: destination,
+                items: items, commandStyle: style,
+                fileName: "", onProgress: progress,
+                cancel: token)
+            var named = receipt
+            let zipName = WCExportKind.injectSave.fileName(
+                base: base, syntax: receipt.syntax)
+            named.fileName = ext == "zip" ? zipName
+                : String(zipName.dropLast(4)) + ".mcworld"
+            return named
+        }
+    }
+
     /// 批量结构导出：items 已解析，每首各自 title，
     /// 声部/移调按原曲（调用方已清混音设置）。
     func exportBatchStructure(

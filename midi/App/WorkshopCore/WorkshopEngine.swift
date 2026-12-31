@@ -655,12 +655,29 @@ enum WCEngine {
         return cleaned.isEmpty ? "mystructure:music" : cleaned
     }
 
+    /// 智能结构名：没手填（空/旧默认「音乐」）时按曲名
+    /// 派生 mystructure:<曲名>，逐首注入模板键互不
+    /// 覆盖、结构方块各是各的歌；手填了尊重手填。
+    static func smartStructureName(title: String) -> String {
+        let segment = sanitizeStructureName(
+            title.replacingOccurrences(of: ":", with: "_"))
+        let name = segment == "mystructure:music"
+            ? "music" : segment
+        return "mystructure:" + String(name.prefix(48))
+    }
+
     static func effectiveStructureName(_ opt: WCOptions,
                                        presetFirst: Bool = false) -> String {
         if presetFirst, !opt.inventoryPreset.structureName.isEmpty {
             return sanitizeStructureName(opt.inventoryPreset.structureName)
         }
-        return sanitizeStructureName(opt.structureName)
+        let raw = opt.structureName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || raw == "mystructure:音乐"
+            || raw == "mystructure:music" || raw == "音乐" {
+            return smartStructureName(title: opt.title)
+        }
+        return sanitizeStructureName(raw)
     }
 
     // MARK: - 布局

@@ -429,6 +429,7 @@ enum WCExporter {
         }
         var entries: [WCZip.Entry] = []
         var usedNames: Set<String> = []
+        var usedStructureNames: Set<String> = []
         var totalBlocks = 0
         var totalEvents = 0
         var maxSize = [0, 0, 0]
@@ -446,8 +447,21 @@ enum WCExporter {
             let span = 1.0 / Double(items.count)
             onProgress(base, "批量结构 \(index + 1)/"
                 + "\(items.count)《\(item.opt.title)》…")
+            // 每首结构名按曲名派生且批内唯一，导入后
+            // 结构方块各是各的歌，不再全叫「音乐」。
+            var itemOpt = item.opt
+            var sName = WCEngine.effectiveStructureName(itemOpt)
+            var sSuffix = 2
+            while usedStructureNames.contains(sName) {
+                sName = WCEngine.effectiveStructureName(itemOpt)
+                    + "-\(sSuffix)"
+                sSuffix += 1
+            }
+            usedStructureNames.insert(sName)
+            itemOpt.structureName = sName
+            itemOpt.inventoryPreset.structureName = ""
             let data = try buildStructure(
-                song: item.song, opt: item.opt,
+                song: item.song, opt: itemOpt,
                 onProgress: { fraction, _ in
                     onProgress(base + fraction * span * 0.9,
                                "批量结构 \(index + 1)/"

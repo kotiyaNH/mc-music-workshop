@@ -253,6 +253,28 @@ object MusicExporter {
         return sb.toString()
     }
 
+    /** 智能结构名：没手填（空/旧默认「音乐」）按曲名派生
+     *  mystructure:<曲名>，逐首模板键不覆盖；手填尊重。 */
+    fun effectiveStructureName(opt: ExportOptions): String {
+        val raw = opt.structureName.trim()
+        if (raw.isNotEmpty() && raw != "mystructure:音乐" &&
+            raw != "mystructure:music" && raw != "音乐"
+        ) {
+            return raw.map { ch ->
+                if (ch.isWhitespace() || ch in "/\\" ||
+                    ch.code < 0x20 || ch.code == 0x7F
+                ) '_' else ch
+            }.joinToString("").take(64)
+                .trim('.', '_').ifBlank { "mystructure:music" }
+        }
+        val segment = opt.title.map { ch ->
+            if (ch.isWhitespace() || ch in "/\\:" ||
+                ch.code < 0x20 || ch.code == 0x7F
+            ) '_' else ch
+        }.joinToString("").take(48).trim('.', '_')
+        return "mystructure:" + segment.ifBlank { "music" }
+    }
+
     /** 命令内曲名净化：换行/控制字符会截断 title 命令，换空格；超长截断防命令/NBT 膨胀。 */
     private fun sanitizeCommandTitle(raw: String): String {
         val cleaned = raw.map { ch ->
@@ -1321,7 +1343,7 @@ object MusicExporter {
             w.tByte("showBoundingBox", 1)
             w.tStr(
                 "structureName",
-                preset.structureName.ifBlank { opt.structureName },
+                preset.structureName.ifBlank { effectiveStructureName(opt) },
             )
             w.tInt("xStructureOffset", 0)
             w.tInt("yStructureOffset", 0)
@@ -1868,7 +1890,7 @@ object MusicExporter {
             val template = buildStructureFromBlocks(
                 blocks, effectiveOpt, onProgress, checkCancelled, 0.55f, 0.72f,
             )
-            val templateKey = "structuretemplate_${effectiveOpt.structureName}"
+            val templateKey = "structuretemplate_${effectiveStructureName(effectiveOpt)}"
                 .toByteArray(Charsets.UTF_8)
             records.add(templateKey to template)
         } else {
@@ -2637,7 +2659,7 @@ object MusicExporter {
             }
             onProgress(0.62f, "扫描原存档数据库…")
             checkCancelled()
-            val key = "structuretemplate_${effectiveOpt.structureName}"
+            val key = "structuretemplate_${effectiveStructureName(effectiveOpt)}"
                 .toByteArray(Charsets.UTF_8)
             val records = ArrayList<Pair<ByteArray, ByteArray>>()
             records.add(key to template)
@@ -2893,7 +2915,7 @@ object MusicExporter {
             result = InjectResult(
                 syntax = effectiveSyntax,
                 syntaxDetected = detectedSyntax != null,
-                templateName = effectiveOpt.structureName,
+                templateName = effectiveStructureName(effectiveOpt),
                 presetApplied = presetApplied,
                 presetNote = presetNote,
                 commandsPatched = commandsPatched,

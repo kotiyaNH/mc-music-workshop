@@ -1280,6 +1280,15 @@ enum WCInjector {
         try WCAtomicFile.guardNotAlias(
             input: saveURL, output: outputURL,
             message: "注入输出不能覆盖原存档")
+        // 批量文件预算：自动档小桶多文件，5 首叠加
+        // 网易加载资源卡死（真机）。批量每桶至少
+        // 4000 行，文件数压到约每首 10 个内；单首
+        // 极细档不受影响。
+        let items = items.map { item -> (song: WCSong, opt: WCOptions) in
+            var opt = item.opt
+            opt.bucketLineCap = max(opt.bucketLineCap, 4000)
+            return (song: item.song, opt: opt)
+        }
         var customNames = Set<String>()
         for item in items where !item.opt.commandName.isEmpty {
             if let error = WCMcFolder
@@ -1355,7 +1364,12 @@ enum WCInjector {
                     throw WCError("批量注入回执缺函数名："
                         + item.opt.title)
                 }
-                guard !functionNames.contains(name) else {
+                guard !functionNames.contains(name),
+                      !functionNames.contains(where: {
+                          WCMcFolder.sanitizedStem(ofBase: $0)
+                              == WCMcFolder.sanitizedStem(
+                                  ofBase: name)
+                      }) else {
                     throw WCError("批量注入函数名重复：/function "
                         + name + "，请改曲名或指令名")
                 }
@@ -1396,6 +1410,155 @@ enum WCInjector {
             warning: "07 批量注入 \(items.count) 首："
                 + lines.joined(separator: "；")
                 + "；实际语法：\(last.syntax.label)",
+            verified: true)
+    }
+
+    /// 塔批量注入：勾多首一次注入同一存档副本。
+    /// 每首结构名按曲名派生且批内唯一（不再全叫
+    /// 「音乐」互相覆盖），塔坐标沿 X 依次错开
+    /// （占地+16 间隔不重叠），背包预置结构方块
+    /// 逐首错格。链式复用单首注入，任一失败整批
+    /// 不发布、原存档不动。
+    static func injectTowerBatch(
+        saveURL: URL, outputURL: URL,
+        items: [(song: WCSong, opt: WCOptions)],
+        commandStyle: WCCommandStyle,
+        fileName: String,
+        onProgress: @escaping WCProgress = { _, _ in },
+        cancel: WCCancelToken? = nil
+    ) throws -> WCReceipt {
+        guard items.count >= 2 else {
+            throw WCError("塔批量注入至少勾选 2 首歌")
+        }
+        try WCAtomicFile.guardNotAlias(
+            input: saveURL, output: outputURL,
+            message: "注入输出不能覆盖原存档")
+        let probe = try probe(saveURL: saveURL)
+        let spawn: (Int, Int, Int)? =
+            if let x = probe.spawnX, let y = probe.spawnY,
+               let z = probe.spawnZ { (x, y, z) } else { nil }
+        var usedNames = Set<String>()
+        var prepared: [(song: WCSong, opt: WCOptions,
+                        name: String, origin: (Int, Int, Int))] = []
+        var cursorX: Int?
+        for (index, item) in items.enumerated() {
+            var opt = item.opt
+            var name = WCEngine.effectiveStructureName(opt)
+            var suffix = 2
+            while usedNames.contains(name) {
+                name = WCEngine.effectiveStructureName(opt)
+                    + "-\(suffix)"
+                suffix += 1
+            }
+            usedNames.insert(name)
+            opt.structureName = name
+            opt.inventoryPreset.structureName = ""
+            let estimate = WCEngine.estimate(item.song, opt)
+            if let limitError = estimate.limitError {
+                throw WCError("《\(opt.title)》\(limitError)")
+            }
+            guard estimate.events > 0 else {
+                throw WCError("《\(opt.title)》没有可导出的命令")
+            }
+            var origin = opt.towerOrigin(
+                sizeX: estimate.sizeX, spawn: spawn)
+            if let cursorX {
+                origin = (cursorX, origin.1, origin.2)
+            }
+            cursorX = origin.0 + estimate.sizeX + 16
+            opt.towerOriginCustom = true
+            opt.towerX = origin.0
+            opt.towerY = origin.1
+            opt.towerZ = origin.2
+            if opt.inventoryPreset.enabled {
+                opt.inventoryPreset.items =
+                    opt.inventoryPreset.items.map { presetItem in
+                        var shifted = presetItem
+                        shifted.slot =
+                            (presetItem.slot + index) % 36
+                        return shifted
+                    }
+            }
+            prepared.append((item.song, opt, name, origin))
+        }
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent(
+                "wc-tower-batch-\(UUID().uuidString)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        var finalTempURL: URL?
+        var current = saveURL
+        var last: WCReceipt?
+        do {
+            for (index, item) in prepared.enumerated() {
+                try cancel?.check()
+                let isLast = index == prepared.count - 1
+                let target: URL
+                if isLast {
+                    let parent = outputURL
+                        .deletingLastPathComponent()
+                    try fm.createDirectory(
+                        at: parent,
+                        withIntermediateDirectories: true)
+                    let temp = parent.appendingPathComponent(
+                        ".wc-tower-batch-"
+                            + "\(UUID().uuidString).tmp")
+                    finalTempURL = temp
+                    target = temp
+                } else {
+                    target = tempDir.appendingPathComponent(
+                        "step-\(index).zip")
+                }
+                last = try inject(
+                    saveURL: current, outputURL: target,
+                    song: item.song, opt: item.opt,
+                    commandStyle: commandStyle, fileName: "",
+                    onProgress: { fraction, stage in
+                        onProgress(
+                            (Double(index) + fraction)
+                                / Double(prepared.count),
+                            "塔批量注入 \(index + 1)/"
+                                + "\(prepared.count)"
+                                + "《\(item.opt.title)》\(stage)")
+                    }, cancel: cancel)
+                current = target
+            }
+            try WCAtomicFile.guardNotAlias(
+                input: saveURL, output: outputURL,
+                message: "注入输出不能覆盖原存档")
+            if let finalTempURL {
+                try WCAtomicFile.renameReplacing(
+                    temp: finalTempURL,
+                    destination: outputURL)
+            }
+        } catch {
+            if let finalTempURL {
+                try? fm.removeItem(at: finalTempURL)
+            }
+            throw error
+        }
+        guard let last else {
+            throw WCError("塔批量注入未完成")
+        }
+        let lines = prepared.map {
+            "《\($0.opt.title)》结构名 \($0.name)，"
+                + "坐标 X \($0.origin.0) Y \($0.origin.1)"
+                + " Z \($0.origin.2)"
+        }
+        onProgress(1, "塔批量注入完成")
+        return WCReceipt(
+            kind: .injectSave, fileName: fileName,
+            url: outputURL, byteCount: last.byteCount,
+            syntax: last.syntax, blocks: last.blocks,
+            events: last.events, sizeX: last.sizeX,
+            sizeY: last.sizeY, sizeZ: last.sizeZ,
+            warning: "塔批量注入 \(prepared.count) 首："
+                + lines.joined(separator: "；")
+                + "。进游戏用各自结构方块在对应坐标加载，"
+                + "加载前确认占地无建筑。",
             verified: true)
     }
 

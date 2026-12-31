@@ -477,7 +477,7 @@ private enum class Ui2PipelineMethod(
     ),
     TOWER_INJECT(
         "塔注入存档",
-        "命令方块塔注入已有存档副本",
+        "命令方块塔注入已有存档副本，勾多首批量注入",
         listOf(0, 1, 2, 3, 4, 6),
         Color(0xFF1E6B34),
     ),
@@ -2624,7 +2624,9 @@ internal fun Ui2WorkshopPanel(
             batchStoredCommand(it)?.takeIf { c -> c.isNotBlank() }
         }
         val eff = effectiveSyntax(kind)
-        val cap = bucketLineCap
+        // 批量文件预算：每桶至少 4000 行防多包多文件
+        // 卡网易加载资源（真机 5 首卡死）
+        val cap = maxOf(bucketLineCap, 4000)
         val totalFiles = batchTotalFiles()
         val sourceKey = "batch:" +
             items.joinToString(",") { it.id }
@@ -2847,6 +2849,232 @@ internal fun Ui2WorkshopPanel(
         return true
     }
 
+    /** 塔批量注入：勾多首一次注入同一存档副本，
+     * 每首结构名按曲名派生且唯一、坐标沿 X 错开、
+     * 背包结构方块逐首错格；任一失败整批不发布。 */
+    fun startBatchTowerExport(saveFile: File): Boolean {
+        val items = batchSongs()
+        if (items.size < 2) {
+            status = "塔批量注入至少勾选 2 首歌"
+            statusError = true
+            return false
+        }
+        if (exporting) return false
+        val kind = Ui2ExportKind.INJECT
+        val mm = mismatch(kind)
+        val key = kind.name + ":tower-batch:" +
+            effectiveSyntax(kind).name
+        if (mm != null && mismatchKey != key) {
+            mismatchKey = key
+            status = "警告：$mm。不会强制改你的选择；" +
+                "再点一次按所选语法继续，或回 02 换语法"
+            statusError = false
+            return false
+        }
+        val titles = items.map { batchTitle(it) }
+        val eff = effectiveSyntax(kind)
+        val tag = if (eff == CommandSyntax.INTERNATIONAL) {
+            "国际新语法"
+        } else {
+            "网易旧语法"
+        }
+        val sourceKey = "batch-tower:" +
+            items.joinToString(",") { it.id }
+        val fingerprint = ui2BatchFingerprint(
+            kind = kind,
+            entries = items.mapIndexed { index, item ->
+                "${item.id}\u001e${titles[index]}\u001e"
+            },
+            shared = optionsFor(16).copy(syntax = eff),
+            encryptionExplicit = saveEncryptionExplicit,
+        )
+        exporting = true
+        progress = 0f
+        stage = "塔批量注入准备…"
+        status = null
+        exportJob = Ui2WorkshopExportStore.scope.launch {
+            var pendingFile: File? = null
+            val temps = mutableListOf<File>()
+            try {
+                val out = withContext(Dispatchers.Default) {
+                    val dir = File(context.cacheDir, "exports")
+                        .apply { mkdirs() }
+                    val base = MusicExporter.sanitizeFileBase(
+                        saveFile.nameWithoutExtension, "存档",
+                    )
+                    val target = File.createTempFile(
+                        "ws-tower-batch-",
+                        "-$base-塔批量注入.zip", dir,
+                    )
+                    pendingFile = target
+                    var currentSave = saveFile
+                    val usedNames = mutableSetOf<String>()
+                    val lines = mutableListOf<String>()
+                    var cursorX: Int? = null
+                    items.forEachIndexed { index, item ->
+                        val file = item.file
+                            ?: throw IllegalArgumentException(
+                                "《${titles[index]}》没有本地文件",
+                            )
+                        stage = "塔批量注入 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》解析中…"
+                        progress = index.toFloat() / items.size
+                        val parsedSong = parseWorkshopSong(
+                            file.readBytes(), file.name,
+                            knownNoteCount = item.noteCount,
+                        ).song
+                        val baseOpts = optionsFor(16).copy(
+                            title = titles[index],
+                            mutedChannels = emptySet(),
+                            soundOverrides = emptyMap(),
+                            transpose = 0,
+                            channelVolumes = emptyMap(),
+                            layerEnabled = false,
+                            syntax = eff,
+                            syntaxAutoDetect =
+                                commandStyle ==
+                                    CommandStyle.FOLLOW,
+                        )
+                        var sName = MusicExporter
+                            .effectiveStructureName(baseOpts)
+                        var sSuffix = 2
+                        while (sName in usedNames) {
+                            sName = MusicExporter
+                                .effectiveStructureName(baseOpts) +
+                                "-$sSuffix"
+                            sSuffix++
+                        }
+                        usedNames += sName
+                        val est = MusicExporter.estimate(
+                            parsedSong, baseOpts,
+                        )
+                        if (est.overLimit) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    (est.overLimitReason
+                                        ?: "导出超限"),
+                            )
+                        }
+                        if (est.events <= 0) {
+                            throw IllegalArgumentException(
+                                "《${titles[index]}》" +
+                                    "没有可导出的命令",
+                            )
+                        }
+                        val origin0 = baseOpts.towerOrigin(
+                            est.sizeX,
+                        )
+                        val originX = cursorX ?: origin0.first
+                        cursorX = originX + est.sizeX + 16
+                        val preset = baseOpts.inventoryPreset
+                        val opts = baseOpts.copy(
+                            structureName = sName,
+                            towerOriginCustom = true,
+                            towerX = originX,
+                            towerY = origin0.second,
+                            towerZ = origin0.third,
+                            inventoryPreset = preset.copy(
+                                structureName = "",
+                                slot = (preset.slot + index) % 36,
+                            ),
+                        )
+                        val isLast = index == items.lastIndex
+                        val stepOut = if (isLast) {
+                            target
+                        } else {
+                            File.createTempFile(
+                                "ws-tower-step-", ".zip", dir,
+                            ).also { temps += it }
+                        }
+                        stage = "塔批量注入 " +
+                            "${index + 1}/${items.size}" +
+                            "《${titles[index]}》注入中…"
+                        MusicExporter.injectIntoSaveZipToFile(
+                            currentSave, stepOut, parsedSong,
+                            opts,
+                            { fraction, _ ->
+                                progress = (index + fraction) /
+                                    items.size
+                            },
+                            {
+                                if (exportJob?.isCancelled ==
+                                    true
+                                ) {
+                                    throw CancellationException(
+                                        "导出已取消",
+                                    )
+                                }
+                            },
+                            saveEncryptionAutoFollow =
+                                !saveEncryptionExplicit,
+                        )
+                        lines += "《${titles[index]}》结构名 " +
+                            "$sName，坐标 X $originX " +
+                            "Y ${origin0.second} " +
+                            "Z ${origin0.third}"
+                        currentSave = stepOut
+                        progress =
+                            (index + 1).toFloat() / items.size
+                    }
+                    target to lines.toList()
+                }
+                val fileName = MusicExporter.sanitizeFileBase(
+                    saveFile.nameWithoutExtension, "存档",
+                ) + "-塔批量注入-$tag.zip"
+                val detail = "塔批量注入完成：${items.size} 首" +
+                    "一次注入同一存档副本。" +
+                    out.second.joinToString("；") +
+                    "。进游戏用各自结构方块在对应坐标" +
+                    "加载，加载前确认占地无建筑，原存档不动。"
+                receipt = Ui2Receipt(
+                    sourceKey,
+                    "${items.size} 首歌塔批量注入",
+                    fileName,
+                    null,
+                    detail,
+                    sourceLabel = "塔批量注入 · " +
+                        items.joinToString("、") {
+                            batchTitle(it)
+                        },
+                    sizeText = "共 ${out.first.length() / 1024} KB",
+                    headline = "塔批量注入完成，已导出副本",
+                    method = "塔批量注入多首歌到同一存档副本",
+                    inGame = "进副本世界用各自结构方块" +
+                        "按回执坐标逐个加载；原存档不动",
+                    exportedWhat = "塔批量注入后的存档副本：$fileName",
+                    injectedWhat = "${items.size} 座命令方块塔" +
+                        "（结构名各按曲名、坐标错开）",
+                    form = "塔批量注入存档副本 zip" +
+                        "（${items.size} 首）",
+                    location = out.second.joinToString("；"),
+                    encryption = "跟随原存档/显式选择",
+                    kind = "batch-tower",
+                    fingerprint = fingerprint,
+                )
+                retainExport(out.first, fileName, sourceKey)
+                pendingFile = null
+                status = detail
+                statusError = false
+                handOffExport(out.first, fileName)
+            } catch (e: CancellationException) {
+                pendingFile?.delete()
+                throw e
+            } catch (e: Throwable) {
+                pendingFile?.delete()
+                status = "塔批量注入失败：" +
+                    wsFailureText(e) +
+                    "（整批未发布，原存档不动）"
+                statusError = true
+            } finally {
+                temps.forEach { it.delete() }
+                exporting = false
+                exportJob = null
+            }
+        }
+        return true
+    }
+
     /** 批量结构导出（27.8.27）：01 勾选多首，
      * 每首独立 .mcstructure 打包一个 zip，共勾选
      * 首数个文件；任一首失败整批不发布。结构方块
@@ -2909,6 +3137,7 @@ internal fun Ui2WorkshopPanel(
                     val entries =
                         mutableListOf<Pair<String, ByteArray>>()
                     val usedNames = mutableSetOf<String>()
+                    val usedStructureNames = mutableSetOf<String>()
                     var totalBlocks = 0
                     val structSizes = mutableListOf<String>()
                     var totalEvents = 0
@@ -2936,7 +3165,7 @@ internal fun Ui2WorkshopPanel(
                                 file.readBytes(), file.name,
                                 knownNoteCount = item.noteCount,
                             ).song
-                        val opts = optionsFor(16).copy(
+                        val baseOpts = optionsFor(16).copy(
                             title = titles[index],
                             mutedChannels = emptySet(),
                             soundOverrides = emptyMap(),
@@ -2944,6 +3173,23 @@ internal fun Ui2WorkshopPanel(
                             channelVolumes = emptyMap(),
                             layerEnabled = false,
                             syntax = eff,
+                        )
+                        var sName = MusicExporter
+                            .effectiveStructureName(baseOpts)
+                        var sSuffix = 2
+                        while (sName in usedStructureNames) {
+                            sName = MusicExporter
+                                .effectiveStructureName(baseOpts) +
+                                "-$sSuffix"
+                            sSuffix++
+                        }
+                        usedStructureNames += sName
+                        val opts = baseOpts.copy(
+                            structureName = sName,
+                            inventoryPreset = baseOpts
+                                .inventoryPreset.copy(
+                                    structureName = "",
+                                ),
                         )
                         val est = MusicExporter.estimate(
                             parsedSong, opts,
@@ -4339,6 +4585,11 @@ internal fun Ui2WorkshopPanel(
                     expanded = method.steps.last()
                     val started = if (batch) {
                         startBatchExport(saveFile)
+                    } else if (pendingInjectKind ==
+                        Ui2ExportKind.INJECT &&
+                        batchSongs().size >= 2
+                    ) {
+                        startBatchTowerExport(saveFile)
                     } else {
                         startExport(pendingInjectKind, saveFile)
                     }
@@ -7281,7 +7532,18 @@ internal fun Ui2WorkshopPanel(
                             Modifier.fillMaxWidth(),
                             enabled = !exporting,
                         ) {
-                            if (startExport(pendingInjectKind, save)) {
+                            val retryStarted =
+                                if (pendingInjectKind ==
+                                    Ui2ExportKind.INJECT &&
+                                    batchSongs().size >= 2
+                                ) {
+                                    startBatchTowerExport(save)
+                                } else {
+                                    startExport(
+                                        pendingInjectKind, save,
+                                    )
+                                }
+                            if (retryStarted) {
                                 injectRetry = null
                             }
                         }
