@@ -47,7 +47,10 @@ enum WCInjector {
             existingFunctionNames: existing)
     }
 
-    /// 扫存档已有函数名 stem（只读条目表）。
+    /// 扫存档已有外来函数名 stem（只读条目表）：
+    /// 工坊自有旧包（mcw_<本族>）同族函数是上次
+    /// 注入的自己，重复注入替换更新，不进重名
+    /// 校验集；外来包同名仍拦。
     static func existingFunctionNames(
         reader: WCZipReader, root: String
     ) -> [String] {
@@ -63,8 +66,12 @@ enum WCInjector {
                   parts[1] == "functions" else {
                 return nil
             }
-            return String(parts[2].dropLast(
+            let stem = String(parts[2].dropLast(
                 ".mcfunction".count))
+            guard !WCMcFolder.isOwnWorkshopPackStem(
+                pack: String(parts[0]), stem: stem)
+            else { return nil }
+            return stem
         }
     }
 
@@ -839,9 +846,11 @@ enum WCInjector {
         defer { reader.close() }
         let dbPrefix = try locateDbPrefix(reader)
         let root = String(dbPrefix.dropLast("db/".count))
-        // 自定义指令与存档已有函数重名：拒绝
-        // 注入（UI 已禁用按钮，此处核心兜底，
-        // 不再静默移除同名旧包冒充更新）
+        // 自定义指令与存档已有外来函数重名：
+        // 拒绝注入（UI 已禁用按钮，此处核心兜底，
+        // 不静默移除外来同名包冒充更新）；自有
+        // 旧包已在 existingFunctionNames 滤掉，
+        // 重复注入自己照常替换。
         if !opt.commandName.isEmpty,
            let error = WCMcFolder.duplicateCommandError(
                opt.commandName,

@@ -1924,11 +1924,32 @@ object McPlaysoundScan {
     }
 
     /**
+     * 函数 stem 是否属于工坊自有旧包：包目录
+     * mcw_<函数族>（自定义名 mcw_a6，或默认名
+     * mcw_a6_<6位哈希>）里的同族函数是上次
+     * 注入的自己，重复注入直接替换更新，不算
+     * 重名；外来包（非 mcw_ 本族目录）同名
+     * 仍拒绝，防剪掉别人的函数冒充更新。
+     */
+    fun isOwnWorkshopPackStem(
+        packName: String, stem: String,
+    ): Boolean {
+        if (!packName.startsWith("mcw_")) return false
+        val packBase = packName.removePrefix("mcw_")
+        return isFunctionFamilyStem(stem, packBase) ||
+            isFunctionFamilyStem(
+                stem, sanitizedStem(packBase),
+            )
+    }
+
+    /**
      * 自定义指令重名校验（同 iOS duplicate 判定）：
-     * 与存档已有函数主名精确命中、或已有同族
+     * 与存档已有外来函数主名精确命中、或已有同族
      * （_tick/_stop/_sched/_bN/6 位哈希族）即重名；
-     * 空名不查（生成时用默认函数名）。非自定义
-     * 注入不走此校验，同族旧工坊包照常替换移除。
+     * 空名不查（生成时用默认函数名）。调用方先
+     * 滤掉自有旧包 stem（isOwnWorkshopPackStem），
+     * 重复注入自己不算重名。非自定义注入不走
+     * 此校验，同族旧工坊包照常替换移除。
      */
     fun duplicateCommandError(
         name: String,
@@ -3872,9 +3893,11 @@ object McPlaysoundScan {
             )
         // 自定义指令与存档已有函数重名：核心层
         // 拒绝（同 iOS duplicate 判定，只认世界
-        // 根下行为包的函数 stem），不再静默移除
-        // 同名旧包冒充更新；非自定义不查，同族
-        // 旧工坊包在下方照常替换移除。
+        // 根下行为包的函数 stem），不静默移除
+        // 外来同名包冒充更新；但工坊自有旧包
+        // （mcw_<本族>，上次注入的自己）不算
+        // 重名，重复注入在下方照常替换移除。
+        // 非自定义不查，同族旧工坊包同样替换。
         if (customCommandName != null) {
             val existingStems = packStems.entries
                 .filter {
@@ -3882,7 +3905,16 @@ object McPlaysoundScan {
                         worldRoot + "behavior_packs/",
                     )
                 }
-                .flatMap { it.value }
+                .flatMap { (packPrefix, stems) ->
+                    val packName = packPrefix
+                        .trimEnd('/')
+                        .substringAfterLast('/')
+                    stems.filter {
+                        !isOwnWorkshopPackStem(
+                            packName, it,
+                        )
+                    }
+                }
             duplicateCommandError(
                 customCommandName, existingStems,
             )?.let { throw IllegalStateException(it) }
@@ -4682,6 +4714,32 @@ object McPlaysoundScanSelfCheck {
                     .startsWith("/function playsound_"),
             ) { "播放指令不对" }
             passed.add("函数文件+节拍表生成")
+
+            // 重复注入：自有旧包同族不算重名，
+            // 外来包同名仍拒绝
+            expect(
+                McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6", "a6",
+                ) && McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6", "a6_tick",
+                ) && McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6", "a6_b3",
+                ) && McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6_abc123", "a6_abc123_sched",
+                ) && McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6", "a6_abc123",
+                ),
+            ) { "自有旧包同族应认亲（重复注入替换）" }
+            expect(
+                !McPlaysoundScan.isOwnWorkshopPackStem(
+                    "someone_pack", "a6",
+                ) && !McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_other", "a6",
+                ) && !McPlaysoundScan.isOwnWorkshopPackStem(
+                    "mcw_a6", "doraemon_6384fb",
+                ),
+            ) { "外来/异族函数不得冒充自有旧包" }
+            passed.add("重复注入自有包认亲")
 
             // 加密存档同结果（内存解密，磁盘不动）
             val encDir = makeSave(

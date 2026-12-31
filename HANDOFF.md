@@ -3,6 +3,11 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-31 · v27.8.52 重复注入自有旧包替换（双端）
+- kotiya真机（安卓平板）：已批量注入过的存档再单首注入 /function a6，确认弹窗确认按钮灰死、一点卡没。根因：27.8.49自定义重名拒绝不分自有/外来，上次注入的自有包 mcw_a6 也算重名，弹窗确认禁用且警告埋长文末尾看不见。
+- 修：双端加 isOwnWorkshopPackStem——包目录 mcw_<函数族>（mcw_a6 / mcw_a6_<6位哈希>）内同族函数是自有旧包，重复注入替换更新不算重名（单首/批量/存档目录/iOS probe+核心兜底同口径）；外来包或异族 mcw_ 包同名仍拒绝，防剪别人的函数。安卓弹窗重名警告置顶、重复注入明示「已有工坊旧包，确认后替换更新」。
+- 升27.8.52/build151/vc116，preflight加认亲门，held-back release.yml未带。未验：真机重复注入替换后进游戏播放。
+
 ## 2026-12-31 · v27.8.51 build150 Expressive 主题切换（iOS only）
 - kotiya 给 https://github.com/edenkollcinaku/ExpressiveUI 并确认接入：设置→外观加第三张 Expressive 卡，点击全 App 切 Material 3 Expressive 组件，切回莫奈/单色恢复液态玻璃。锁死 1.0.0-beta.1（MIT，源码扫无网络/文件/凭据副作用），NOTICE 已署名。首构建失败：上游 ExpressiveAnchoredDraggable 局部 let move 遮蔽 move(to:) 方法、Xcode 26 编译不过（上游只测 iOS 27 模拟器，main 无修复）；改本地包副本 midi/Packages/ExpressiveUI 一行改名（LOCAL-PATCH.md 记），XcodeGen path 引入，iOS workflow 补 Packages 路径。
 - 根注入 expressiveColors（种子=当前套装/自定义强调色，深浅派生）+expressiveMotion+toggleStyle(.expressive)+裸钮 text 钮；分段 GlassSegmented/Bar 走 Connected 组（有重选走 expressiveButton toggle 段保 Dock 震动/面板收起）、搜索 ExpressiveSearchBar、滑杆 AdaptiveSlider/CompactSlider 走 ExpressiveSlider、进度 wavy/LoadingIndicator、设置 chip FilterChip、模块卡 ExpressiveCard、按钮面 liquidGlassButton/Surface/Platter 切 Material 实底。表单 TextField 容器高不适配 56 字段未换（搜索已换），Alert 字段恒原生。

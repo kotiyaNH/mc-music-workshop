@@ -12,9 +12,9 @@ MODE="${1:-quick}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
-EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.51}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-149}"
-EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-115}"
+EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.52}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-151}"
+EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-116}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
 say(){ printf '\n== %s ==\n' "$1"; }
@@ -1642,6 +1642,13 @@ grep -A2 -F '.frame(minHeight: 36)' midi/App/Editors.swift | grep -qF '.expanded
 # 分段玻璃轨（禁showsTrack:false）+色雾材质真模糊层
 ! grep -rq "showsTrack: false" midi/App || bad "分段外轨被撤回归（顶部胶囊没了）"
 grep -q "ultraThinMaterial" midi/App/DesignSystem/GlassComponents.swift || bad "渐变模糊材质层丢失（只剩色渐变）"
+# 27.8.52 kotiya真机：重复注入自有旧包被重名拒绝、
+# 确认灰死点不动。自有包认亲双端在、外来仍拦
+grep -q "isOwnWorkshopPackStem" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/workshop/McPlaysoundScan.kt || bad "安卓自有旧包认亲丢失（重复注入回归）"
+grep -q "isOwnWorkshopPackStem" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "安卓弹窗自有旧包过滤丢失（确认灰死回归）"
+grep -q "isOwnWorkshopPackStem" midi/App/WorkshopCore/WorkshopMcFolder.swift || bad "iOS自有旧包认亲丢失（重复注入回归）"
+grep -q "isOwnWorkshopPackStem" midi/App/WorkshopCore/WorkshopInject.swift || bad "iOS已有函数自有包过滤丢失（重复注入回归）"
+grep -q "重复注入：存档里已有工坊旧包" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/Ui2Workshop.kt || bad "重复注入替换明示丢失"
 grep -qF 'options: toolbarOptions,' midi/App/UI2/UI2Studio.swift || bad "底部长胶囊五入口单条丢失（三加二分组回归）"
 grep -q "toolbarOptions" midi/App/UI2/UI2Studio.swift || bad "长胶囊五入口丢失"
 grep -q "onReselect: { panel = .none }" midi/App/UI2/UI2Studio.swift || bad "长胶囊再点收起丢失"

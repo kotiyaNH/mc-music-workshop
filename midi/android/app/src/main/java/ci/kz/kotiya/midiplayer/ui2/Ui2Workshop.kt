@@ -181,42 +181,91 @@ private fun ui2FunctionBaseName(stem: String): String =
         .removeSuffix("_stop")
         .replace(Regex("_b\\d+$"), "")
 
-// 存档目录里已有函数名（behavior_packs 下 functions 目录的 .mcfunction）。
+// 存档已有函数分两堆：外来函数名（重名校验用）
+// 与工坊自有旧包函数名（mcw_<本族>，上次注入的
+// 自己，重复注入替换更新不算重名，弹窗明示）。
+// 路径形如 .../behavior_packs/<包>/functions/<stem>.mcfunction，
+// 根 functions/ 无包名按外来算。
+private fun ui2PackAndStem(path: String): Pair<String, String>? {
+    if (!path.endsWith(".mcfunction")) return null
+    val stem = path.substringAfterLast('/')
+        .removeSuffix(".mcfunction")
+    val marker = "/behavior_packs/"
+    val at = path.indexOf(marker)
+    if (at >= 0) {
+        val parts = path.substring(at + marker.length)
+            .split("/")
+        if (parts.size == 3 && parts[1] == "functions") {
+            return parts[0] to stem
+        }
+        return null
+    }
+    if (path.startsWith("functions/") ||
+        path.contains("/functions/")
+    ) {
+        return "" to stem
+    }
+    return null
+}
+
+private fun ui2SplitExistingFunctions(
+    packStems: Sequence<Pair<String, String>>,
+): Pair<Set<String>, Set<String>> {
+    val foreign = mutableSetOf<String>()
+    val own = mutableSetOf<String>()
+    for ((pack, stem) in packStems) {
+        val target = if (
+            McPlaysoundScan.isOwnWorkshopPackStem(pack, stem)
+        ) {
+            own
+        } else {
+            foreign
+        }
+        target.add(stem)
+        target.add(ui2FunctionBaseName(stem))
+    }
+    return foreign to own
+}
+
+// 存档目录里已有外来函数名（自有旧包不算重名）。
 private fun ui2ExistingFunctionNames(dir: File?): Set<String> {
     if (dir == null || !dir.isDirectory) return emptySet()
     return runCatching {
-        dir.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".mcfunction") }
-            .filter {
-                it.path.replace('\\', '/')
-                    .contains("/functions/")
-            }
-            .flatMap {
-                val stem = it.name.removeSuffix(".mcfunction")
-                sequenceOf(stem, ui2FunctionBaseName(stem))
-            }.toSet()
+        ui2SplitExistingFunctions(
+            dir.walkTopDown()
+                .filter { it.isFile }
+                .mapNotNull {
+                    ui2PackAndStem(
+                        it.path.replace('\\', '/'),
+                    )
+                },
+        ).first
     }.getOrDefault(emptySet())
 }
 
-/** 选中的存档压缩包里已有函数名（只列条目名不解压）。 */
-private fun ui2ExistingFunctionNamesInZip(file: File?): Set<String> {
-    if (file == null || !file.isFile) return emptySet()
+/**
+ * 选中的存档压缩包里已有函数（只列条目名不解压）：
+ * first=外来函数名（重名校验），second=自有旧包
+ * 函数名（重复注入将替换，弹窗明示）。
+ */
+private fun ui2ExistingFunctionsInZip(
+    file: File?,
+): Pair<Set<String>, Set<String>> {
+    if (file == null || !file.isFile) {
+        return emptySet<String>() to emptySet()
+    }
     return runCatching {
         java.util.zip.ZipFile(file).use { zip ->
-            zip.entries().asSequence()
-                .map { it.name.replace('\\', '/') }
-                .filter {
-                    it.endsWith(".mcfunction") &&
-                        (it.contains("/functions/") ||
-                            it.startsWith("functions/"))
-                }
-                .flatMap {
-                    val stem = it.substringAfterLast('/')
-                        .removeSuffix(".mcfunction")
-                    sequenceOf(stem, ui2FunctionBaseName(stem))
-                }.toSet()
+            ui2SplitExistingFunctions(
+                zip.entries().asSequence()
+                    .mapNotNull {
+                        ui2PackAndStem(
+                            it.name.replace('\\', '/'),
+                        )
+                    },
+            )
         }
-    }.getOrDefault(emptySet())
+    }.getOrDefault(emptySet<String>() to emptySet())
 }
 
 private enum class Ui2SourceKind { SONG, ARCHIVE }
@@ -2544,9 +2593,10 @@ internal fun Ui2WorkshopPanel(
                 return false
             }
         }
-        // 与目标存档已有函数重名拦下，改名后才能注入
+        // 与目标存档已有外来函数重名拦下，改名后
+        // 才能注入；自有旧包重复注入替换不拦
         val existingInSave =
-            ui2ExistingFunctionNamesInZip(saveFile)
+            ui2ExistingFunctionsInZip(saveFile).first
         for (item in items) {
             commandDuplicateError(
                 batchStoredCommand(item),
@@ -3109,8 +3159,9 @@ internal fun Ui2WorkshopPanel(
             return false
         }
         val customCommand = currentCustomCommand()
-        // 与目标存档已有函数重名：选档后/重试都拦，
-        // 改名后才能注入（确认弹窗同步禁用）
+        // 与目标存档已有外来函数重名：选档后/重试
+        // 都拦，改名后才能注入（确认弹窗同步禁用）；
+        // 自有旧包重复注入替换不拦
         if (kind == Ui2ExportKind.INJECT_FUNCTION &&
             saveFile != null
         ) {
@@ -3118,7 +3169,7 @@ internal fun Ui2WorkshopPanel(
                 customCommand,
                 selfSongId = song?.id,
                 existing =
-                    ui2ExistingFunctionNamesInZip(saveFile),
+                    ui2ExistingFunctionsInZip(saveFile).first,
             )?.let {
                 status = it
                 statusError = true
@@ -4121,11 +4172,33 @@ internal fun Ui2WorkshopPanel(
             Ui2ExportKind.BATCH_INJECT_FUNCTION
     }?.let { pick ->
         val saveFile = pick.first
-        // 目标存档已有函数重名：弹窗明示且确认禁用，
-        // 回 06 改名后重新选档
-        val dialogExisting = remember(
+        // 目标存档已有外来函数重名：弹窗明示且确认
+        // 禁用，回 06 改名后重新选档；自有旧包同名
+        // 是重复注入，确认可用且明示将替换更新
+        val dialogScan = remember(
             saveFile.path, saveFile.lastModified(),
-        ) { ui2ExistingFunctionNamesInZip(saveFile) }
+        ) { ui2ExistingFunctionsInZip(saveFile) }
+        val dialogExisting = dialogScan.first
+        val dialogOwn = dialogScan.second
+        val dialogRepeatNames = if (
+            pendingInjectKind ==
+            Ui2ExportKind.BATCH_INJECT_FUNCTION
+        ) {
+            batchSongs().mapNotNull {
+                batchStoredCommand(it)
+                    ?.takeIf { c -> c in dialogOwn }
+            }
+        } else if (
+            pendingInjectKind ==
+            Ui2ExportKind.INJECT_FUNCTION
+        ) {
+            listOfNotNull(
+                currentCustomCommand()
+                    ?.takeIf { it in dialogOwn },
+            )
+        } else {
+            emptyList()
+        }
         val dialogDuplicate = if (
             pendingInjectKind ==
             Ui2ExportKind.BATCH_INJECT_FUNCTION
@@ -4163,7 +4236,22 @@ internal fun Ui2WorkshopPanel(
                 "注入存档副本？"
             },
             message =
-                "存档：${saveFile.name}\n" +
+                // 重名/重复替换置顶：旧版警告埋在长文
+                // 末尾看不见，只见确认灰着点不动
+                (dialogDuplicate?.let { "⚠ $it\n" } ?: "") +
+                    if (dialogDuplicate == null &&
+                        dialogRepeatNames.isNotEmpty()
+                    ) {
+                        "重复注入：存档里已有工坊旧包 " +
+                            dialogRepeatNames.joinToString(
+                                "、",
+                            ) { "/function $it" } +
+                            "，确认后替换更新旧包，" +
+                            "其余内容保留。\n"
+                    } else {
+                        ""
+                    } +
+                    "存档：${saveFile.name}\n" +
                     if (pendingInjectKind ==
                         Ui2ExportKind.BATCH_INJECT_FUNCTION
                     ) {
@@ -4223,7 +4311,7 @@ internal fun Ui2WorkshopPanel(
                             "（沿用原存档密钥，明文输入用默认密钥）"
                     } else {
                         "按你的显式选择解密（明文 db）"
-                    } + (dialogDuplicate?.let { "\n⚠ $it" } ?: "") +
+                    } +
                     "\n原存档不动，生成注入副本后另选保存位置。",
             dismissOnOutsideTap = true,
             actions = persistentListOf(

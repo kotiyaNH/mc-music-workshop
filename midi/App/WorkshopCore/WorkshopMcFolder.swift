@@ -2003,6 +2003,22 @@ enum WCMcFolder {
         }
     }
 
+    /// 函数 stem 是否属于工坊自有旧包：包目录
+    /// mcw_<函数族>（自定义名 mcw_a6，或默认名
+    /// mcw_a6_<6位哈希>）里的同族函数是上次
+    /// 注入的自己，重复注入直接替换更新，不算
+    /// 重名；外来包同名仍拒绝，防剪别人的函数。
+    static func isOwnWorkshopPackStem(
+        pack: String, stem: String
+    ) -> Bool {
+        guard pack.hasPrefix("mcw_") else { return false }
+        let packBase = String(pack.dropFirst("mcw_".count))
+        return isFunctionFamilyStem(stem, sanitized: packBase)
+            || isFunctionFamilyStem(
+                stem,
+                sanitized: sanitizedStem(ofBase: packBase))
+    }
+
     /// 每玩家一份时钟的计分板目标名（≤16 字符）：
     /// 时钟 mcw_<hash>、播放开关 mcw_<hash>p、
     /// 镜像假持有者 #mcw<hash>（中途加入者同步用）。
