@@ -4952,8 +4952,8 @@ internal fun Ui2WorkshopPanel(
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        // 01 勾选控件只在函数/结构方式
-                        // 出现，塔/世界单选不显。
+                        // 01 勾选控件在函数/结构/塔方式
+                        // 出现（塔勾多首批量注入）。
                         val showCheckControls =
                             method ==
                             Ui2PipelineMethod.FUNCTION_SINGLE ||
@@ -4962,7 +4962,9 @@ internal fun Ui2WorkshopPanel(
                             method ==
                             Ui2PipelineMethod.FUNCTION_PACK ||
                             method ==
-                            Ui2PipelineMethod.STRUCTURE
+                            Ui2PipelineMethod.STRUCTURE ||
+                            method ==
+                            Ui2PipelineMethod.TOWER_INJECT
                         // trim 只算一次：旧版逐首 trim 两遍
                         // （每首歌两次字符串分配），搜索时
                         // 每次重组全库重滤。

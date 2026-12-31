@@ -2749,6 +2749,7 @@ struct UI2WorkshopView: View {
             || method == .functionMulti
             || method == .functionPack
             || method == .structure
+            || method == .towerInject
     }
 
     private var songContent: some View {
