@@ -6827,6 +6827,7 @@ internal fun Ui2WorkshopPanel(
                                     saveEncryption == value
                                 MochiSurface(
                                     modifier = Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
                                         // 选中指示环保留（未选零描边，非装饰边）
                                         .border(
                                             if (sel) 1.5.dp
@@ -6909,8 +6910,9 @@ internal fun Ui2WorkshopPanel(
                             } else {
                                 "未显式选择：注入副本默认跟随" +
                                     "原存档加密状态，新建世界" +
-                                    "默认明文。点选上方任一项" +
-                                    "即按你的选择输出。"
+                                    "默认明文；新建网易世界 zip " +
+                                    "如打不开，请改选「加密存档」。" +
+                                    "点选上方任一项即按你的选择输出。"
                             },
                             color = wsInk(0.75f),
                             fontSize = 12.sp,

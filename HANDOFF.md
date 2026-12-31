@@ -3,6 +3,12 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2026-12-31 · v27.8.50 吸收外部交接3提交（推GitHub构建）
+- 外部环境3提交（fa19084/1905ed2/3cfc813，基线5a30c3e）因无写权限未推、本仓无此提交，按交接逐项核对属实后在本仓重做吸收，升27.8.50/build148/vc114，held-back release.yml未带。
+- 引擎：iOS resolveKey改全文校验validatedManifestName（严格MANIFEST-<数字>+UTF-8往返，对齐安卓SaveCrypto）；安卓变速gameTick<5慢速钳位0..1e8不抛错、fmtPitch %.6g去尾随0/.对齐iOS、dedup注释sqrt(Σv²)改Σv；安卓patchLevelDatCommands补commandBlocksEnabled变体+嵌套gamerule/gamerules开关（对齐iOS patchCommandFlags）。
+- UI：iOS saveEncryptionUserEdited改@Published+UserDefaults持久化、加密胶囊expandedTouchTarget(vertical:7)扩44pt、文案明示已手动锁定/注入默认跟随原存档、网易语法样例改~<高>随音量；安卓加密选择按钮heightIn(min=48dp)、默认明文说明补新建网易世界zip打不开改选加密存档。
+- 验证：offline_sim_check全过；preflight见本批记录。未验：真机游戏内实测。
+
 ## 2026-12-30 · v27.8.49 连夜审计修复批（本地待推GitHub构建）
 - kotiya令：跟隔壁一样审计修复、可以开始了。四路并行只读审计（iOS界面/播放注入灵动岛/安卓对等性能/代码健康旧排查项），无P0；五路并行修复，升27.8.49/build147/vc113，held-back release.yml未带。
 - P1修：注入输出与原存档同文件毁原档（iOS批量入口别名校验+临时文件原子发布失败只删临时件；安卓函数注入canonical拒绝）；安卓自定义指令重名剪外来包函数改拒绝（对齐iOS）；iOS灵动岛结束/重建竞态（generation代际闸门+endingIDs+成功才写lastState+activityState失效重建）与切歌过渡误杀岛（sync传wantsPlayback意图，暂停即清不变）；安卓暂停态上下首擅自开播（传真实意图、wantsPlayback删裸isPreparing、上一首>3秒回曲首）；iOS逐轨高紧凑档被36下限顶高（floor随档28/36）+三处把手命中扩44；安卓DAW逐轨调高同步iOS（累计偏移、底边把手、双击复位、dawTrackHeightsV1持久化、钳制不低于内容下限134/156上限320、调高锁滚动）。

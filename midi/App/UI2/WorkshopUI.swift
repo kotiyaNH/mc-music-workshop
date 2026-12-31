@@ -3031,7 +3031,7 @@ struct UI2WorkshopView: View {
 
     private func syntaxSnippet(_ style: WCCommandStyle) -> String {
         switch style {
-        case .netease: return "execute @a ~ ~4.62 ~ playsound …"
+        case .netease: return "execute @a ~ ~<高> ~ playsound …（随音量）"
         case .international:
             return "execute as @a at @s … run playsound …"
         case .follow: return "按导出格式自动建议语法"
@@ -4439,6 +4439,7 @@ struct UI2WorkshopView: View {
                                     : onCardFill(0.14),
                                 in: Capsule())
                             .contentShape(Capsule())
+                            .expandedTouchTarget(vertical: 7)
                     }
                     .buttonStyle(PressScaleButtonStyle())
                     .accessibilityAddTraits(
@@ -4447,8 +4448,9 @@ struct UI2WorkshopView: View {
                 Spacer()
             }
             Text(session.saveEncryption.detail
-                 + "注入副本默认跟随存档进来状态，"
-                 + "手动改过按手动选择。")
+                 + (session.saveEncryptionUserEdited
+                    ? "已手动锁定，注入副本按手动选择。"
+                    : "注入默认跟随原存档进来状态。"))
                 .scaledFont(size: 11, relativeTo: .caption)
                 .foregroundStyle(onCard(0.65))
                 .multilineTextAlignment(.leading)

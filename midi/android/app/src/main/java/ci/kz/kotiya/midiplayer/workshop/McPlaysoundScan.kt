@@ -3664,10 +3664,41 @@ object McPlaysoundScan {
             )
         }
         val patched = LinkedHashMap(fields)
-        for (name in listOf(
-            "cheatsEnabled", "commandsEnabled", "commandblocksenabled",
-        )) {
-            patched[name] = NbtValue.ByteVal(1)
+        // 与 iOS patchCommandFlags 同口径：命令开关大小写
+        // 变体一并开，嵌套 gamerule/gamerules compound 内
+        // 同名字段一并开（嵌套值可能覆盖根字段）。
+        val flagGroups = listOf(
+            listOf("cheatsEnabled"),
+            listOf("commandsEnabled"),
+            listOf("commandblocksenabled", "commandBlocksEnabled"),
+        )
+        fun patchFlags(
+            map: LinkedHashMap<String, NbtValue>,
+            createMissing: Boolean,
+        ) {
+            for (group in flagGroups) {
+                var present = false
+                for (name in group) {
+                    if (name in map) {
+                        present = true
+                        map[name] = NbtValue.ByteVal(1)
+                    }
+                }
+                if (!present && createMissing) {
+                    map[group[0]] = NbtValue.ByteVal(1)
+                }
+            }
+        }
+        patchFlags(patched, createMissing = true)
+        for ((name, value) in patched.entries.toList()) {
+            val lower = name.lowercase()
+            if ((lower == "gamerule" || lower == "gamerules") &&
+                value is NbtValue.CompoundVal
+            ) {
+                val nested = LinkedHashMap(value.fields)
+                patchFlags(nested, createMissing = false)
+                patched[name] = NbtValue.CompoundVal(nested)
+            }
         }
         val nbt = writeTypedCompound("", patched)
         val out = ByteArrayOutputStream()

@@ -126,10 +126,10 @@ object MusicExporter {
             val tick = if (speedFactor == 1.0) {
                 ev.gameTick
             } else {
-                val scaled = 5.0 + (ev.gameTick - 5) / speedFactor
-                require(scaled.isFinite() && scaled in 0.0..2.0e9) {
-                    "变速后游戏刻异常"
-                }
+                // gameTick<5 且慢速时 scaled 可为负，钳位
+                // 不抛异常中断整份导出（与 iOS 同口径）
+                val scaled = (5.0 + (ev.gameTick - 5) / speedFactor)
+                    .coerceIn(0.0, 100_000_000.0)
                 round(scaled).toInt()
             }
             val volMul = volMuls[ev.channel]
@@ -448,6 +448,7 @@ object MusicExporter {
                     .trimEnd('0').trimEnd('.')
             } else {
                 String.format(Locale.US, "%.6g", pitch)
+                    .trimEnd('0').trimEnd('.')
             }
         }
     }
@@ -477,7 +478,7 @@ object MusicExporter {
 
     /**
      * 去重：同一刻同音色同音高只留一条（不同力度也合并，少一个命令方块
-     * 就少一次 execute，减卡顿），音量按能量叠加 sqrt(Σv²) 封顶 1，
+     * 就少一次 execute，减卡顿），音量按 Σv 线性叠加封顶 1，
      * 与多条叠响听感一致。返回 (gameTick, command) 列表，保持时间序。
      */
     /** 去重后的一条命令及其代表音符（音量已能量合并）。 */

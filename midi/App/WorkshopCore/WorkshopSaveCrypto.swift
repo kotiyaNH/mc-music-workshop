@@ -161,16 +161,38 @@ enum WCSaveCrypto {
     // MARK: - 密钥解析
 
     /// 由加密的 CURRENT 解析密钥：默认密钥能解出
-    /// "MANIFEST-" 前缀就用默认；否则用已知明文
-    /// "MANIFEST" 反推 8 字节自定义密钥，并以第 9 字节
-    /// '-' 校验（正文不足 9 字节不可反推，明确报错）。
+    /// 全文是合法 MANIFEST-<数字> 就用默认；否则用已知
+    /// 明文 "MANIFEST" 反推 8 字节自定义密钥，反推结果
+    /// 必须让 CURRENT 全文合法才可信（正文不足 9 字节
+    /// 不可反推，明确报错）。
+    /// CURRENT 全文校验：恰好 MANIFEST-<数字> 加可选单个
+    /// 换行（\n 或 \r\n），全串锚定；合法返回所指名。
+    /// 与安卓 SaveCrypto.validatedManifestName 同口径。
+    static func validatedManifestName(
+        _ plainCurrent: Data
+    ) -> String? {
+        guard let text = String(
+            data: plainCurrent, encoding: .utf8),
+            Array(text.utf8) == Array(plainCurrent)
+        else { return nil }
+        var body = text
+        if body.hasSuffix("\r\n") {
+            body = String(body.dropLast(2))
+        } else if body.hasSuffix("\n") {
+            body = String(body.dropLast())
+        }
+        guard body.hasPrefix("MANIFEST-"),
+              isManifestName(body) else { return nil }
+        return body
+    }
+
     static func resolveKey(encryptedCurrent: Data) throws -> [UInt8] {
         guard isEncrypted(encryptedCurrent) else {
             throw WCError("存档 CURRENT 未加密，无法解析加密密钥")
         }
         let payload = encryptedCurrent.dropFirst(magic.count)
         let plain = xor(payload, key: defaultKey)
-        if plain.starts(with: Array("MANIFEST-".utf8)) {
+        if validatedManifestName(plain) != nil {
             return defaultKey
         }
         guard payload.count >= 9 else {
@@ -180,7 +202,7 @@ enum WCSaveCrypto {
         let known = Array("MANIFEST".utf8)
         let derived = zip(payload.prefix(8), known).map { $0 ^ $1 }
         let check = xor(payload, key: derived)
-        guard check.starts(with: Array("MANIFEST-".utf8)) else {
+        guard validatedManifestName(check) != nil else {
             throw WCError("无法识别这个存档的加密密钥，"
                 + "可能不是网易版存档，或格式已更新。")
         }

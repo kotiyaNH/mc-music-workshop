@@ -79,10 +79,19 @@ final class WCWorkshopSession: ObservableObject {
             }
         }
     }
-    /// 用户是否手动改过加密选择（本次会话内）：改过
-    /// 则注入 probe 不回填覆盖；注入用掉后复位，
-    /// 下次注入重新跟随进来状态。
-    private(set) var saveEncryptionUserEdited = false
+    /// 用户是否手动改过加密选择：改过则注入 probe
+    /// 不回填覆盖；注入用掉后复位，下次注入重新跟随
+    /// 进来状态。持久化防重启后手动锁定丢失（对齐
+    /// 安卓 workshop_save_encryption_explicit）。
+    @Published private(set) var saveEncryptionUserEdited: Bool =
+        UserDefaults.standard.bool(
+            forKey: "saveEncryptionUserEdited") {
+        didSet {
+            UserDefaults.standard.set(
+                saveEncryptionUserEdited,
+                forKey: "saveEncryptionUserEdited")
+        }
+    }
 
     /// UI 手动选择加密状态（与 probe 回填区分）。
     func userSetSaveEncryption(_ value: WCSaveEncryption) {
