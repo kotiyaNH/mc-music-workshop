@@ -1225,7 +1225,7 @@ private fun SmartTab(
         // 懒加载：大曲库只组合可见行，旧版 verticalScroll+
         // chunked 全量组合，几百首打开智能列表就卡/吃内存
         ScrollFadeLazyVerticalGrid(
-            state = rememberWindowLazyGridState("win-features-smart"),
+            state = rememberWindowLazyGridState("win-features-smart-grid"),
             columns = GridCells.Fixed(cols.coerceAtLeast(1)),
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp),

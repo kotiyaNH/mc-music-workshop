@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2027-01-01 · v27.8.54 安卓构建失败修根因（widthIn缺import）+iOS runner容量重触发
+- 安卓#163 run53006436658 Build步失败；iOS#255 run53006436625 未获macOS runner（capacity，非代码）失败。根因：Ui2Workshop.kt弹窗清单列新增 .widthIn(max=dialogWidth) 未 import androidx.compose.foundation.layout.widthIn，unresolved reference。全仓扫 widthIn/heightIn 仅此一处漏。
+- 修：补 import；preflight加6bg门（用widthIn/heightIn必同文件import）；版本不升（54未出包，修构建不涨版）。held-back release.yml未带。
+
 ## 2027-01-01 · v27.8.54 函数批量合并单包+平板优化+名字冲突全区分（双端）
 - kotiya令：函数批量从根本解决卡加载（批准合并单包共用调度）；专门平板优化、平板逻辑链理顺、整合重复入口文案、名字全区分、导出冲突检查、格位逐首错开不全4、自动排序错格、名称批量自定义。
 - 合并单包：批量多首进一个 behavior_packs/mcw_batch_<hash>，共享一份 tick/sched/objectives/manifest/tick.json，每首只留 start/stop/buckets，mcw_owner+ownerId 区分当前歌，stop seen=ownerId 防跨歌 seen 挡 joiner，sched 每首 # mcw-song:<base> 标记段（单首撞合并包只剪该首保留其余）；新合并校验器双端（白名单/tick.json精确/段dispatch连续/逐首音数与每tick≤24/owner两两不同）；旧合并包重叠整包移除并点名消失歌、旧单包整包移除、外来剪family链；batch/batch_<6hex>保留名拦截；回执列每首/function+总音/桶+每首警告不丢。注：桶内音符行本身不减，减的是包/manifest/tick/sched文件与每tick门评估，不夸大为命令量减半。

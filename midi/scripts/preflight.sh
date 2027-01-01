@@ -1690,6 +1690,18 @@ grep -q "physicalBottomPadding(" midi/App/UI2/UI2Studio.swift || bad "播放页�
 grep -qF 'let hPadding: CGFloat = embedded ? 0' midi/App/Editors.swift || bad "DAW工具栏内嵌未齐边（左右错位回归）"
 echo "27.8.47 拆套娃/绿框拖动/真全屏整屏/iPhone Air门通过"
 
+say "6bg. 安卓布局修饰符 import 门 (27.8.54 widthIn缺import构建失败防回归)"
+# 用 .widthIn(/.heightIn( 必须同文件 import 对应扩展，漏 import 本地 preflight 抓不到、CI 才爆
+for kt in $(grep -rlE '\.(widthIn|heightIn)\(' midi/android/app/src/main/java --include='*.kt'); do
+  if grep -q '\.widthIn(' "$kt"; then
+    grep -q 'import androidx.compose.foundation.layout.widthIn' "$kt" || bad "$kt 用 widthIn 未 import"
+  fi
+  if grep -q '\.heightIn(' "$kt"; then
+    grep -q 'import androidx.compose.foundation.layout.heightIn' "$kt" || bad "$kt 用 heightIn 未 import"
+  fi
+done
+echo "27.8.54 widthIn/heightIn import门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 # project.yml 两处（主 App + PlaybackLiveActivity 扩展）都须与期望一致，
 # 只查 head -1 会漏扩展没升版（扩展版本与主 App 不一致装不上/被拒）
