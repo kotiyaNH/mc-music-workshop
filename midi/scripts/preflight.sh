@@ -1702,6 +1702,12 @@ for kt in $(grep -rlE '\.(widthIn|heightIn)\(' midi/android/app/src/main/java --
 done
 echo "27.8.54 widthIn/heightIn import门通过"
 
+say "6bh. WorkshopUI tabContent 类型检查拆分门 (27.8.54 1036行超时防回归)"
+for needle in 'private var tabContentStage2' 'private var tabContentStage3' 'private var pendingInjectPresented: Binding<Bool>' 'isPresented: pendingInjectPresented'; do
+  grep -qF "$needle" midi/App/UI2/WorkshopUI.swift || bad "WorkshopUI 缺拆分锚点: $needle"
+done
+echo "WorkshopUI tabContent 三段拆分门通过"
+
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 # project.yml 两处（主 App + PlaybackLiveActivity 扩展）都须与期望一致，
 # 只查 head -1 会漏扩展没升版（扩展版本与主 App 不一致装不上/被拒）

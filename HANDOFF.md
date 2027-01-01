@@ -3,6 +3,9 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2027-01-01 · v27.8.54 iOS WorkshopUI:1036 类型检查拆分
+- iOS 构建在 WorkshopUI.swift:1036 confirmationDialog 处类型检查超时：tabContent 单条长修饰链（十余 onChange+三 sheet+confirmationDialog 内联 Binding）macOS 编译器推断爆。修：拆 tabContentStage2（onChange 段）/Stage3（回执+分享/方式 sheet 段）/tabContent（help sheet+确认弹窗）三段 opaque var，pendingInjectPresented Binding 抽独立计算属性，行为不变；preflight 加 6bh 拆分锚点门。版本不升（54 未出 iOS 包）。held-back release.yml 未带。
+
 ## 2027-01-01 · v27.8.54 安卓构建失败修根因（widthIn缺import）+iOS runner容量重触发
 - 安卓#163 run53006436658 Build步失败；iOS#255 run53006436625 未获macOS runner（capacity，非代码）失败。根因：Ui2Workshop.kt弹窗清单列新增 .widthIn(max=dialogWidth) 未 import androidx.compose.foundation.layout.widthIn，unresolved reference。全仓扫 widthIn/heightIn 仅此一处漏。
 - 修：补 import；preflight加6bg门（用widthIn/heightIn必同文件import）；版本不升（54未出包，修构建不涨版）。held-back release.yml未带。

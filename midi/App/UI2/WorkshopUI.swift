@@ -920,7 +920,9 @@ struct UI2WorkshopView: View {
         }
     }
 
-    private var tabContent: some View {
+    // 类型检查拆分：长修饰链分三段 opaque var，
+    // macOS 编译器逐段推断，防 1036 行超时。
+    private var tabContentStage2: some View {
         tabContentStage1
         .onChange(of: effectiveTrack?.id) { _, _ in
             loadEffective()
@@ -980,6 +982,10 @@ struct UI2WorkshopView: View {
         .onChange(of: player.transpose) { _, _ in
             if mixerApplies { syncMixerToSession() }
         }
+    }
+
+    private var tabContentStage3: some View {
+        tabContentStage2
         .onChange(of: session.lastReceipt?.id) { _, _ in
             if let receipt = session.lastReceipt {
                 receiptCard = makeDoneCard(receipt)
@@ -1024,17 +1030,23 @@ struct UI2WorkshopView: View {
         .onChange(of: batchIDsRaw) { _, _ in
             syncCheckedSingle()
         }
+    }
+
+    private var pendingInjectPresented: Binding<Bool> {
+        Binding(
+            get: { uiState.pendingInject != nil },
+            set: { if !$0 { uiState.pendingInject = nil } })
+    }
+
+    private var tabContent: some View {
+        tabContentStage3
         .sheet(item: $helpStep) { step in
             helpSheet(step)
                 .gradientBlurAppear()
         }
         .confirmationDialog(
             Text(uiState.pendingInject?.title ?? ""),
-            isPresented: Binding(
-                get: { uiState.pendingInject != nil },
-                set: { if !$0 {
-                    uiState.pendingInject = nil
-                } }),
+            isPresented: pendingInjectPresented,
             titleVisibility: .visible,
             presenting: uiState.pendingInject
         ) { pending in
