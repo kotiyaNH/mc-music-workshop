@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
 EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.54}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-153}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-155}"
 EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-118}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
@@ -1384,7 +1384,7 @@ grep -q "0xFF5F57" midi/App/UI2/UI2Shell.swift || bad "iOS红绿灯红圆丢失"
 grep -q "var cardColor" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹色丢失"
 grep -q "0xB3261E" midi/App/UI2/WorkshopUI.swift || bad "iOS方式卡彩虹红丢失"
 grep -q "min(size - 16, 40)" midi/App/UI2/UI2Shell.swift || bad "iOS底栏封面圆未缩小"
-grep -A2 "GradientBlurScrim(" midi/App/UI2/UI2Shell.swift | grep -q "edge: .top" || bad "iOS顶渐变模糊丢失"
+grep -A2 "GradientBlurScrim(" midi/App/UI2/WorkshopUI.swift | grep -q "edge: .top" || bad "iOS工坊顶渐变模糊丢失"
 grep -A2 "GradientBlurScrim(" midi/App/UI2/UI2Shell.swift | grep -q "edge: .bottom" || bad "iOS底渐变模糊丢失"
 # 设置层级：分组17/行15 双端，旧14行标题与非4倍数间距清零
 grep -q "scaledFont(size: 17, weight: .bold, relativeTo: .headline)" midi/App/UI2/SettingsUI.swift || bad "iOS设置分组标题非17"
@@ -1405,9 +1405,9 @@ say "6aq. 封面发白/设置按钮协调门 (27.8.37)"
 # 封面发白根因:顶雾三层叠加(根+页+overlay)+近实画布色
 # 0.96/0.88+卡片滚动半透明0.45+浅色融底全强白
 ! grep -q "opacity(0.96 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾近实浓度回归封面发白"
-grep -q "opacity(0.52 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾降浓度丢失"
+grep -q "opacity(0.50 \* strength)" midi/App/DesignSystem/GlassComponents.swift || bad "色雾平台浓度丢失"
 ! grep -q "GradientBlurScrim(edge: .top" midi/App/UI2/UI2Shell.swift || bad "根层顶雾回归三层叠加洗白封面"
-[ "$(grep -c 'GradientBlurScrim' midi/App/UI2/UI2Explore.swift)" = "0" ] || bad "曲库自带顶雾叠加洗白"
+[ "$(grep -c 'GradientBlurScrim' midi/App/UI2/UI2Explore.swift)" = "1" ] || bad "曲库顶雾非单层(0=没雾,>1=叠层洗白)"
 grep -q "abs(phase.value) \* 0.18" midi/App/DesignSystem/GlassComponents.swift || bad "卡片滚动半透明未降封面发白"
 grep -q "meltFactor" midi/App/DesignSystem/GlassComponents.swift || bad "浅色融底半强丢失"
 ! grep -q "alpha = 0.92f\|alpha = 0.94f" midi/android/app/src/main/java/ci/kz/kotiya/midiplayer/ui2/shell/ShellRoot.kt || bad "安卓顶底雾近实回归封面发白"
@@ -1707,6 +1707,18 @@ for needle in 'private var tabContentStage2' 'private var tabContentStage3' 'pri
   grep -qF "$needle" midi/App/UI2/WorkshopUI.swift || bad "WorkshopUI 缺拆分锚点: $needle"
 done
 echo "WorkshopUI tabContent 三段拆分门通过"
+
+say "6bi. 顶底雾源头门 (27.8.54 build154 没雾+底硬线防回归)"
+# 根源:梯度从物理边衰减栏底淡完=没雾;底雾overlay挂page被Dock
+# safeAreaInset边界截断=横贯硬线。平台+羽化梯度+三层
+# (内容/底雾/Dock)+顶雾夹内容与顶栏之间,三锚点缺一即回归。
+grep -q "var plateau: Double" midi/App/DesignSystem/GlassComponents.swift || bad "GradientBlurScrim 平台梯度丢失(顶雾栏底淡完回归)"
+! grep -A2 "GradientBlurScrim(" midi/App/UI2/UI2Shell.swift | grep -q "edge: .top" || bad "根层顶雾压顶栏回归"
+grep -q "plateau: UI2Landscape" midi/App/UI2/UI2Shell.swift || bad "根层底雾平台段丢失(底硬线回归)"
+for f in WorkshopUI UI2Explore UI2SearchControl; do
+  grep -q "GradientBlurScrim(" "midi/App/UI2/$f.swift" || bad "$f 顶雾丢失"
+done
+echo "顶底雾平台梯度+三层门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 # project.yml 两处（主 App + PlaybackLiveActivity 扩展）都须与期望一致，

@@ -588,7 +588,8 @@ struct UI2FeaturesView: View {
             GradientBlurScrim(
                 edge: .top,
                 height: isCompactHeight ? 128 : 196,
-                strength: 1)
+                strength: 1,
+                plateau: isCompactHeight ? 0.52 : 0.67)
                 .ignoresSafeArea(.container, edges: .top)
                 .allowsHitTesting(false)
         }
@@ -596,7 +597,7 @@ struct UI2FeaturesView: View {
             GradientBlurScrim(
                 edge: .bottom,
                 height: isCompactHeight ? 80 : 112,
-                strength: 0.8)
+                strength: 0.8, plateau: 0.36)
                 .ignoresSafeArea(.container,
                                  edges: .bottom)
                 .allowsHitTesting(false)

@@ -460,42 +460,63 @@ struct GradientBlurScrim: View {
     var height: CGFloat = 160
     /// 0...1 整体强度
     var strength: Double = 1
+    /// 平台段占比（从栏边算）：栏区内保持
+    /// 近全强，越过栏底边才羽化。旧梯度从
+    /// 物理边线性衰减，最浓处全落在状态栏/
+    /// 栏后空区，到栏底边已淡完，内容在胶囊
+    /// 下锐利透出=没雾（27.8.54 build154
+    /// 真机：白方式条整条锐利压顶栏下）。
+    var plateau: Double = 0.58
 
     var body: some View {
         let start: UnitPoint = edge == .bottom ? .bottom : .top
         let end: UnitPoint = edge == .bottom ? .top : .bottom
-        // 27.8.51 kotiya 真机：渐变模糊没了。
-        // 恢复材质真模糊层+渐变蒙版（靠栏最糊、
-        // 向内容羽化到透明），画布色渐变只作
+        let p = min(max(plateau, 0.1), 0.85)
+        let feather = 1 - p
+        // 材质真模糊层+渐变蒙版（栏区平台全糊、
+        // 栏外羽化到透明），画布色渐变同相位
         // 衬底防锐利透字；单源一层不叠加，
-        // 不重蹈 27.8.37 三层洗白。
+        // 不重蹈 27.8.37 三层洗白。羽化段多
+        // 停靠点收尾到 0，雾边无硬线。
         ZStack {
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .mask(LinearGradient(
                     stops: [
                         .init(color: .black.opacity(
-                            0.88 * strength), location: 0),
+                            0.94 * strength), location: 0),
                         .init(color: .black.opacity(
-                            0.50 * strength),
-                            location: 0.34),
+                            0.90 * strength),
+                            location: p * 0.55),
                         .init(color: .black.opacity(
-                            0.16 * strength),
-                            location: 0.62),
+                            0.78 * strength),
+                            location: p),
+                        .init(color: .black.opacity(
+                            0.34 * strength),
+                            location: p + feather * 0.38),
+                        .init(color: .black.opacity(
+                            0.10 * strength),
+                            location: p + feather * 0.72),
                         .init(color: .clear, location: 1),
                     ],
                     startPoint: start, endPoint: end))
             LinearGradient(
                 stops: [
                     .init(color: DesignTokens.canvas
-                        .opacity(0.52 * strength),
+                        .opacity(0.66 * strength),
                         location: 0),
                     .init(color: DesignTokens.canvas
-                        .opacity(0.24 * strength),
-                        location: 0.36),
+                        .opacity(0.60 * strength),
+                        location: p * 0.55),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.50 * strength),
+                        location: p),
+                    .init(color: DesignTokens.canvas
+                        .opacity(0.20 * strength),
+                        location: p + feather * 0.38),
                     .init(color: DesignTokens.canvas
                         .opacity(0.05 * strength),
-                        location: 0.66),
+                        location: p + feather * 0.72),
                     .init(color: .clear, location: 1),
                 ],
                 startPoint: start, endPoint: end)

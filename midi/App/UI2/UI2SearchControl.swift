@@ -143,7 +143,26 @@ struct UI2SearchSoundView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 顶雾根层单源，本页不自带
+        // 顶雾夹在内容与 safeAreaBar 顶栏之间：
+        // 双行栏底边约195（59+8+56+8+56+8），
+        // 248x0.79 平台盖满、栏下羽化；音色段
+        // 单行栏同工坊档 196x0.67。
+        .overlay(alignment: .top) {
+            if phoneForm {
+                GradientBlurScrim(
+                    edge: .top,
+                    height: isLandscape ? 160
+                        : (segment == .search
+                            ? 248 : 196),
+                    strength: 1,
+                    plateau: isLandscape ? 0.62
+                        : (segment == .search
+                            ? 0.79 : 0.67))
+                    .ignoresSafeArea(
+                        .container, edges: .top)
+                    .allowsHitTesting(false)
+            }
+        }
         .safeAreaBar(edge: .top, spacing: 0) {
             // 顶栏最多两行、无大卡套胶囊：
             // 第一行分段 + 多选/排序圆钮，第二行
@@ -1088,6 +1107,19 @@ struct UI2ControlView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
         .scrollIndicators(.hidden)
+        // 无顶栏页顶雾：平台段只盖状态栏区
+        // （128x0.46≈59），下方羽化，内容
+        // 滑到状态栏下化雾不锐利透字。
+        .overlay(alignment: .top) {
+            if phoneForm {
+                GradientBlurScrim(
+                    edge: .top, height: 128,
+                    strength: 1, plateau: 0.46)
+                    .ignoresSafeArea(
+                        .container, edges: .top)
+                    .allowsHitTesting(false)
+            }
+        }
         .foregroundStyle(DesignTokens.ink)
         .ui2TrackActions(trackActions)
         .ui2CoverPicker(target: $coverTarget) {

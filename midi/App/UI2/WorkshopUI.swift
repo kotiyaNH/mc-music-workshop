@@ -835,6 +835,26 @@ struct UI2WorkshopView: View {
         // 滚过，顶部色雾渐变模糊不锐利透字。
         tabContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 顶雾夹在内容与顶栏之间：平台段
+            // 盖满状态栏+胶囊区（59+8+56+8
+            // =131，196x0.67），羽化段在胶囊
+            // 下约65收尾；栏本体在雾上恒锐利，
+            // 内容滑到栏下先化雾。根层雾压栏
+            // +梯度栏底淡完是 build154 没雾根源。
+            .overlay(alignment: .top) {
+                if phoneForm {
+                    GradientBlurScrim(
+                        edge: .top,
+                        height: isCompactHeight
+                            ? 128 : 196,
+                        strength: 1,
+                        plateau: isCompactHeight
+                            ? 0.52 : 0.67)
+                        .ignoresSafeArea(
+                            .container, edges: .top)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .top) { topBar }
             .keyboardDoneBar()
             .animation(UI2Motion.resolve(

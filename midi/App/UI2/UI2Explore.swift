@@ -370,8 +370,10 @@ struct UI2ExploreView: View {
             // 可见，不靠滑动动画证明）。
             middle
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 顶/底雾根层单源（UI2RootView），
-            // 曲库不再自带，避免叠层洗白封面
+            // 顶雾单层夹在内容与顶栏之间
+            // （下方 overlay 序：雾→顶栏），
+            // 平台段盖满胶囊区、栏下羽化；
+            // 根层不再挂顶雾，无叠层洗白。
             // 最上面标签栏恒显不隐藏；只隐藏头像行圆形/
             // 刻度/转盘，且移出层级（只设 opacity 头像
             // 圆圈真机残留不隐，实证）。
@@ -391,6 +393,18 @@ struct UI2ExploreView: View {
         // 终位，层序 zIndex 写死压内容与色雾之上。
         // 27.8.37 删第二层顶雾：与上方 ZStack 顶雾
         // + 根层顶雾三层叠加把封面洗白，只留一层。
+        .overlay(alignment: .top) {
+            if phoneForm {
+                GradientBlurScrim(
+                    edge: .top,
+                    height: isLandscape ? 128 : 196,
+                    strength: 1,
+                    plateau: isLandscape ? 0.52 : 0.67)
+                    .ignoresSafeArea(
+                        .container, edges: .top)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .top) {
             topBar
                 .padding(.horizontal, DesignTokens.margin)

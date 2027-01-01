@@ -805,56 +805,75 @@ struct UI2RootView: View {
                 if isTablet {
                     tabletWindows(size: geo.size)
                 } else {
-                    page(for: tab)
-                        .frame(maxWidth: .infinity,
-                               maxHeight: .infinity)
-                        .environment(\.ui2PhoneForm, true)
-                        // 根层顶/底雾单源：压内容、
-                        // 在 Dock 之下（safeAreaInset
-                        // 后挂），各页不再自带顶雾、
-                        // 曲库/Dock 不再自带底雾
-                        .overlay(alignment: .top) {
-                            // 高度须越过顶栏底边
-                            // 再羽化约 60：旧 132
-                            // 在胶囊底边就淡完，
-                            // 内容锐利透出等于没雾
-                            // （27.8.54 真机）。
-                            GradientBlurScrim(
-                                edge: .top,
-                                height: UI2Landscape
-                                    .isCompact(
-                                        verticalSizeClass)
-                                    ? 128 : 196,
-                                strength: 1)
-                                .ignoresSafeArea(
-                                    .container,
-                                    edges: .top)
-                                .allowsHitTesting(false)
-                        }
-                        .overlay(alignment: .bottom) {
-                            GradientBlurScrim(
-                                edge: .bottom,
-                                height: UI2Landscape
-                                    .isCompact(
-                                        verticalSizeClass)
-                                    ? 96 : 144,
-                                strength: 0.85)
-                                .ignoresSafeArea(
-                                    .container,
-                                    edges: .bottom)
-                                .allowsHitTesting(false)
-                        }
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            UI2Dock(
-                                tab: $tab,
-                                onImportMidi: onImportMidi,
-                                onImportSoundFont: onImportSoundFont,
-                                onImportSync: onImportSync,
-                                onOpenStudio: {
-                                    showStudio = true
-                                },
-                                zoomNamespace: zoomNamespace)
-                        }
+                    // 三层写死：内容 / 底雾 / Dock。
+                    // 旧版底雾 overlay 挂在 page 上、
+                    // Dock 走 safeAreaInset：雾的底边
+                    // 被 inset 边界截在 Dock 顶一线，
+                    // 强雾段戛然而止=横贯硬线断开
+                    // （build154 真机绿圈）。顶雾同理
+                    // 不再挂根层压顶栏，改各页挂在
+                    // 内容与顶栏之间（见各页）。
+                    ZStack(alignment: .bottom) {
+                        page(for: tab)
+                            .frame(maxWidth: .infinity,
+                                   maxHeight: .infinity)
+                            .environment(
+                                \.ui2PhoneForm, true)
+                            // 只预留 Dock 高度给滚动
+                            // 避让，Dock 本体在雾上层
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                Color.clear
+                                    .frame(height:
+                                        DesignTokens.scaled(
+                                            DesignTokens
+                                                .dockCapsuleHeight,
+                                            landscape:
+                                                UI2Landscape
+                                                    .isCompact(
+                                                        verticalSizeClass))
+                                        + DesignTokens
+                                            .physicalBottomPadding(
+                                                landscape:
+                                                    UI2Landscape
+                                                        .isCompact(
+                                                            verticalSizeClass)))
+                                    .allowsHitTesting(false)
+                            }
+                        // 底雾：平台段盖满 Dock 区
+                        // （底距16+胶囊56=72，
+                        // 148x0.54≈80），羽化段在
+                        // Dock 上方约68收尾到透明，
+                        // 内容滑进 Dock 先化雾、
+                        // 雾边无硬线。
+                        GradientBlurScrim(
+                            edge: .bottom,
+                            height: UI2Landscape
+                                .isCompact(
+                                    verticalSizeClass)
+                                ? 104 : 148,
+                            strength: 1,
+                            plateau: UI2Landscape
+                                .isCompact(
+                                    verticalSizeClass)
+                                ? 0.58 : 0.54)
+                            .ignoresSafeArea(
+                                .container,
+                                edges: .bottom)
+                            .allowsHitTesting(false)
+                        UI2Dock(
+                            tab: $tab,
+                            onImportMidi: onImportMidi,
+                            onImportSoundFont:
+                                onImportSoundFont,
+                            onImportSync: onImportSync,
+                            onOpenStudio: {
+                                showStudio = true
+                            },
+                            zoomNamespace:
+                                zoomNamespace)
+                    }
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity)
                 }
             }
             .frame(width: geo.size.width,
