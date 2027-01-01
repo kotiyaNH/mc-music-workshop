@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${PREFLIGHT_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 TOOLS="${PREFLIGHT_TOOLS:-$HOME/workspace/tools}"
 EXPECTED_MARKETING_VERSION="${EXPECTED_MARKETING_VERSION:-27.8.54}"
-EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-155}"
+EXPECTED_BUILD_NUMBER="${EXPECTED_BUILD_NUMBER:-156}"
 EXPECTED_ANDROID_VERSION_CODE="${EXPECTED_ANDROID_VERSION_CODE:-118}"
 CACHE="$TOOLS/preflight-cache"
 FAIL=0
@@ -1719,6 +1719,13 @@ for f in WorkshopUI UI2Explore UI2SearchControl; do
   grep -q "GradientBlurScrim(" "midi/App/UI2/$f.swift" || bad "$f 顶雾丢失"
 done
 echo "顶底雾平台梯度+三层门通过"
+# build155真机:Dock挪进ZStack后仍用safeAreaInset时代负padding,
+# 胶囊伸出父容器底边被命中裁剪=整排按钮点不动;底雾未贴物理底
+# 留无雾硬线。Dock须正padding+底雾Dock同层ignoresSafeArea+雾关触摸。
+grep -q "dockBottomPadding(" midi/App/UI2/UI2Shell.swift || bad "Dock正padding丢失(负padding伸出父层点不动回归)"
+! grep -q "padding(.bottom, DesignTokens.physicalBottomPadding" midi/App/UI2/UI2Shell.swift || bad "Dock负padding回归(伸出父容器触摸被裁)"
+grep -A3 "edge: .bottom" midi/App/UI2/UI2Shell.swift >/dev/null && grep -q "ignoresSafeArea" midi/App/UI2/UI2Shell.swift || bad "底雾层未贴物理底(无雾硬线回归)"
+echo "底雾关触摸盖满底+Dock正padding门通过"
 
 say "7. 版本断言 (project.yml 须与期望一致才过)"
 # project.yml 两处（主 App + PlaybackLiveActivity 扩展）都须与期望一致，

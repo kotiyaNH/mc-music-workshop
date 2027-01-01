@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2027-01-01 · v27.8.54 build156 iOS底雾关触摸盖满底+Dock触摸修复
+- kotiya真机(build155歌单页):下面所有按钮全点不动、下面硬生生断开一截,令详细回复为什么。根因:build155把Dock从safeAreaInset挪进根ZStack,却保留inset时代负padding(16-34=-18换算物理底距);ZStack底边在安全区底,Dock胶囊下半伸出父容器边界,父层命中裁剪吃掉整排触摸。底雾单独ignoresSafeArea但强平台段盖到Dock上方,内容在雾里被洗没、与Dock之间断成一截。
+- 修:底雾+Dock同层ZStack整层ignoresSafeArea贴物理底(雾从物理底盖满、Dock上方羽化,无无雾硬线),雾allowsHitTesting(false)双关只糊不拦,Dock改正padding dockBottomPadding完整落层内;底雾140高/强度0.8/plateau0.51(平台≈Dock顶72)减洗没。只升iOS build156,marketing保持27.8.54,安卓无改动不构建;preflight 6bi加Dock正padding/贴底门。held-back release.yml未带。未验:真机Dock全钮可点/底雾羽化无断截。
+
 ## 2027-01-01 · v27.8.54 build155 iOS顶底雾源头根治
 - kotiya真机截图(build154工坊页绿圈):上面没有模糊(白方式条锐利压顶栏下)、下面被横贯硬线直接断开,令从源头开。根源两处:①梯度从物理边线性衰减,最浓段全落在状态栏/栏后空区,到胶囊底边(131/196)只剩材质0.16/画布0.05=没雾;加高196只是把淡完点推远,没改梯度形状。②底雾overlay挂page、Dock走safeAreaInset,雾底边被inset边界截在Dock顶一线,强雾段戛然而止=硬线;顶雾挂根层还压在顶栏本体之上,层序本身错。
 - 修:GradientBlurScrim改平台+羽化梯度(plateau参数:栏区近全强,越栏底边多停靠点羽化到0,雾边无硬线);根层三层写死内容/底雾/Dock(safeAreaInset只预留Dock高,底雾148x0.54平台盖满Dock区、Dock上约68羽化,Dock本体雾上恒锐利);顶雾下沉各页夹内容与顶栏之间(工坊/曲库196x0.67、搜索双行248x0.79/音色单行196x0.67、中控无栏128x0.46、功能/设置sheet同步plateau,手机形态才挂,平板窗不变)。只升iOS build155,marketing保持27.8.54,安卓无改动不构建;preflight加6bi门+旧门同步新架构。held-back release.yml未带。未验:真机顶雾浓度/底雾羽化/Dock与顶栏锐利度。

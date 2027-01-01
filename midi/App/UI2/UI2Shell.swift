@@ -408,10 +408,13 @@ struct UI2Dock: View {
         // 不随窗宽拉满、四段被撑成巨段
         .frame(maxWidth: 560)
         .padding(.horizontal, DesignTokens.margin)
-        // 无小横条适配：safeAreaInset 内坐标用
-        // 物理口径距物理底 16（横屏 12），与播放页
-        // 长胶囊同源，不按横条预留空白。
-        .padding(.bottom, DesignTokens.physicalBottomPadding(
+        // 无小横条适配：Dock 层已 ignoresSafeArea
+        // 贴物理底，padding 用正值距物理底 16
+        // （横屏 12）。旧版 Dock 在 safeAreaInset
+        // 内靠负 padding 换算，挪进 ZStack 后胶囊
+        // 伸出父容器底边，父层命中裁剪把整排
+        // 按钮触摸吃掉（build155 真机全点不动）。
+        .padding(.bottom, DesignTokens.dockBottomPadding(
             landscape: isLandscape))
         .animation(UI2Motion.resolve(
             reduceMotion: reduceMotion,
@@ -839,38 +842,45 @@ struct UI2RootView: View {
                                                             verticalSizeClass)))
                                     .allowsHitTesting(false)
                             }
-                        // 底雾：平台段盖满 Dock 区
-                        // （底距16+胶囊56=72，
-                        // 148x0.54≈80），羽化段在
-                        // Dock 上方约68收尾到透明，
-                        // 内容滑进 Dock 先化雾、
-                        // 雾边无硬线。
-                        GradientBlurScrim(
-                            edge: .bottom,
-                            height: UI2Landscape
-                                .isCompact(
-                                    verticalSizeClass)
-                                ? 104 : 148,
-                            strength: 1,
-                            plateau: UI2Landscape
-                                .isCompact(
-                                    verticalSizeClass)
-                                ? 0.58 : 0.54)
-                            .ignoresSafeArea(
-                                .container,
-                                edges: .bottom)
-                            .allowsHitTesting(false)
-                        UI2Dock(
-                            tab: $tab,
-                            onImportMidi: onImportMidi,
-                            onImportSoundFont:
-                                onImportSoundFont,
-                            onImportSync: onImportSync,
-                            onOpenStudio: {
-                                showStudio = true
-                            },
-                            zoomNamespace:
-                                zoomNamespace)
+                        // 底雾+Dock 同层贴物理底：
+                        // 整层 ignoresSafeArea，雾从
+                        // 物理底盖满到 Dock 上方羽化，
+                        // 不留安全区那截无雾硬线；
+                        // Dock 正 padding 完整落在
+                        // 层内，触摸不被父层裁。
+                        // 雾关触摸（组件内+此处双关），
+                        // 只糊不拦，Dock 在雾上恒锐利。
+                        ZStack(alignment: .bottom) {
+                            GradientBlurScrim(
+                                edge: .bottom,
+                                height: UI2Landscape
+                                    .isCompact(
+                                        verticalSizeClass)
+                                    ? 104 : 140,
+                                strength: 0.8,
+                                plateau: UI2Landscape
+                                    .isCompact(
+                                        verticalSizeClass)
+                                    ? 0.58 : 0.51)
+                                .allowsHitTesting(false)
+                            UI2Dock(
+                                tab: $tab,
+                                onImportMidi: onImportMidi,
+                                onImportSoundFont:
+                                    onImportSoundFont,
+                                onImportSync: onImportSync,
+                                onOpenStudio: {
+                                    showStudio = true
+                                },
+                                zoomNamespace:
+                                    zoomNamespace)
+                        }
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity,
+                               alignment: .bottom)
+                        .ignoresSafeArea(
+                            .container,
+                            edges: .bottom)
                     }
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity)
