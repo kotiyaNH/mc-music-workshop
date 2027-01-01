@@ -587,8 +587,8 @@ struct UI2FeaturesView: View {
         .overlay(alignment: .top) {
             GradientBlurScrim(
                 edge: .top,
-                height: isCompactHeight ? 100 : 150,
-                strength: 0.85)
+                height: isCompactHeight ? 128 : 196,
+                strength: 1)
                 .ignoresSafeArea(.container, edges: .top)
                 .allowsHitTesting(false)
         }

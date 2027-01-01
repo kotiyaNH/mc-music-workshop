@@ -392,7 +392,8 @@ struct UI2StudioView: View {
                 GradientBlurMelt(
                     melt: palette.cardBottomMeltColor,
                     glow: palette.ambientGlowColor,
-                    start: 0.30, strength: glowScale)
+                    start: 0.30, strength: glowScale,
+                    bottomOpacity: 0.34)
                 // 壁纸专用保底遮罩（同 UI2Backdrop
                 // 口径，深 58%/浅 62%）：反亮度壁纸
                 // 不把歌名/歌词直压背景打到不可读

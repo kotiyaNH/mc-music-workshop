@@ -3,6 +3,10 @@
 
 MC音乐工坊交接时间线，倒序（最新在上）。每批干完往顶部记一笔：日期、版本、干了什么、证据/出处。
 
+## 2027-01-01 · v27.8.54 build154 iOS顶渐变模糊+壁纸断两截+壁纸预览比例
+- kotiya真机截图（歌单页/工坊页）：最上面渐变模糊没了、壁纸被断成两截、壁纸预览选择没做好。根因三处：根层顶雾高132/强度0.55在顶栏胶囊底边就羽化完，内容锐利透出；壁纸底布GradientBlurMelt底端融色0.96近全盖，下半壁纸被整片盖没与上半断开（播放页同）；设置壁纸预览整宽110高横条与竖屏画布比例完全不同，取景拖动与实际露出对不上。
+- 修：根层顶雾196高/强度1（横屏128）、底雾144/0.85，功能/设置页顶雾同步196/1；GradientBlurMelt加bottomOpacity参数（卡片默认0.96不变），壁纸底布/播放页传0.34封顶；壁纸设置改左148x322手机比例预览（420:912）+右列选图/恢复/模糊/压暗，预览取景与实际同口径。只升iOS build154，marketing保持27.8.54与安卓对齐，安卓无改动不构建；preflight quick全过（EXPECTED_BUILD_NUMBER=154，20s）。held-back release.yml未带。未验：真机顶雾观感/壁纸完整透出/预览拖动跟手。
+
 ## 2027-01-01 · v27.8.54 iOS WorkshopUI:1036 类型检查拆分
 - iOS 构建在 WorkshopUI.swift:1036 confirmationDialog 处类型检查超时：tabContent 单条长修饰链（十余 onChange+三 sheet+confirmationDialog 内联 Binding）macOS 编译器推断爆。修：拆 tabContentStage2（onChange 段）/Stage3（回执+分享/方式 sheet 段）/tabContent（help sheet+确认弹窗）三段 opaque var，pendingInjectPresented Binding 抽独立计算属性，行为不变；preflight 加 6bh 拆分锚点门。版本不升（54 未出 iOS 包）。held-back release.yml 未带。
 

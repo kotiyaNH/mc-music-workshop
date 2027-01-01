@@ -444,60 +444,74 @@ struct UI2WallpaperSettingsSection: View {
             Text("桌面壁纸")
                 .scaledFont(size: 15, weight: .medium, relativeTo: .body)
                 .foregroundStyle(DesignTokens.ink)
-            preview
-            if store.hasImage {
-                Text("拖动预览调整取景，双指缩放，双击复位")
-                    .scaledFont(size: 12, relativeTo: .footnote)
-                    .foregroundStyle(DesignTokens.inkSecondary)
-            }
-            HStack(spacing: 10) {
-                Button("从相册选择") { showPicker = true }
+            // 预览与手机屏同比例（420:912）：
+            // 旧版整宽 110 高的横条预览与竖屏
+            // 画布取景完全对不上，拖到哪实际
+            // 露哪全靠猜（kotiya 真机）。
+            HStack(alignment: .top, spacing: 16) {
+                preview
+                    .frame(width: 148, height: 322)
+                VStack(alignment: .leading,
+                       spacing: 12) {
+                    if store.hasImage {
+                        Text("拖动预览调整取景，双指缩放，双击复位")
+                            .scaledFont(size: 12, relativeTo: .footnote)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                    }
+                    Button("从相册选择") {
+                        showPicker = true
+                    }
                     .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(DesignTokens.primaryInk)
-                    .padding(.horizontal, DesignTokens.margin)
+                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .liquidGlassButton(in: Capsule(), tint: DesignTokens.primaryFill)
                     .textButtonHitTarget()
-                Button("恢复默认") {
-                    store.reset()
-                    status = "已恢复默认"
+                    Button("恢复默认") {
+                        store.reset()
+                        status = "已恢复默认"
+                    }
+                    .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
+                    .foregroundStyle(DesignTokens.ink)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(DesignTokens.cardStrong,
+                                in: Capsule())
+                    .overlay(Capsule().stroke(
+                        DesignTokens.glassStroke,
+                        lineWidth: DesignTokens.glassStrokeWidth))
+                    .textButtonHitTarget()
+                    .disabled(isDefaultState)
+                    .opacity(isDefaultState ? 0.55 : 1)
+                    sliderRow("壁纸模糊",
+                              value: store.blurPercent,
+                              set: {
+                                  store.setBlurPercent(
+                                      $0, persist: false)
+                              },
+                              commit: {
+                                  store.setBlurPercent(
+                                      store.blurPercent)
+                              })
+                    sliderRow("壁纸压暗",
+                              value: store.dimPercent,
+                              set: {
+                                  store.setDimPercent(
+                                      $0, persist: false)
+                              },
+                              commit: {
+                                  store.setDimPercent(
+                                      store.dimPercent)
+                              })
+                    if let status {
+                        Text(status)
+                            .scaledFont(size: 12, relativeTo: .footnote)
+                            .foregroundStyle(DesignTokens.inkSecondary)
+                    }
                 }
-                .scaledFont(size: 14, weight: .semibold, relativeTo: .body)
-                .foregroundStyle(DesignTokens.ink)
-                .padding(.horizontal, DesignTokens.margin)
-                .padding(.vertical, 9)
-                .background(DesignTokens.cardStrong,
-                            in: Capsule())
-                .overlay(Capsule().stroke(
-                    DesignTokens.glassStroke,
-                    lineWidth: DesignTokens.glassStrokeWidth))
-                .textButtonHitTarget()
-                .disabled(isDefaultState)
-                .opacity(isDefaultState ? 0.55 : 1)
-            }
-            .buttonStyle(PressScaleButtonStyle())
-            sliderRow("壁纸模糊", value: store.blurPercent,
-                      set: {
-                          store.setBlurPercent(
-                              $0, persist: false)
-                      },
-                      commit: {
-                          store.setBlurPercent(
-                              store.blurPercent)
-                      })
-            sliderRow("壁纸压暗", value: store.dimPercent,
-                      set: {
-                          store.setDimPercent(
-                              $0, persist: false)
-                      },
-                      commit: {
-                          store.setDimPercent(
-                              store.dimPercent)
-                      })
-            if let status {
-                Text(status)
-                    .scaledFont(size: 12, relativeTo: .footnote)
-                    .foregroundStyle(DesignTokens.inkSecondary)
+                .buttonStyle(PressScaleButtonStyle())
+                .frame(maxWidth: .infinity,
+                       alignment: .leading)
             }
         }
         .photosPicker(isPresented: $showPicker,
@@ -582,7 +596,6 @@ struct UI2WallpaperSettingsSection: View {
                 }
             }
         }
-        .frame(height: 110)
     }
 
     /// 预览取景手势：拖动 1:1 跟手换算焦点

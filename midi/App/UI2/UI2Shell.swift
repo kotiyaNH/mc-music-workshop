@@ -250,7 +250,8 @@ struct UI2Backdrop: View {
                             melt: palette.cardBottomMeltColor,
                             glow: palette.ambientGlowColor,
                             start: 0.34,
-                            strength: intensity)
+                            strength: intensity,
+                            bottomOpacity: 0.34)
                     }
                     // 不再挂全屏 .blur+drawingGroup：径向
                     // 渐变本身已是柔光（半径 460~760），
@@ -813,13 +814,18 @@ struct UI2RootView: View {
                         // 后挂），各页不再自带顶雾、
                         // 曲库/Dock 不再自带底雾
                         .overlay(alignment: .top) {
+                            // 高度须越过顶栏底边
+                            // 再羽化约 60：旧 132
+                            // 在胶囊底边就淡完，
+                            // 内容锐利透出等于没雾
+                            // （27.8.54 真机）。
                             GradientBlurScrim(
                                 edge: .top,
                                 height: UI2Landscape
                                     .isCompact(
                                         verticalSizeClass)
-                                    ? 96 : 132,
-                                strength: 0.55)
+                                    ? 128 : 196,
+                                strength: 1)
                                 .ignoresSafeArea(
                                     .container,
                                     edges: .top)
@@ -831,8 +837,8 @@ struct UI2RootView: View {
                                 height: UI2Landscape
                                     .isCompact(
                                         verticalSizeClass)
-                                    ? 80 : 112,
-                                strength: 0.65)
+                                    ? 96 : 144,
+                                strength: 0.85)
                                 .ignoresSafeArea(
                                     .container,
                                     edges: .bottom)

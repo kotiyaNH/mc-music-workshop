@@ -231,6 +231,11 @@ struct GradientBlurMelt: View {
     /// 浅色饱和0.46-0.61 vs 深色0.62-0.78）。
     /// 非封面场景（底布/工坊）仍融向画布。
     var overCover: Bool = false
+    /// 底端融色不透明度上限：卡片融底默认
+    /// 0.96 全融；壁纸底布传 0.34 封顶，
+    /// 否则下半壁纸被融色整片盖没、与上半
+    /// 断成两截（27.8.54 真机截图）。
+    var bottomOpacity: Double = 0.96
 
     var body: some View {
         // 浅色融向奶油纸，不压灰褐（kotiya 截图根源）
@@ -261,15 +266,18 @@ struct GradientBlurMelt: View {
                 stops: [
                     .init(color: .clear, location: start),
                     .init(color: meltTarget
-                        .opacity(0.28 * strength
+                        .opacity(bottomOpacity * 0.29
+                                 * strength
                                  * meltFactor),
                           location: start + 0.22),
                     .init(color: meltTarget
-                        .opacity(0.68 * strength
+                        .opacity(bottomOpacity * 0.71
+                                 * strength
                                  * meltFactor),
                           location: start + 0.42),
                     .init(color: meltTarget
-                        .opacity(0.96 * strength
+                        .opacity(bottomOpacity
+                                 * strength
                                  * meltFactor),
                           location: 1),
                 ],
